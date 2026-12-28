@@ -944,3 +944,136 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
     }
     bv
 }
+
+// ---- @derive(cli.Command): cli.try_parse_env_as<T>(name, ver) & cli.report(u) ----
+
+pub fn emit_cli_parse_env_as(mut c: Compiler) -> Val {
+    let target_ty: u32 = TY_VOID
+    if eat_kind(mut c, TK_LT) {
+        let ts: TypeSpec = parse_type_spec(mut c)
+        target_ty = ts.ty
+        let _ = eat_kind(mut c, TK_GT)
+    }
+    let _ = eat_kind(mut c, TK_LPAREN)
+    while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
+        let _ = emit_expr(mut c, 0u8)
+        let _ = eat_kind(mut c, TK_COMMA)
+    }
+    let _ = eat_kind(mut c, TK_RPAREN)
+    if !is_struct_ty(target_ty) {
+        record_err(mut c, "cli.try_parse_env_as requires struct type")
+        return emit_int_const(mut c, 0u64, TY_U64)
+    }
+    let si: u32 = target_ty - TY_STRUCT_BASE
+    let st: StructInfo = c.structs[si.to_u64()]
+    let sts: str = llvm_ty_str(mut c, target_ty)
+    let slot: u32 = emit_alloca_slot(mut c, target_ty)
+    let found_slot: u32 = emit_alloca_slot(mut c, TY_BOOL)
+    let ok_slot: u32 = emit_alloca_slot(mut c, TY_BOOL)
+    c.fn_body.push("  store "); c.fn_body.push(sts)
+    c.fn_body.push(" zeroinitializer, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+
+    let i: u64 = 0u64
+    while i < st.field_count.to_u64() {
+        let fld: FieldInfo = c.fields[st.field_start.to_u64() + i]
+        // Build `--kebab-case` flag name bytes
+        let fb: Bytes = Bytes.new()
+        fb.push_byte(45u8); fb.push_byte(45u8)
+        let k: u64 = fld.name_s.to_u64()
+        while k < fld.name_e.to_u64() {
+            let ch: u8 = c.src.byte(k)
+            if ch == 95u8 { fb.push_byte(45u8) } else { fb.push_byte(ch) }
+            k = k + 1u64
+        }
+        let flen: u64 = fb.len()
+        let fgid: u32 = add_str_global_bytes(mut c, fb)
+        let fp: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
+        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
+        c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
+
+        if fld.ty == TY_BOOL {
+            let br: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(br.to_u64())
+            c.fn_body.push(" = call i1 @sh_cli_find_flag(ptr @.s"); c.fn_body.push_u64(fgid.to_u64())
+            c.fn_body.push(", i64 "); c.fn_body.push_u64(flen); c.fn_body.push(")\n")
+            c.fn_body.push("  store i1 %v"); c.fn_body.push_u64(br.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 1\n")
+        } else if is_int_ty(fld.ty) {
+            let fts: str = llvm_ty_str(mut c, fld.ty)
+            if fld.cli_def_e > fld.cli_def_s {
+                let dval: u64 = parse_int_lit_val(c.src, fld.cli_def_s, fld.cli_def_e)
+                c.fn_body.push("  store "); c.fn_body.push(fts); c.fn_body.push(" "); c.fn_body.push_u64(dval)
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            }
+            let ov: u32 = fresh_reg(mut c)
+            let fv_b: u32 = fresh_reg(mut c)
+            let l_hit: u32 = fresh_lbl(mut c)
+            let l_done: u32 = fresh_lbl(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(ov.to_u64())
+            c.fn_body.push(" = call %Buf @sh_cli_find_opt(ptr @.s"); c.fn_body.push_u64(fgid.to_u64())
+            c.fn_body.push(", i64 "); c.fn_body.push_u64(flen)
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(found_slot.to_u64()); c.fn_body.push(")\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(fv_b.to_u64())
+            c.fn_body.push(" = load i1, ptr %loc_"); c.fn_body.push_u64(found_slot.to_u64()); c.fn_body.push(", align 1\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(fv_b.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_hit.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_hit.to_u64()); c.fn_body.push(":\n")
+            let bp: u32 = emit_buf_tmp_ptr(mut c, Val { reg: ov, ty: TY_STR, elem: TY_U8 })
+            let pv: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(pv.to_u64())
+            c.fn_body.push(" = call i64 @sh_parse_u64_strict(ptr %loc_"); c.fn_body.push_u64(bp.to_u64())
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(ok_slot.to_u64()); c.fn_body.push(")\n")
+            let cv: Val = emit_coerce(mut c, Val { reg: pv, ty: TY_U64, elem: TY_VOID }, fld.ty)
+            c.fn_body.push("  store "); c.fn_body.push(fts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(cv.reg.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push(":\n")
+        } else if is_option_ty(fld.ty) {
+            let oi: OptionInfo = c.options[(fld.ty - TY_OPTION_BASE).to_u64()]
+            let ots: str = llvm_ty_str(mut c, fld.ty)
+            let ov: u32 = fresh_reg(mut c)
+            let fv_b: u32 = fresh_reg(mut c)
+            let l_hit: u32 = fresh_lbl(mut c)
+            let l_done: u32 = fresh_lbl(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(ov.to_u64())
+            c.fn_body.push(" = call %Buf @sh_cli_find_opt(ptr @.s"); c.fn_body.push_u64(fgid.to_u64())
+            c.fn_body.push(", i64 "); c.fn_body.push_u64(flen)
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(found_slot.to_u64()); c.fn_body.push(")\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(fv_b.to_u64())
+            c.fn_body.push(" = load i1, ptr %loc_"); c.fn_body.push_u64(found_slot.to_u64()); c.fn_body.push(", align 1\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(fv_b.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_hit.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_hit.to_u64()); c.fn_body.push(":\n")
+            if oi.inner == TY_STR {
+                let sv: Val = emit_option_some(mut c, Val { reg: ov, ty: TY_STR, elem: TY_U8 }, fld.ty)
+                c.fn_body.push("  store "); c.fn_body.push(ots)
+                c.fn_body.push(" %v"); c.fn_body.push_u64(sv.reg.to_u64())
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            } else if is_int_ty(oi.inner) {
+                let bp: u32 = emit_buf_tmp_ptr(mut c, Val { reg: ov, ty: TY_STR, elem: TY_U8 })
+                let pv: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(pv.to_u64())
+                c.fn_body.push(" = call i64 @sh_parse_u64_strict(ptr %loc_"); c.fn_body.push_u64(bp.to_u64())
+                c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(ok_slot.to_u64()); c.fn_body.push(")\n")
+                let sv: Val = emit_option_some(mut c, Val { reg: pv, ty: TY_U64, elem: TY_VOID }, fld.ty)
+                c.fn_body.push("  store "); c.fn_body.push(ots)
+                c.fn_body.push(" %v"); c.fn_body.push_u64(sv.reg.to_u64())
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            }
+            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push(":\n")
+        }
+        i = i + 1u64
+    }
+    let lr: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(lr.to_u64())
+    c.fn_body.push(" = load "); c.fn_body.push(sts)
+    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+    Val { reg: lr, ty: target_ty, elem: TY_VOID }
+}
+
