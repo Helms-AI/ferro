@@ -1,0 +1,33 @@
+// Ferro apps.bdu: disk-usage byte aggregator & IEC human-readable size formatter.
+namespace apps.bdu;
+
+pub fn total_bytes(sizes: [u64]) -> u64 {
+    let s: u64 = 0u64
+    for i in 0..sizes.len() { s = s + sizes[i] }
+    s
+}
+
+pub fn blocks_512(bytes: u64) -> u64 { (bytes + 511u64) >> 9u64 }
+
+pub fn format_iec(bytes: u64) -> str {
+    let out: str = ""
+    if bytes < 1024u64 {
+        out.push_u64(bytes); out.push(" B")
+    } else if bytes < 1048576u64 {
+        out.push_u64(bytes / 1024u64); out.push(" KiB")
+    } else if bytes < 1073741824u64 {
+        out.push_u64(bytes / 1048576u64); out.push(" MiB")
+    } else {
+        out.push_u64(bytes / 1073741824u64); out.push(" GiB")
+    }
+    out
+}
+
+test "bdu_size_sum_blocks_and_iec" {
+    provide { Arena } {
+        let s: [u64] = std.slice.new<u64>(3, 0u64)
+        s[0] = 512u64; s[1] = 1024u64; s[2] = 2048u64
+        assert total_bytes(s) == 3584u64 && blocks_512(3584u64) == 7u64
+    }
+    assert format_iec(500u64) == "500 B" && format_iec(4096u64) == "4 KiB" && format_iec(2097152u64) == "2 MiB"
+}

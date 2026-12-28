@@ -1,0 +1,27 @@
+// Ferro apps.blood-loc: source LOC analyzer separating blank, comment & code lines.
+namespace apps.blood_loc;
+
+@derive(Copy)
+pub struct LocCounts { pub code: u64, pub comment: u64, pub blank: u64 }
+
+pub fn count_loc(src: [u8]) -> LocCounts {
+    let code: u64 = 0u64; let comment: u64 = 0u64; let blank: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = src.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && src[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && (src[p] == 32u8 || src[p] == 9u8 || src[p] == 13u8) { p = p + 1u64 }
+        if p == end { blank = blank + 1u64 }
+        else if p + 1u64 < end && src[p] == 47u8 && src[p + 1u64] == 47u8 { comment = comment + 1u64 }
+        else { code = code + 1u64 }
+        if i < n { i = i + 1u64 }
+    }
+    LocCounts { code: code, comment: comment, blank: blank }
+}
+
+test "blood_loc_counts" {
+    let src: Bytes = std.bytes.from_str("// header\n\nfn main() {\n    let x: u64 = 1\n}\n")
+    let c: LocCounts = count_loc(src.view_of())
+    assert c.comment == 1u64 && c.blank == 1u64 && c.code == 3u64
+}

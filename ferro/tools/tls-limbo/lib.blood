@@ -1,0 +1,26 @@
+// Ferro tools.tls-limbo: X.509 certificate validity window & RFC 6125 wildcard hostname verifier.
+namespace tools.tls_limbo;
+
+pub fn cert_time_valid(not_before: i64, not_after: i64, now: i64) -> bool {
+    now >= not_before && now <= not_after
+}
+
+pub fn san_matches_host(pattern: [u8], host: [u8]) -> bool {
+    if pattern.len() >= 2u64 && pattern[0] == 42u8 && pattern[1] == 46u8 {
+        let suffix_len: u64 = pattern.len() - 1u64
+        if host.len() <= suffix_len { return false }
+        let dot_pos: u64 = host.len() - suffix_len
+        for i in 0..dot_pos { if host[i] == 46u8 { return false } }
+        for i in 0..suffix_len { if host[dot_pos + i] != pattern[1u64 + i] { return false } }
+        return true
+    }
+    std.bytes.eq(pattern, host)
+}
+
+test "tls_limbo_x509_time_and_wildcard" {
+    assert cert_time_valid(1000i64, 2000i64, 1500i64) && !cert_time_valid(1000i64, 2000i64, 2500i64)
+    let wc: Bytes = std.bytes.from_str("*.helms.ai")
+    assert san_matches_host(wc.view_of(), std.bytes.from_str("api.helms.ai").view_of())
+    assert !san_matches_host(wc.view_of(), std.bytes.from_str("a.b.helms.ai").view_of())
+    assert !san_matches_host(wc.view_of(), std.bytes.from_str("helms.ai").view_of())
+}

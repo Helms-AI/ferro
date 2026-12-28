@@ -1,0 +1,30 @@
+// Ferro tools.blood-suggest: Levenshtein edit-distance symbol typo suggester.
+namespace tools.blood_suggest;
+
+pub fn edit_dist(a: str, b: str) -> u64 {
+    let na: u64 = a.len(); let nb: u64 = b.len()
+    let prev: Vec<u64> = Vec.with_capacity<u64>(nb + 1u64)
+    let cur: Vec<u64> = Vec.filled<u64>(nb + 1u64, 0u64)
+    for j in 0..(nb + 1u64) { prev.push(j) }
+    for i in 1..(na + 1u64) {
+        cur[0] = i
+        for j in 1..(nb + 1u64) {
+            let cost: u64 = if a.byte(i - 1u64) == b.byte(j - 1u64) { 0u64 } else { 1u64 }
+            let d: u64 = prev[j] + 1u64; let ins: u64 = cur[j - 1u64] + 1u64; let sub: u64 = prev[j - 1u64] + cost
+            let best: u64 = if d < ins { d } else { ins }
+            cur[j] = if sub < best { sub } else { best }
+        }
+        for j in 0..(nb + 1u64) { prev[j] = cur[j] }
+    }
+    prev[nb]
+}
+
+pub fn within_typo_budget(query: str, cand: str) -> bool {
+    let max_d: u64 = if query.len() <= 4u64 { 1u64 } else { 2u64 }
+    edit_dist(query, cand) <= max_d
+}
+
+test "blood_suggest_typo_matching" {
+    assert edit_dist("ratchet", "rachet") == 1u64
+    assert within_typo_budget("ratchet", "rachet") && !within_typo_budget("ratchet", "compile")
+}

@@ -1,0 +1,28 @@
+// Ferro apps.bmd: terminal Markdown inspector counting headings, code blocks & checklists.
+namespace apps.bmd;
+
+@derive(Copy)
+pub struct MdSummary { pub headings: u64, pub code_fences: u64, pub done_tasks: u64, pub open_tasks: u64 }
+
+pub fn summarize_md(doc: [u8]) -> MdSummary {
+    let h: u64 = 0u64; let cf: u64 = 0u64; let done: u64 = 0u64; let open: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let s: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let len: u64 = i - s
+        if len >= 2u64 && doc[s] == 35u8 { h = h + 1u64 }
+        else if len >= 3u64 && doc[s] == 96u8 && doc[s + 1u64] == 96u8 && doc[s + 2u64] == 96u8 { cf = cf + 1u64 }
+        else if len >= 5u64 && doc[s] == 45u8 && doc[s + 2u64] == 91u8 && doc[s + 4u64] == 93u8 {
+            if doc[s + 3u64] == 120u8 || doc[s + 3u64] == 88u8 { done = done + 1u64 } else { open = open + 1u64 }
+        }
+        if i < n { i = i + 1u64 }
+    }
+    MdSummary { headings: h, code_fences: cf, done_tasks: done, open_tasks: open }
+}
+
+test "bmd_summarize_markdown" {
+    let md: Bytes = std.bytes.from_str("# Title\n- [x] shipped\n- [ ] next\n```\ncode\n```\n")
+    let st: MdSummary = summarize_md(md.view_of())
+    assert st.headings == 1u64 && st.code_fences == 2u64 && st.done_tasks == 1u64 && st.open_tasks == 1u64
+}

@@ -1,0 +1,27 @@
+// Ferro apps.bfzf: interactive fuzzy finder candidate scorer & best-match selector.
+namespace apps.bfzf;
+
+fn lower(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+pub fn score_candidate(query: str, cand: str) -> i64 {
+    let nq: u64 = query.len(); let nc: u64 = cand.len()
+    if nq == 0u64 { return 0i64 }
+    let qi: u64 = 0u64; let score: i64 = 0i64; let run: i64 = 0i64
+    for ci in 0..nc {
+        if qi < nq && lower(query.byte(qi)) == lower(cand.byte(ci)) {
+            score = score + 10i64 + run * 6i64
+            if ci == 0u64 || cand.byte(ci - 1u64) == 47u8 || cand.byte(ci - 1u64) == 95u8 { score = score + 12i64 }
+            run = run + 1i64; qi = qi + 1u64
+        } else {
+            run = 0i64
+        }
+    }
+    if qi == nq { score - nc.to_i64() } else { -1000000i64 }
+}
+
+test "bfzf_candidate_ranking" {
+    let s_exact: i64 = score_candidate("bfzf", "apps/bfzf/main.blood")
+    let s_sparse: i64 = score_candidate("bfzf", "b_foo_z_bar_f_long_name")
+    let s_miss: i64 = score_candidate("xyz", "apps/bfzf/main.blood")
+    assert s_exact > s_sparse && s_miss < -1000i64
+}

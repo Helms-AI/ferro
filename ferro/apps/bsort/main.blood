@@ -1,0 +1,38 @@
+// Ferro apps.bsort: numeric/reverse/unique line sorter (sort -n -r -u).
+namespace apps.bsort;
+
+pub fn sort_numeric(mut xs: [i64], reverse: bool) {
+    let n: u64 = xs.len()
+    for i in 1..n {
+        let key: i64 = xs[i]; let j: u64 = i
+        while j > 0u64 {
+            let swap: bool = if reverse { xs[j - 1u64] < key } else { xs[j - 1u64] > key }
+            if !swap { break }
+            xs[j] = xs[j - 1u64]; j = j - 1u64
+        }
+        xs[j] = key
+    }
+}
+
+pub fn dedup_sorted(mut xs: [i64]) -> u64 {
+    let n: u64 = xs.len()
+    if n < 2u64 { return n }
+    let w: u64 = 1u64
+    for r in 1..n {
+        if xs[r] != xs[w - 1u64] { xs[w] = xs[r]; w = w + 1u64 }
+    }
+    w
+}
+
+test "bsort_numeric_reverse_and_unique" {
+    provide { Arena } {
+        let a: [i64] = std.slice.new<i64>(6, 0i64)
+        a[0] = 42; a[1] = -5; a[2] = 10; a[3] = -5; a[4] = 100; a[5] = 10
+        sort_numeric(mut a, false)
+        assert a[0] == -5 && a[5] == 100
+        let u: u64 = dedup_sorted(mut a)
+        assert u == 4u64 && a[0] == -5 && a[1] == 10 && a[2] == 42 && a[3] == 100
+        sort_numeric(mut a, true)
+        assert a[0] == 100
+    }
+}

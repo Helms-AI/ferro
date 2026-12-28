@@ -1,0 +1,24 @@
+// Ferro apps.bwc: fast UTF-8 line, word, character & byte counter (wc clone).
+namespace apps.bwc;
+
+@derive(Copy)
+pub struct WcCounts { pub lines: u64, pub words: u64, pub chars: u64, pub bytes: u64 }
+
+pub fn count_wc(data: [u8]) -> WcCounts {
+    let lines: u64 = 0u64; let words: u64 = 0u64; let chars: u64 = 0u64
+    let in_word: bool = false
+    for i in 0..data.len() {
+        let b: u8 = data[i]
+        if (b & 0xc0u8) != 0x80u8 { chars = chars + 1u64 }
+        if b == 10u8 { lines = lines + 1u64 }
+        let ws: bool = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws { in_word = false } else if !in_word { words = words + 1u64; in_word = true }
+    }
+    WcCounts { lines: lines, words: words, chars: chars, bytes: data.len() }
+}
+
+test "bwc_lines_words_chars_bytes" {
+    let s: Bytes = std.bytes.from_str("hello ferro\nfast pure\n")
+    let c: WcCounts = count_wc(s.view_of())
+    assert c.lines == 2u64 && c.words == 4u64 && c.chars == 22u64 && c.bytes == 22u64
+}

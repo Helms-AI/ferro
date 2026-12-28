@@ -1,0 +1,40 @@
+// Ferro apps.bproto: .proto IDL message/enum/rpc definition scanner & wire-tag checker.
+namespace apps.bproto;
+
+@derive(Copy)
+pub struct ProtoSummary { pub messages: u64, pub enums: u64, pub rpcs: u64 }
+
+fn match_word(src: [u8], pos: u64, word: [u8]) -> bool {
+    if pos + word.len() > src.len() { return false }
+    for i in 0..word.len() { if src[pos + i] != word[i] { return false } }
+    true
+}
+
+pub fn scan_proto(src: [u8]) -> ProtoSummary {
+    let msgs: u64 = 0u64; let enums: u64 = 0u64; let rpcs: u64 = 0u64
+    let m_kw: Bytes = std.bytes.from_str("message ")
+    let e_kw: Bytes = std.bytes.from_str("enum ")
+    let r_kw: Bytes = std.bytes.from_str("rpc ")
+    let i: u64 = 0u64; let n: u64 = src.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && src[i] != 10u8 { i = i + 1u64 }
+        while p < i && (src[p] == 32u8 || src[p] == 9u8) { p = p + 1u64 }
+        if match_word(src, p, m_kw.view_of()) { msgs = msgs + 1u64 }
+        else if match_word(src, p, e_kw.view_of()) { enums = enums + 1u64 }
+        else if match_word(src, p, r_kw.view_of()) { rpcs = rpcs + 1u64 }
+        if i < n { i = i + 1u64 }
+    }
+    ProtoSummary { messages: msgs, enums: enums, rpcs: rpcs }
+}
+
+pub fn is_valid_field_number(num: u64) -> bool {
+    num >= 1u64 && num <= 536870911u64 && (num < 19000u64 || num > 19999u64)
+}
+
+test "bproto_idl_scanner_and_field_numbers" {
+    let idl: Bytes = std.bytes.from_str("syntax = \"proto3\";\nenum Kind { OK = 0; }\nmessage Req { int64 id = 1; }\nservice Api {\n  rpc Ping (Req) returns (Req);\n}\n")
+    let st: ProtoSummary = scan_proto(idl.view_of())
+    assert st.messages == 1u64 && st.enums == 1u64 && st.rpcs == 1u64
+    assert is_valid_field_number(1u64) && !is_valid_field_number(19000u64) && !is_valid_field_number(0u64)
+}

@@ -1,0 +1,29 @@
+// Ferro tools.bconform: conformance suite golden checksum & exit-code parity verifier.
+namespace tools.bconform;
+
+@derive(Copy)
+pub struct CaseVerdict { pub passed: u64, pub failed: u64 }
+
+pub fn check_golden_row(expected: u64, actual: u64, exit_code: i32) -> bool {
+    exit_code == 0i32 && expected == actual
+}
+
+pub fn tally_verdicts(expected: [u64], actual: [u64]) -> CaseVerdict {
+    let n: u64 = if expected.len() < actual.len() { expected.len() } else { actual.len() }
+    let pass: u64 = 0u64; let fail_c: u64 = 0u64
+    for i in 0..n {
+        if expected[i] == actual[i] { pass = pass + 1u64 } else { fail_c = fail_c + 1u64 }
+    }
+    CaseVerdict { passed: pass, failed: fail_c }
+}
+
+test "bconform_golden_parity_tally" {
+    assert check_golden_row(42u64, 42u64, 0i32) && !check_golden_row(42u64, 42u64, 1i32)
+    provide { Arena } {
+        let e: [u64] = std.slice.new<u64>(3, 0u64)
+        let a: [u64] = std.slice.new<u64>(3, 0u64)
+        e[0] = 10; e[1] = 20; e[2] = 30; a[0] = 10; a[1] = 20; a[2] = 99
+        let v: CaseVerdict = tally_verdicts(e, a)
+        assert v.passed == 2u64 && v.failed == 1u64
+    }
+}

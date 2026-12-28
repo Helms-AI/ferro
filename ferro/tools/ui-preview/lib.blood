@@ -1,0 +1,24 @@
+// Ferro tools.ui-preview: UI frame viewport clipping & pixel snapshot diff checker (<= 77 prod LOC).
+namespace tools.ui_preview;
+
+pub fn fits_viewport(x: u64, y: u64, w: u64, h: u64, vp_w: u64, vp_h: u64) -> bool {
+    x + w <= vp_w && y + h <= vp_h
+}
+
+pub fn count_diff_pixels(a: [u32], b: [u32]) -> u64 {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let diffs: u64 = 0u64
+    for i in 0..n { if a[i] != b[i] { diffs = diffs + 1u64 } }
+    diffs
+}
+
+test "ui_preview_clip_and_snapshot_diff" {
+    assert fits_viewport(10u64, 20u64, 100u64, 50u64, 1280u64, 800u64)
+    assert !fits_viewport(1200u64, 0u64, 100u64, 50u64, 1280u64, 800u64)
+    provide { Arena } {
+        let a: [u32] = std.slice.new<u32>(4, 0xff0000ffu32)
+        let b: [u32] = std.slice.new<u32>(4, 0xff0000ffu32)
+        b[2] = 0u32
+        assert count_diff_pixels(a, b) == 1u64
+    }
+}

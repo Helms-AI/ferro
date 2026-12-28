@@ -1,0 +1,32 @@
+// Ferro apps.blood-sd: fast streaming find-and-replace engine (sd clone).
+namespace apps.blood_sd;
+
+pub fn replace_all(src: [u8], needle: [u8], repl: [u8]) -> Bytes {
+    let n: u64 = src.len(); let nl: u64 = needle.len()
+    let out: Bytes = Bytes.with_capacity(n + 16u64)
+    if nl == 0u64 {
+        for i in 0..n { out.push_byte(src[i]) }
+        return out
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if i + nl <= n {
+            let ok: bool = true
+            for j in 0..nl { if src[i + j] != needle[j] { ok = false; break } }
+            if ok {
+                for j in 0..repl.len() { out.push_byte(repl[j]) }
+                i = i + nl
+                continue
+            }
+        }
+        out.push_byte(src[i])
+        i = i + 1u64
+    }
+    out
+}
+
+test "blood_sd_replace_all" {
+    let src: Bytes = std.bytes.from_str("foo bar foo baz foo")
+    let out: Bytes = replace_all(src.view_of(), std.bytes.from_str("foo").view_of(), std.bytes.from_str("ferro").view_of())
+    assert std.bytes.eq(out.view_of(), std.bytes.from_str("ferro bar ferro baz ferro").view_of())
+}

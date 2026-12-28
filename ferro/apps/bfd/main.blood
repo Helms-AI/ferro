@@ -1,0 +1,31 @@
+// Ferro apps.bfd: fast file finder glob matcher & extension / hidden-file filter.
+namespace apps.bfd;
+
+pub fn has_ext(path: str, ext: str) -> bool {
+    let np: u64 = path.len(); let ne: u64 = ext.len()
+    if np <= ne { return false }
+    if path.byte(np - ne - 1u64) != 46u8 { return false }
+    for i in 0..ne { if path.byte(np - ne + i) != ext.byte(i) { return false } }
+    true
+}
+
+pub fn is_hidden(name: str) -> bool { name.len() > 0u64 && name.byte(0u64) == 46u8 }
+
+pub fn matches_glob(pat: [u8], name: [u8]) -> bool {
+    let pi: u64 = 0u64; let ni: u64 = 0u64
+    let sp: u64 = pat.len() + 1u64; let sn: u64 = 0u64
+    while ni < name.len() {
+        if pi < pat.len() && (pat[pi] == 63u8 || pat[pi] == name[ni]) { pi = pi + 1u64; ni = ni + 1u64 }
+        else if pi < pat.len() && pat[pi] == 42u8 { sp = pi; sn = ni; pi = pi + 1u64 }
+        else if sp <= pat.len() { pi = sp + 1u64; sn = sn + 1u64; ni = sn }
+        else { return false }
+    }
+    while pi < pat.len() && pat[pi] == 42u8 { pi = pi + 1u64 }
+    pi == pat.len()
+}
+
+test "bfd_ext_hidden_and_glob" {
+    assert has_ext("ferro/apps/bfd/main.blood", "blood") && !has_ext("README.md", "blood")
+    assert is_hidden(".git") && !is_hidden("main.blood")
+    assert matches_glob(std.bytes.from_str("b*.blood").view_of(), std.bytes.from_str("bench.blood").view_of())
+}

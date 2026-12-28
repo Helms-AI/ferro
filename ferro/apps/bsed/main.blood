@@ -1,0 +1,40 @@
+// Ferro apps.bsed: stream editor `s/find/repl/g` command parser & line transformer.
+namespace apps.bsed;
+
+pub fn substitute_line(line: [u8], find: [u8], repl: [u8], global: bool) -> Bytes {
+    let n: u64 = line.len(); let fl: u64 = find.len()
+    let out: Bytes = Bytes.with_capacity(n + 8u64)
+    if fl == 0u64 { for i in 0..n { out.push_byte(line[i]) }; return out }
+    let i: u64 = 0u64; let replaced_once: bool = false
+    while i < n {
+        if (!replaced_once || global) && i + fl <= n {
+            let ok: bool = true
+            for j in 0..fl { if line[i + j] != find[j] { ok = false; break } }
+            if ok {
+                for j in 0..repl.len() { out.push_byte(repl[j]) }
+                i = i + fl; replaced_once = true
+                continue
+            }
+        }
+        out.push_byte(line[i])
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn is_valid_sub_cmd(cmd: str) -> bool {
+    if cmd.len() < 4u64 || cmd.byte(0u64) != 115u8 { return false }
+    let delim: u8 = cmd.byte(1u64)
+    let count: u64 = 0u64
+    for i in 1..cmd.len() { if cmd.byte(i) == delim { count = count + 1u64 } }
+    count == 3u64
+}
+
+test "bsed_first_and_global_substitution" {
+    assert is_valid_sub_cmd("s/old/new/g") && !is_valid_sub_cmd("d/a/b")
+    let line: Bytes = std.bytes.from_str("a=1 b=1 c=1")
+    let first: Bytes = substitute_line(line.view_of(), std.bytes.from_str("1").view_of(), std.bytes.from_str("9").view_of(), false)
+    let all: Bytes = substitute_line(line.view_of(), std.bytes.from_str("1").view_of(), std.bytes.from_str("9").view_of(), true)
+    assert std.bytes.eq(first.view_of(), std.bytes.from_str("a=9 b=1 c=1").view_of())
+    assert std.bytes.eq(all.view_of(), std.bytes.from_str("a=9 b=9 c=9").view_of())
+}

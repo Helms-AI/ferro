@@ -1,0 +1,47 @@
+// Ferro tools.bsqlite-trust: SQLite WAL frame checksum & crash-recovery invariant verifier.
+namespace tools.bsqlite_trust;
+
+@overflow(wrap)
+pub fn wal_checksum(words: [u32], s0_in: u32, s1_in: u32) -> (u32, u32) {
+    let s0: u64 = s0_in.to_u64(); let s1: u64 = s1_in.to_u64()
+    let i: u64 = 0u64
+    while i + 1u64 < words.len() {
+        s0 = (s0 + words[i].to_u64() + s1) & 0xffffffffu64
+        s1 = (s1 + words[i + 1u64].to_u64() + s0) & 0xffffffffu64
+        i = i + 2u64
+    }
+    (s0.to_u32(), s1.to_u32())
+}
+
+@overflow(wrap)
+pub fn wal_checksum_s0(words: [u32]) -> u32 {
+    let s0: u64 = 0u64; let s1: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 1u64 < words.len() {
+        s0 = (s0 + words[i].to_u64() + s1) & 0xffffffffu64
+        s1 = (s1 + words[i + 1u64].to_u64() + s0) & 0xffffffffu64
+        i = i + 2u64
+    }
+    s0.to_u32()
+}
+
+pub fn verify_wal_chain(salts: [u64], expected_salt: u64) -> u64 {
+    let valid_frames: u64 = 0u64
+    for i in 0..salts.len() {
+        if salts[i] == expected_salt { valid_frames = valid_frames + 1u64 } else { break }
+    }
+    valid_frames
+}
+
+test "bsqlite_trust_wal_checksum_and_chain" {
+    provide { Arena } {
+        let ws: [u32] = std.slice.new<u32>(4, 0u32)
+        ws[0] = 1u32; ws[1] = 2u32; ws[2] = 3u32; ws[3] = 4u32
+        let c1: u32 = wal_checksum_s0(ws)
+        ws[2] = 9u32
+        assert wal_checksum_s0(ws) != c1
+        let salts: [u64] = std.slice.new<u64>(4, 77u64)
+        salts[3] = 99u64
+        assert verify_wal_chain(salts, 77u64) == 3u64
+    }
+}

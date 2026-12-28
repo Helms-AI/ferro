@@ -1,0 +1,41 @@
+// Ferro apps.bgrep: fast line-oriented literal substring grepper (normal, -i & -v invert).
+namespace apps.bgrep;
+
+fn lower(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+pub fn line_contains(line: [u8], lo: u64, hi: u64, pat: [u8], ignore_case: bool) -> bool {
+    let plen: u64 = pat.len()
+    if plen == 0u64 { return true }
+    if hi - lo < plen { return false }
+    for i in lo..(hi - plen + 1u64) {
+        let ok: bool = true
+        for j in 0..plen {
+            let a: u8 = if ignore_case { lower(line[i + j]) } else { line[i + j] }
+            let b: u8 = if ignore_case { lower(pat[j]) } else { pat[j] }
+            if a != b { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+pub fn count_matching_lines(doc: [u8], pat: [u8], ignore_case: bool, invert: bool) -> u64 {
+    let matches: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let s: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let hit: bool = line_contains(doc, s, i, pat, ignore_case)
+        if (hit && !invert) || (!hit && invert) { matches = matches + 1u64 }
+        if i < n { i = i + 1u64 }
+    }
+    matches
+}
+
+test "bgrep_normal_icase_and_invert" {
+    let doc: Bytes = std.bytes.from_str("Ferro is fast\nblood reference\nFERRO pure\n")
+    let pat: Bytes = std.bytes.from_str("ferro")
+    assert count_matching_lines(doc.view_of(), pat.view_of(), false, false) == 0u64
+    assert count_matching_lines(doc.view_of(), pat.view_of(), true, false) == 2u64
+    assert count_matching_lines(doc.view_of(), pat.view_of(), true, true) == 1u64
+}

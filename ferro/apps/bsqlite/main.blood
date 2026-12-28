@@ -1,0 +1,25 @@
+// Ferro apps.bsqlite: SQLite REPL dot-command router & statement terminator check (<= 47 prod LOC).
+namespace apps.bsqlite;
+
+pub const CMD_SQL: u8 = 0u8
+pub const CMD_TABLES: u8 = 1u8
+pub const CMD_SCHEMA: u8 = 2u8
+pub const CMD_QUIT: u8 = 3u8
+
+pub fn classify_repl_cmd(line: str) -> u8 {
+    if line == ".tables" { CMD_TABLES }
+    else if line == ".schema" { CMD_SCHEMA }
+    else if line == ".quit" || line == ".exit" { CMD_QUIT }
+    else { CMD_SQL }
+}
+
+pub fn sql_complete(buf: str) -> bool {
+    let n: u64 = buf.len()
+    while n > 0u64 && (buf.byte(n - 1u64) == 32u8 || buf.byte(n - 1u64) == 10u8) { n = n - 1u64 }
+    n > 0u64 && buf.byte(n - 1u64) == 59u8
+}
+
+test "apps_bsqlite_repl_router" {
+    assert classify_repl_cmd(".tables") == CMD_TABLES && classify_repl_cmd(".quit") == CMD_QUIT
+    assert classify_repl_cmd("SELECT 1;") == CMD_SQL && sql_complete("SELECT 1; \n") && !sql_complete("SELECT 1")
+}

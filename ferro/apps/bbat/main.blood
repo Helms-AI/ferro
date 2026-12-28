@@ -1,0 +1,35 @@
+// Ferro apps.bbat: syntax-aware line-numbered file viewer & gutter formatter.
+namespace apps.bbat;
+
+pub fn gutter_width(total_lines: u64) -> u64 {
+    let w: u64 = 1u64; let n: u64 = total_lines
+    while n >= 10u64 { n = n / 10u64; w = w + 1u64 }
+    if w < 3u64 { 3u64 } else { w }
+}
+
+pub fn format_numbered_line(line_no: u64, width: u64, text: str) -> str {
+    let num: str = ""
+    num.push_u64(line_no)
+    let out: str = ""
+    let pad: u64 = if width > num.len() { width - num.len() } else { 0u64 }
+    for _i in 0..pad { out.push(" ") }
+    out.push(num)
+    out.push(" | ")
+    out.push(text)
+    out
+}
+
+pub fn count_lines(src: [u8]) -> u64 {
+    if src.len() == 0u64 { return 0u64 }
+    let lines: u64 = 1u64
+    for i in 0..src.len() {
+        if src[i] == 10u8 && i + 1u64 < src.len() { lines = lines + 1u64 }
+    }
+    lines
+}
+
+test "bbat_gutter_and_line_numbering" {
+    assert gutter_width(5u64) == 3u64 && gutter_width(1200u64) == 4u64
+    assert format_numbered_line(7u64, 3u64, "let x = 1") == "  7 | let x = 1"
+    assert count_lines(std.bytes.from_str("a\nb\nc\n").view_of()) == 3u64
+}

@@ -1,0 +1,57 @@
+// Ferro apps.bawk2: AWK-style field splitter, NR/NF counter & column numeric aggregator.
+namespace apps.bawk2;
+
+pub fn count_fields(line: [u8], sep: u8) -> u64 {
+    let n: u64 = line.len()
+    let i: u64 = 0u64; let nf: u64 = 0u64
+    while i < n {
+        while i < n && line[i] == sep { i = i + 1u64 }
+        if i < n {
+            nf = nf + 1u64
+            while i < n && line[i] != sep { i = i + 1u64 }
+        }
+    }
+    nf
+}
+
+pub fn field_u64(line: [u8], sep: u8, col_1based: u64) -> u64 fails { NotFound } {
+    let n: u64 = line.len()
+    let i: u64 = 0u64; let nf: u64 = 0u64
+    while i < n {
+        while i < n && line[i] == sep { i = i + 1u64 }
+        if i < n {
+            nf = nf + 1u64
+            let s: u64 = i
+            while i < n && line[i] != sep { i = i + 1u64 }
+            if nf == col_1based {
+                let v: u64 = 0u64
+                for k in s..i {
+                    if line[k] < 48u8 || line[k] > 57u8 { fail NotFound {} }
+                    v = v * 10u64 + (line[k] - 48u8).to_u64()
+                }
+                return v
+            }
+        }
+    }
+    fail NotFound {}
+}
+
+pub fn sum_column(doc: [u8], sep: u8, col_1based: u64) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let s: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let line: Bytes = Bytes.with_capacity(i - s)
+        for k in s..i { line.push_byte(doc[k]) }
+        total = total + (try { field_u64(line.view_of(), sep, col_1based)? } catch { _ => 0u64 })
+        i = i + 1u64
+    }
+    total
+}
+
+test "bawk2_field_split_and_sum" {
+    let doc: Bytes = std.bytes.from_str("alpha 10 ok\nbeta  25 ok\ngamma 65 ok\n")
+    assert count_fields(std.bytes.from_str("alpha  10  ok").view_of(), 32u8) == 3u64
+    assert sum_column(doc.view_of(), 32u8, 2u64) == 100u64
+}
