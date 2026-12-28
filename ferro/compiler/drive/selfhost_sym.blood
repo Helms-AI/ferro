@@ -104,7 +104,7 @@ pub struct ParamInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: 
 pub struct LocalInfo { pub name_s: u32, pub name_e: u32, pub slot: u32, pub ty: u32, pub elem: u32, pub is_ref: bool }
 
 @derive(Copy)
-pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool }
+pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool, pub expr_pos: u32 }
 
 @derive(Copy)
 pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32, pub res_slot: u32, pub res_ty: u32, pub res_elem: u32, pub has_val: bool }
@@ -1151,14 +1151,31 @@ pub fn collect_all_decls(mut c: Compiler) {
             let _ = eat_kind(mut c, TK_COLON)
             let ts: TypeSpec = parse_type_spec(mut c)
             let _ = eat_kind(mut c, TK_EQ)
+            let epos: u64 = c.pos
             let neg: bool = eat_kind(mut c, TK_MINUS)
             let vt: LexTok = bump_tok(mut c)
-            let val: u64 = if vt.kind == TK_TRUE { 1u64 }
+            let nk: u8 = peek_kind(mut c)
+            let is_cmpd: bool = vt.kind == TK_IDENT || vt.kind == TK_LPAREN || binop_prec(nk) > 0u8
+            let expr_pos: u32 = 0u32
+            if is_cmpd {
+                expr_pos = epos.to_u32()
+                let pd: u64 = if vt.kind == TK_LPAREN { 1u64 } else { 0u64 }
+                while peek_kind(mut c) != TK_EOF {
+                    let ck: u8 = peek_kind(mut c)
+                    if pd == 0u64 && (ck == TK_SEMI || ck == TK_PUB || ck == TK_PRIV || ck == TK_CONST || ck == TK_FN || ck == TK_STRUCT || ck == TK_ENUM || ck == TK_TEST || ck == TK_SERVICE || ck == TK_LAYER || ck == TK_AT || ck == TK_NAMESPACE) {
+                        break
+                    }
+                    if ck == TK_LPAREN { pd = pd + 1u64 }
+                    else if ck == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
+                    let _ = bump_tok(mut c)
+                }
+            }
+            let val: u64 = if is_cmpd || vt.kind == TK_FLOAT { 0u64 }
+                else if vt.kind == TK_TRUE { 1u64 }
                 else if vt.kind == TK_FALSE { 0u64 }
-                else if vt.kind == TK_FLOAT { 0u64 }
                 else { parse_int_lit_val(c.src, vt.start, vt.end) }
-            if neg && vt.kind != TK_FLOAT { val = 0u64.wrapping_sub(val) }
-            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg })
+            if !is_cmpd && neg && vt.kind != TK_FLOAT { val = 0u64.wrapping_sub(val) }
+            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: expr_pos })
             let _ = eat_kind(mut c, TK_SEMI)
         } else if k == TK_FN {
             c.item_count = c.item_count + 1u64
@@ -1344,7 +1361,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                         let neg: bool = eat_kind(mut c, TK_MINUS)
                         let vt: LexTok = bump_tok(mut c)
                         let val: u64 = if vt.kind == TK_FLOAT { 0u64 } else { parse_int_lit_val(c.src, vt.start, vt.end) }
-                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg })
+                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: 0u32 })
                         let _ = eat_kind(mut c, TK_SEMI)
                     } else if lk == TK_FN {
                         let _ = bump_tok(mut c)
