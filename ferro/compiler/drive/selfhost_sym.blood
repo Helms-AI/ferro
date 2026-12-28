@@ -5,6 +5,7 @@ pub const TGT_MACOS_ARM64: u8 = 0u8
 pub const TGT_LINUX_X64: u8 = 1u8
 pub const TGT_LINUX_ARM64: u8 = 2u8
 pub const TGT_WASM32: u8 = 3u8
+pub const TGT_WIN_X64: u8 = 4u8
 
 pub const TY_VOID: u32 = 0u32
 pub const TY_U64: u32 = 1u32
@@ -124,6 +125,9 @@ pub struct MonoEntry { pub tmpl_idx: u32, pub bind_start: u32, pub bind_count: u
 pub struct FnSigRes { pub pstart: u32, pub pcnt: u32, pub rty: u32, pub relem: u32 }
 
 @derive(Copy)
+pub struct FnAttrs { pub is_noinline: bool, pub link_s: u32, pub link_e: u32 }
+
+@derive(Copy)
 pub struct FnInfo {
     pub ns_s: u32, pub ns_e: u32,
     pub owner_s: u32, pub owner_e: u32,
@@ -134,6 +138,8 @@ pub struct FnInfo {
     pub is_main: bool,
     pub is_pub: bool,
     pub is_noinline: bool,
+    pub is_extern: bool,
+    pub link_s: u32, pub link_e: u32,
     pub idx_id: u32,
     pub layer_idx: i32,
     pub has_fails: bool,
@@ -529,6 +535,7 @@ pub fn find_fn_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i
     find_fn_idx(mut c, s, e)
 }
 
+@noinline
 pub fn find_qualified_fn(mut c: Compiler, q_s: u32, q_e: u32, m_s: u32, m_e: u32) -> i64 {
     let i: u64 = 0u64
     while i < c.fns.len() {
@@ -599,6 +606,7 @@ pub fn find_targ_bind(mut c: Compiler, s: u32, e: u32) -> i64 {
     -1i64
 }
 
+@noinline
 pub fn find_method_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, owner_s: u32, owner_e: u32, m_s: u32, m_e: u32) -> i64 {
     if ns_e > ns_s {
         let i: u64 = 0u64
@@ -637,6 +645,7 @@ pub fn find_struct_exact_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u3
     -1i64
 }
 
+@noinline
 pub fn find_struct_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
     if ns_e > ns_s {
         let ex: i64 = find_struct_exact_ns(mut c, ns_s, ns_e, s, e)
@@ -645,6 +654,7 @@ pub fn find_struct_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) 
     find_struct_idx(mut c, s, e)
 }
 
+@noinline
 pub fn find_const_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
     let i: u64 = 0u64
     while i < c.consts.len() {
@@ -749,6 +759,7 @@ pub fn find_enum_exact_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32)
     -1i64
 }
 
+@noinline
 pub fn find_enum_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
     if ns_e > ns_s {
         let ex: i64 = find_enum_exact_ns(mut c, ns_s, ns_e, s, e)
@@ -767,6 +778,7 @@ pub fn find_enum_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
     -1i64
 }
 
+@noinline
 pub fn find_enum_var(mut c: Compiler, enum_idx: u32, vs: u32, ve: u32) -> i64 {
     let en: EnumInfo = c.enums[enum_idx.to_u64()]
     let i: u64 = en.var_start.to_u64()
@@ -779,6 +791,7 @@ pub fn find_enum_var(mut c: Compiler, enum_idx: u32, vs: u32, ve: u32) -> i64 {
     -1i64
 }
 
+@noinline
 pub fn find_layer_by_name(mut c: Compiler, s: u32, e: u32) -> i64 {
     let i: u64 = 0u64
     while i < c.layers.len() {
@@ -849,6 +862,7 @@ pub fn find_enum_var_tag(mut c: Compiler, vs: u32, ve: u32) -> u32 {
     0u32
 }
 
+@noinline
 pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
     if ty == TY_VOID { out.push("void") }
     else if ty == TY_U64 || ty == TY_I64 { out.push("i64") }
@@ -917,6 +931,7 @@ pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
     }
 }
 
+@noinline
 pub fn push_llvm_zero(mut out: str, mut c: Compiler, ty: u32) {
     if ty == TY_F64 { out.push("0.0") }
     else if ty == TY_BOOL { out.push("false") }
@@ -933,6 +948,7 @@ pub fn push_llvm_zero(mut out: str, mut c: Compiler, ty: u32) {
     }
 }
 
+@noinline
 pub fn push_sizeof_expr(mut out: str, mut c: Compiler, ty: u32) {
     if c.target_id == TGT_WASM32 {
         if ty >= TY_PTR && ty <= TY_CANCEL { out.push("4"); return () }
@@ -954,6 +970,7 @@ pub fn push_sizeof_expr(mut out: str, mut c: Compiler, ty: u32) {
     }
 }
 
+@noinline
 pub fn skip_fn_type_effects(mut c: Compiler) {
     while true {
         let k: u8 = peek_kind(mut c)
@@ -1080,6 +1097,7 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "f64") { return TypeSpec { ty: TY_F64, elem: TY_VOID } }
     if src_eq_lit(c.src, s, e, "str") { return TypeSpec { ty: TY_STR, elem: TY_U8 } }
     if src_eq_lit(c.src, s, e, "Bytes") { return TypeSpec { ty: TY_BYTES, elem: TY_U8 } }
+    if src_eq_lit(c.src, s, e, "Ptr") { return TypeSpec { ty: TY_PTR, elem: TY_VOID } }
     if src_eq_lit(c.src, s, e, "Ordering") { return TypeSpec { ty: TY_ORDERING, elem: TY_VOID } }
     if src_eq_lit(c.src, s, e, "Vec") {
         let el: u32 = TY_U64
@@ -1335,7 +1353,7 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
     let def_names: Vec<NameSpan> = Vec.new()
     if eat_kind(mut c, TK_LBRACE) {
         while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-            let is_noinl: bool = skip_attrs(mut c)
+            let fa: FnAttrs = skip_attrs(mut c)
             let is_p: bool = eat_kind(mut c, TK_PUB)
             let _ = eat_kind(mut c, TK_PRIV)
             if eat_kind(mut c, TK_FN) {
@@ -1356,7 +1374,8 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                     name_s: mnm.start, name_e: mnm.end,
                     param_start: sig.pstart, param_count: sig.pcnt,
                     ret_ty: sig.rty, ret_elem: sig.relem,
-                    is_main: false, is_pub: is_p, is_noinline: is_noinl,
+                    is_main: false, is_pub: is_p, is_noinline: fa.is_noinline,
+                    is_extern: false, link_s: 0u32, link_e: 0u32,
                     idx_id: fidx, layer_idx: -1i32,
                     has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
                     tparam_start: 0u32, tparam_count: 0u32,
@@ -1400,6 +1419,7 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                             param_start: sig.pstart, param_count: sig.pcnt,
                             ret_ty: sig.rty, ret_elem: sig.relem,
                             is_main: false, is_pub: false, is_noinline: false,
+                            is_extern: false, link_s: 0u32, link_e: 0u32,
                             idx_id: fidx, layer_idx: -1i32,
                             has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
                             tparam_start: 0u32, tparam_count: 0u32,
@@ -1434,10 +1454,13 @@ pub fn skip_balanced_braces(mut c: Compiler) {
 }
 
 @noinline
-pub fn skip_attrs(mut c: Compiler) -> bool {
+pub fn skip_attrs(mut c: Compiler) -> FnAttrs {
     let noinl: bool = false
+    let ls: u32 = 0u32
+    let le: u32 = 0u32
     while eat_kind(mut c, TK_AT) {
         let at: LexTok = bump_tok(mut c)
+        let is_ln: bool = src_eq_lit(c.src, at.start, at.end, "link_name")
         if src_eq_lit(c.src, at.start, at.end, "noinline") { noinl = true }
         while eat_kind(mut c, TK_DOT) {
             let _ = bump_tok(mut c)
@@ -1445,13 +1468,17 @@ pub fn skip_attrs(mut c: Compiler) -> bool {
         if eat_kind(mut c, TK_LPAREN) {
             let depth: u64 = 1u64
             while depth > 0u64 && peek_kind(mut c) != TK_EOF {
-                let k: u8 = bump_tok(mut c).kind
-                if k == TK_LPAREN { depth = depth + 1u64 }
-                else if k == TK_RPAREN { depth = depth - 1u64 }
+                let tk: LexTok = bump_tok(mut c)
+                if tk.kind == TK_LPAREN { depth = depth + 1u64 }
+                else if tk.kind == TK_RPAREN { depth = depth - 1u64 }
+                else if is_ln && depth == 1u64 && tk.kind == TK_STR && tk.end > tk.start + 1u32 {
+                    ls = tk.start + 1u32
+                    le = tk.end - 1u32
+                }
             }
         }
     }
-    noinl
+    FnAttrs { is_noinline: noinl, link_s: ls, link_e: le }
 }
 
 pub fn skip_requires_clause(mut c: Compiler) {
@@ -1496,6 +1523,7 @@ pub fn parse_fn_clauses(mut c: Compiler) -> FnClauses {
     FnClauses { has_fails: has_f, needs_start: nstart, needs_count: ncnt }
 }
 
+@noinline
 pub fn skip_generic_params(mut c: Compiler) {
     if !eat_kind(mut c, TK_LT) { return () }
     let depth: u64 = 1u64
@@ -1506,6 +1534,7 @@ pub fn skip_generic_params(mut c: Compiler) {
     }
 }
 
+@noinline
 pub fn parse_int_lit_val(src: str, s: u32, e: u32) -> u64 {
     let i: u64 = s.to_u64()
     let lim: u64 = e.to_u64()
@@ -1541,6 +1570,7 @@ pub fn parse_int_lit_val(src: str, s: u32, e: u32) -> u64 {
     val
 }
 
+@noinline
 pub fn parse_int_lit_ty(src: str, s: u32, e: u32) -> u32 {
     let i: u64 = s.to_u64()
     let lim: u64 = e.to_u64()
@@ -1614,7 +1644,7 @@ pub fn collect_all_decls(mut c: Compiler) {
     c.cur_ns_e = 0u32
     let test_idx: u32 = 0u32
     while peek_kind(mut c) != TK_EOF {
-        let is_noinl: bool = skip_attrs(mut c)
+        let fa: FnAttrs = skip_attrs(mut c)
         let is_pub: bool = eat_kind(mut c, TK_PUB)
         let _ = eat_kind(mut c, TK_PRIV)
         let k: u8 = peek_kind(mut c)
@@ -1714,7 +1744,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                 let pd: u64 = if vt.kind == TK_LPAREN { 1u64 } else { 0u64 }
                 while peek_kind(mut c) != TK_EOF {
                     let ck: u8 = peek_kind(mut c)
-                    if pd == 0u64 && (ck == TK_SEMI || ck == TK_PUB || ck == TK_PRIV || ck == TK_CONST || ck == TK_FN || ck == TK_STRUCT || ck == TK_ENUM || ck == TK_TRAIT || ck == TK_IMPL || ck == TK_TEST || ck == TK_SERVICE || ck == TK_LAYER || ck == TK_AT || ck == TK_NAMESPACE) {
+                    if pd == 0u64 && (ck == TK_SEMI || ck == TK_PUB || ck == TK_PRIV || ck == TK_CONST || ck == TK_FN || ck == TK_EXTERN || ck == TK_STRUCT || ck == TK_ENUM || ck == TK_TRAIT || ck == TK_IMPL || ck == TK_TEST || ck == TK_SERVICE || ck == TK_LAYER || ck == TK_AT || ck == TK_NAMESPACE) {
                         break
                     }
                     if ck == TK_LPAREN { pd = pd + 1u64 }
@@ -1737,6 +1767,35 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_IMPL {
             c.item_count = c.item_count + 1u64
             parse_impl_decl(mut c, ns_s, ns_e)
+        } else if k == TK_EXTERN {
+            c.item_count = c.item_count + 1u64
+            let _ = bump_tok(mut c)
+            if peek_kind(mut c) == TK_STR { let _ = bump_tok(mut c) }
+            if eat_kind(mut c, TK_FN) {
+                let nm: LexTok = bump_tok(mut c)
+                let spos: u64 = c.pos
+                let sig: FnSigRes = parse_fn_sig_into_params(mut c)
+                let cl: FnClauses = parse_fn_clauses(mut c)
+                let _ = eat_kind(mut c, TK_SEMI)
+                let ls: u32 = if fa.link_e > fa.link_s { fa.link_s } else { nm.start }
+                let le: u32 = if fa.link_e > fa.link_s { fa.link_e } else { nm.end }
+                let fidx: u32 = c.fns.len().to_u32()
+                c.fns.push(FnInfo {
+                    ns_s: ns_s, ns_e: ns_e,
+                    owner_s: 0u32, owner_e: 0u32,
+                    owner_ty: TY_VOID, owner_elem: TY_VOID,
+                    name_s: nm.start, name_e: nm.end,
+                    param_start: sig.pstart, param_count: sig.pcnt,
+                    ret_ty: sig.rty, ret_elem: sig.relem,
+                    is_main: false, is_pub: is_pub, is_noinline: fa.is_noinline,
+                    is_extern: true, link_s: ls, link_e: le,
+                    idx_id: fidx, layer_idx: -1i32,
+                    has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
+                    tparam_start: 0u32, tparam_count: 0u32,
+                    sig_pos: spos, body_pos: 0u64, body_end: 0u64,
+                    mono_bind_start: 0u32, mono_bind_count: 0u32,
+                })
+            }
         } else if k == TK_FN {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
@@ -1772,7 +1831,10 @@ pub fn collect_all_decls(mut c: Compiler) {
                 ret_ty: sig.rty, ret_elem: sig.relem,
                 is_main: is_m_fn,
                 is_pub: is_pub,
-                is_noinline: is_noinl,
+                is_noinline: fa.is_noinline,
+                is_extern: false,
+                link_s: fa.link_s,
+                link_e: fa.link_e,
                 idx_id: fidx,
                 layer_idx: -1i32,
                 has_fails: cl.has_fails,
@@ -1950,6 +2012,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                             is_main: false,
                             is_pub: false,
                             is_noinline: false,
+                            is_extern: false,
+                            link_s: 0u32,
+                            link_e: 0u32,
                             idx_id: fidx,
                             layer_idx: layer_idx_u.to_i32(),
                             has_fails: cl.has_fails,

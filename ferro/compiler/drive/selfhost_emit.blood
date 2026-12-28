@@ -164,6 +164,22 @@ pub fn emit_coerce(mut c: Compiler, v: Val, target: u32) -> Val {
     if (v.ty == TY_TOKEN && target == TY_U64) || (v.ty == TY_U64 && target == TY_TOKEN) {
         return Val { reg: v.reg, ty: target, elem: TY_VOID }
     }
+    if v.ty == TY_PTR && is_int_ty(target) {
+        let r: u32 = fresh_reg(mut c)
+        let dt: str = llvm_ty_str(mut c, target)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = ptrtoint ptr %v"); c.fn_body.push_u64(v.reg.to_u64())
+        c.fn_body.push(" to "); c.fn_body.push(dt); c.fn_body.push("\n")
+        return Val { reg: r, ty: target, elem: TY_VOID }
+    }
+    if is_int_ty(v.ty) && target == TY_PTR {
+        let r: u32 = fresh_reg(mut c)
+        let st: str = llvm_ty_str(mut c, v.ty)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = inttoptr "); c.fn_body.push(st)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(" to ptr\n")
+        return Val { reg: r, ty: TY_PTR, elem: TY_VOID }
+    }
     v
 }
 
@@ -805,6 +821,7 @@ pub fn load_place(mut c: Compiler, p: PlaceRef) -> Val {
     Val { reg: r, ty: p.ty, elem: p.elem }
 }
 
+@noinline
 pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: LexTok) -> Val {
     // Handle constants & generic turbofish under std.*
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "u64") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "MAX") {
@@ -1556,8 +1573,72 @@ pub fn emit_std_slice_new(mut c: Compiler) -> Val {
     Val { reg: sr, ty: TY_SLICE, elem: el_ty }
 }
 
+@noinline
+pub fn is_multi_extern(mut c: Compiler, ls: u32, le: u32) -> bool {
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < c.fns.len() {
+        let f: FnInfo = c.fns[i]
+        if f.is_extern && src_spans_eq(c.src, f.link_s, f.link_e, ls, le) {
+            cnt = cnt + 1u64
+            if cnt > 1u64 { return true }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+@noinline
+pub fn emit_extern_decls(mut out: str, mut c: Compiler) {
+    let emitted: bool = false
+    let i: u64 = 0u64
+    while i < c.fns.len() {
+        let fi: FnInfo = c.fns[i]
+        if fi.is_extern {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < i {
+                let fj: FnInfo = c.fns[j]
+                if fj.is_extern && src_spans_eq(c.src, fj.link_s, fj.link_e, fi.link_s, fi.link_e) {
+                    dup = true
+                    break
+                }
+                j = j + 1u64
+            }
+            if !dup {
+                emitted = true
+                if is_multi_extern(mut c, fi.link_s, fi.link_e) {
+                    out.push("declare ptr @")
+                    push_src_span(mut out, c.src, fi.link_s, fi.link_e)
+                    out.push("(...)\n")
+                } else {
+                    out.push("declare ")
+                    push_llvm_ty(mut out, mut c, fi.ret_ty)
+                    out.push(" @")
+                    push_src_span(mut out, c.src, fi.link_s, fi.link_e)
+                    out.push("(")
+                    let k: u64 = 0u64
+                    while k < fi.param_count.to_u64() {
+                        if k > 0u64 { out.push(", ") }
+                        let pr: ParamInfo = c.params[fi.param_start.to_u64() + k]
+                        if pr.is_mut || is_array_ty(pr.ty) { out.push("ptr") }
+                        else { push_llvm_ty(mut out, mut c, pr.ty) }
+                        k = k + 1u64
+                    }
+                    out.push(")\n")
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    if emitted { out.push("\n") }
+}
+
+@noinline
 pub fn push_fn_sym(mut out: str, mut c: Compiler, fi: FnInfo, allow_main: bool) {
-    if allow_main && fi.is_main {
+    if fi.is_extern {
+        push_src_span(mut out, c.src, fi.link_s, fi.link_e)
+    } else if allow_main && fi.is_main {
         out.push("ferro_user_main")
     } else if c.target_id == TGT_WASM32 && fi.is_pub && fi.owner_e == fi.owner_s {
         push_src_span(mut out, c.src, fi.name_s, fi.name_e)
@@ -1678,7 +1759,19 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
         c.fn_body.push("%v"); c.fn_body.push_u64(res_r.to_u64()); c.fn_body.push(" = ")
     }
     let rts: str = llvm_ty_str(mut c, fi.ret_ty)
-    c.fn_body.push("call "); c.fn_body.push(rts); c.fn_body.push(" @")
+    c.fn_body.push("call "); c.fn_body.push(rts)
+    if fi.is_extern && is_multi_extern(mut c, fi.link_s, fi.link_e) {
+        c.fn_body.push(" (")
+        let k: u64 = 0u64
+        while k < arg_regs.len() {
+            if k > 0u64 { c.fn_body.push(", ") }
+            if arg_is_ptr[k] != 0u8 { c.fn_body.push("ptr") }
+            else { c.fn_body.push(llvm_ty_str(mut c, arg_tys[k])) }
+            k = k + 1u64
+        }
+        c.fn_body.push(")")
+    }
+    c.fn_body.push(" @")
     push_fn_sym(mut c.fn_body, mut c, fi, !has_self)
     c.fn_body.push("(")
     let j: u64 = 0u64
@@ -1849,7 +1942,7 @@ pub fn instantiate_generic_fn(mut c: Compiler, tmpl_idx: u64, targs: Vec<TypeSpe
             let j: u64 = 0u64
             while j < tpc {
                 let mb: TypeArgBind = c.mono_binds[me.bind_start.to_u64() + j]
-                if mb.ty != targs[j].ty || (mb.ty == TY_VEC && mb.elem != targs[j].elem) { same = false; break }
+                if mb.ty != targs[j].ty || ((mb.ty == TY_VEC || mb.ty == TY_SLICE) && mb.elem != targs[j].elem) { same = false; break }
                 j = j + 1u64
             }
             if same { return me.fn_idx.to_i64() }
@@ -1911,6 +2004,7 @@ pub fn instantiate_generic_fn(mut c: Compiler, tmpl_idx: u64, targs: Vec<TypeSpe
         param_start: sig.pstart, param_count: sig.pcnt,
         ret_ty: sig.rty, ret_elem: sig.relem,
         is_main: false, is_pub: false, is_noinline: tmpl.is_noinline,
+        is_extern: false, link_s: 0u32, link_e: 0u32,
         idx_id: new_fidx, layer_idx: -1i32,
         has_fails: tmpl.has_fails, needs_start: tmpl.needs_start, needs_count: tmpl.needs_count,
         tparam_start: 0u32, tparam_count: 0u32,
@@ -2048,6 +2142,7 @@ pub fn emit_generic_call(mut c: Compiler, tmpl_idx: u64, call_tok: LexTok) -> Va
     Val { reg: res_r, ty: fi.ret_ty, elem: fi.ret_elem }
 }
 
+@noinline
 pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     let mfi: i64 = find_method_for_ty(mut c, p.ty, p.elem, mtok.start, mtok.end)
     if mfi >= 0i64 {
@@ -2352,6 +2447,63 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     emit_scalar_method(mut c, lv, mtok, args)
 }
 
+@noinline
+pub fn emit_ptr_builtin(mut c: Compiler) -> Val {
+    let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+    let ctor: LexTok = bump_tok(mut c)
+    let _ = eat_kind(mut c, TK_LPAREN)
+    if src_eq_lit(c.src, ctor.start, ctor.end, "null") {
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = inttoptr i64 0 to ptr\n")
+        return Val { reg: r, ty: TY_PTR, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, ctor.start, ctor.end, "from_u64") {
+        let av: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
+        let _ = eat_kind(mut c, TK_RPAREN)
+        return emit_coerce(mut c, av, TY_PTR)
+    }
+    if src_eq_lit(c.src, ctor.start, ctor.end, "to_str") {
+        let pv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_PTR)
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let isn: u32 = fresh_reg(mut c)
+        let l_ok: u32 = fresh_lbl(mut c); let l_dn: u32 = fresh_lbl(mut c)
+        let out_sl: u32 = emit_alloca_slot(mut c, TY_STR)
+        c.fn_body.push("  store %Buf zeroinitializer, ptr %loc_"); c.fn_body.push_u64(out_sl.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(isn.to_u64()); c.fn_body.push(" = icmp ne ptr %v"); c.fn_body.push_u64(pv.reg.to_u64()); c.fn_body.push(", null\n")
+        c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(isn.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_dn.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
+        let ln: u32 = fresh_reg(mut c); let sb: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(ln.to_u64()); c.fn_body.push(" = call i64 @strlen(ptr %v"); c.fn_body.push_u64(pv.reg.to_u64()); c.fn_body.push(")\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(sb.to_u64()); c.fn_body.push(" = call %Buf @sh_bytes_to_str(ptr %v"); c.fn_body.push_u64(pv.reg.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(ln.to_u64()); c.fn_body.push(")\n")
+        c.fn_body.push("  store %Buf %v"); c.fn_body.push_u64(sb.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(out_sl.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_dn.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(l_dn.to_u64()); c.fn_body.push(":\n")
+        let res: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(res.to_u64()); c.fn_body.push(" = load %Buf, ptr %loc_"); c.fn_body.push_u64(out_sl.to_u64()); c.fn_body.push(", align 8\n")
+        return Val { reg: res, ty: TY_STR, elem: TY_U8 }
+    }
+    if src_eq_lit(c.src, ctor.start, ctor.end, "of_fn") {
+        let ft: LexTok = bump_tok(mut c)
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let fi_i: i64 = find_fn_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, ft.start, ft.end)
+        let r: u32 = fresh_reg(mut c)
+        if fi_i >= 0i64 {
+            let fi: FnInfo = c.fns[fi_i.to_u64()]
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = getelementptr i8, ptr @")
+            push_fn_sym(mut c.fn_body, mut c, fi, true)
+            c.fn_body.push(", i64 0\n")
+        } else {
+            record_err_tok(mut c, "unknown function in Ptr.of_fn", ft)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = inttoptr i64 0 to ptr\n")
+        }
+        return Val { reg: r, ty: TY_PTR, elem: TY_VOID }
+    }
+    let _ = eat_kind(mut c, TK_RPAREN)
+    let rz: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(rz.to_u64()); c.fn_body.push(" = inttoptr i64 0 to ptr\n")
+    Val { reg: rz, ty: TY_PTR, elem: TY_VOID }
+}
+
+@noinline
 pub fn emit_scalar_method(mut c: Compiler, v: Val, mtok: LexTok, args: Vec<Val>) -> Val {
     if src_eq_lit(c.src, mtok.start, mtok.end, "to_u64") { return emit_coerce(mut c, v, TY_U64) }
     if src_eq_lit(c.src, mtok.start, mtok.end, "to_i64") { return emit_coerce(mut c, v, TY_I64) }
@@ -2430,6 +2582,19 @@ pub fn emit_scalar_method(mut c: Compiler, v: Val, mtok: LexTok, args: Vec<Val>)
         c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
         c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 4\n")
         return Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "is_null") {
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = icmp eq ptr %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", null\n")
+        return Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "as_cstr") {
+        let bp: u32 = emit_buf_tmp_ptr(mut c, v)
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = call ptr @sh_str_cstr(ptr %loc_"); c.fn_body.push_u64(bp.to_u64()); c.fn_body.push(")\n")
+        return Val { reg: r, ty: TY_PTR, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "is_empty") {
         let ln: u32 = fresh_reg(mut c); let r: u32 = fresh_reg(mut c)
@@ -3111,6 +3276,10 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 return emit_std_call(mut c, m1, m2, m3)
             }
             return emit_std_call(mut c, m1, m1, m2)
+        }
+        // Ptr.null() / Ptr.from_u64(u64) / Ptr.to_str(Ptr) / Ptr.of_fn(fn_name)
+        if src_eq_lit(c.src, t.start, t.end, "Ptr") && peek_kind_at(mut c, 1u64) == TK_DOT {
+            return emit_ptr_builtin(mut c)
         }
         // Vec.new() / Vec.new_linear<T>() / Vec.drain_with<T>(move v) { move x => ... } / Vec.with_capacity<T>(n) / Bytes.*
         if (src_eq_lit(c.src, t.start, t.end, "Vec") || src_eq_lit(c.src, t.start, t.end, "Bytes")) && peek_kind_at(mut c, 1u64) == TK_DOT {
@@ -4515,9 +4684,10 @@ pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool,
     let out: str = ""
     emit_llvm_runtime_prelude(mut out, target_id)
     if c.uses_stdin && target_id != TGT_WASM32 {
-        emit_llvm_stdin_runtime(mut out)
+        emit_llvm_stdin_runtime(mut out, target_id)
     }
     emit_struct_type_defs(mut out, mut c)
+    emit_extern_decls(mut out, mut c)
     out.push(c.globals_ir)
     out.push("\n")
     out.push(c.defs_ir)
@@ -4558,7 +4728,7 @@ pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool,
     out
 }
 
-pub fn cmd_check(target: str, json_mode: bool) -> u8 {
+pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
@@ -4574,7 +4744,12 @@ pub fn cmd_check(target: str, json_mode: bool) -> u8 {
         }
         return 1u8
     }
+    let link_flags: Vec<str> = Vec.new()
+    if plugger_path.len() > 0u64 {
+        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
+    }
     let c: Compiler = compiler_new_mapped(src, sfiles)
+    c.target_id = target_id
     collect_all_decls(mut c)
     ast_index_all_decls(mut c)
     emit_all_fns(mut c)
@@ -4595,7 +4770,7 @@ pub fn cmd_check(target: str, json_mode: bool) -> u8 {
     0u8
 }
 
-pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool) -> u8 {
+pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
@@ -4611,6 +4786,10 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         }
         return 1u8
     }
+    let link_flags: Vec<str> = Vec.new()
+    if plugger_path.len() > 0u64 {
+        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
+    }
     let ll: str = compile_sources_to_ll(src, sfiles, test_mode, filter, target_id, json_mode)
     if ll.len() == 0u64 {
         return 1u8
@@ -4623,9 +4802,18 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     let tri: str = if target_id == TGT_LINUX_X64 { "x86_64-unknown-linux-gnu" }
         else if target_id == TGT_LINUX_ARM64 { "aarch64-unknown-linux-gnu" }
         else if target_id == TGT_WASM32 { "wasm32-unknown-unknown" }
+        else if target_id == TGT_WIN_X64 { "x86_64-pc-windows-msvc" }
         else { "" }
     let cmd: str = if target_id == TGT_MACOS_ARM64 {
-        "clang -O3 -mcpu=native -Wno-override-module '${ll_path}' -o '${out_path}'"
+        let base_c: str = "clang -O3 -mcpu=native -Wno-override-module '${ll_path}' -o '${out_path}'"
+        let li: u64 = 0u64
+        while li < link_flags.len() {
+            base_c.push(" '")
+            base_c.push(link_flags[li])
+            base_c.push("'")
+            li = li + 1u64
+        }
+        base_c
     } else {
         "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
     }
@@ -4653,7 +4841,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
 pub fn cmd_run(target: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let bin: str = "/tmp/ferro_sh_run_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", false, "", TGT_MACOS_ARM64, false)
+    let rc_b: u8 = cmd_build(target, bin, "", false, "", TGT_MACOS_ARM64, false, "")
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
@@ -4678,7 +4866,7 @@ pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
     }
     let fc: FileCounts = count_blood_text(src, false)
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", true, filter, TGT_MACOS_ARM64, json_mode)
+    let rc_b: u8 = cmd_build(target, bin, "", true, filter, TGT_MACOS_ARM64, json_mode, "")
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)

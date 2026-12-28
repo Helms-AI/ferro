@@ -47,6 +47,7 @@ pub const TK_IS: u8 = 43u8
 pub const TK_REQUIRES: u8 = 44u8
 pub const TK_TRAIT: u8 = 45u8
 pub const TK_IMPL: u8 = 46u8
+pub const TK_EXTERN: u8 = 47u8
 
 // Punctuation & Operators (50..99)
 pub const TK_LPAREN: u8 = 50u8
@@ -179,6 +180,7 @@ pub fn src_spans_eq(src: str, a_s: u32, a_e: u32, b_s: u32, b_e: u32) -> bool {
     true
 }
 
+@noinline
 pub fn push_src_span(mut out: str, src: str, s: u32, e: u32) {
     let i: u64 = s.to_u64()
     let lim: u64 = e.to_u64()
@@ -227,6 +229,7 @@ pub fn sh_classify_kw(src: str, s: u32, e: u32) -> u8 {
         if src_eq_lit(src, s, e, "struct") { return TK_STRUCT }
         if src_eq_lit(src, s, e, "return") { return TK_RETURN }
         if src_eq_lit(src, s, e, "assert") { return TK_ASSERT }
+        if src_eq_lit(src, s, e, "extern") { return TK_EXTERN }
     } else if n == 7u64 {
         if src_eq_lit(src, s, e, "provide") { return TK_PROVIDE }
         if src_eq_lit(src, s, e, "service") { return TK_SERVICE }
