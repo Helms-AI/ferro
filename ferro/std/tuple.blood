@@ -1,0 +1,70 @@
+// Ferro 2-, 3-, and 4-tuple equality, lexicographic order & 128-bit wy_fold hashing (<= 71 prod LOC).
+namespace std.tuple;
+
+const WY_1: u64 = 0x477563b5d8094cf4
+const WY_2: u64 = 0x2eca7794e435a2cc
+const WY_3: u64 = 0xf8ef78a80d8a28ec
+
+@derive(Copy)
+pub struct Pair { pub a: u64, pub b: u64 }
+
+@derive(Copy)
+pub struct Triple { pub a: u64, pub b: u64, pub c: u64 }
+
+@derive(Copy)
+pub struct Quad { pub a: u64, pub b: u64, pub c: u64, pub d: u64 }
+
+@overflow(wrap)
+pub fn wy_fold(x: u64, y: u64, prime: u64) -> u64 {
+    let a: u64 = x ^ prime
+    let b: u64 = y ^ (prime * 0x9e3779b97f4a7c15)
+    let a0: u64 = a & 0xffffffff
+    let a1: u64 = a >> 32
+    let b0: u64 = b & 0xffffffff
+    let b1: u64 = b >> 32
+    let p00: u64 = a0 * b0
+    let p01: u64 = a0 * b1
+    let p10: u64 = a1 * b0
+    let p11: u64 = a1 * b1
+    let mid: u64 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let lo: u64 = (p00 & 0xffffffff) | (mid << 32)
+    let hi: u64 = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    lo ^ hi
+}
+
+fn cmp_u(x: u64, y: u64) -> i64 { if x < y { -1 } else if x > y { 1 } else { 0 } }
+
+pub fn pair_eq(x: Pair, y: Pair) -> bool { x.a == y.a && x.b == y.b }
+pub fn pair_swap(x: Pair) -> Pair { Pair { a: x.b, b: x.a } }
+pub fn pair_cmp(x: Pair, y: Pair) -> i64 { let c: i64 = cmp_u(x.a, y.a); if c != 0 { c } else { cmp_u(x.b, y.b) } }
+pub fn pair_hash(x: Pair) -> u64 { wy_fold(x.a, x.b, WY_1) }
+
+pub fn triple_eq(x: Triple, y: Triple) -> bool { x.a == y.a && x.b == y.b && x.c == y.c }
+pub fn triple_cmp(x: Triple, y: Triple) -> i64 {
+    let c0: i64 = cmp_u(x.a, y.a)
+    if c0 != 0 { return c0 }
+    let c1: i64 = cmp_u(x.b, y.b)
+    if c1 != 0 { c1 } else { cmp_u(x.c, y.c) }
+}
+pub fn triple_hash(x: Triple) -> u64 { wy_fold(wy_fold(x.a, x.b, WY_1), x.c, WY_2) }
+
+pub fn quad_eq(x: Quad, y: Quad) -> bool { x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d }
+pub fn quad_cmp(x: Quad, y: Quad) -> i64 {
+    let c0: i64 = triple_cmp(Triple { a: x.a, b: x.b, c: x.c }, Triple { a: y.a, b: y.b, c: y.c })
+    if c0 != 0 { c0 } else { cmp_u(x.d, y.d) }
+}
+pub fn quad_hash(x: Quad) -> u64 { wy_fold(triple_hash(Triple { a: x.a, b: x.b, c: x.c }), x.d, WY_3) }
+
+test "tuple_ops_and_hash" {
+    let p1: Pair = Pair { a: 1, b: 9 }
+    let p2: Pair = Pair { a: 2, b: 0 }
+    assert pair_eq(pair_swap(p1), Pair { a: 9, b: 1 })
+    assert pair_cmp(p1, p2) == -1 && pair_cmp(p2, p1) == 1 && pair_cmp(p1, p1) == 0
+    assert pair_hash(p1) != pair_hash(pair_swap(p1))
+    let t1: Triple = Triple { a: 1, b: 2, c: 3 }
+    let t2: Triple = Triple { a: 1, b: 2, c: 4 }
+    assert triple_cmp(t1, t2) == -1 && !triple_eq(t1, t2) && triple_hash(t1) != triple_hash(t2)
+    let q1: Quad = Quad { a: 1, b: 2, c: 3, d: 4 }
+    let q2: Quad = Quad { a: 1, b: 2, c: 3, d: 5 }
+    assert quad_cmp(q1, q2) == -1 && quad_eq(q1, q1) && quad_hash(q1) != quad_hash(q2)
+}

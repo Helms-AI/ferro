@@ -1,0 +1,41 @@
+// Ferro Result outcome operations matching std.Result semantics (<= 43 prod LOC).
+namespace std.result;
+
+@derive(Copy)
+pub enum ResU64 { Ok { value: u64 }, Err { error: u64 } }
+
+pub fn is_ok(r: ResU64) -> bool {
+    match r { ResU64.Ok { value: _ } => true, ResU64.Err { error: _ } => false }
+}
+
+pub fn is_err(r: ResU64) -> bool { !is_ok(r) }
+
+pub fn unwrap_or(r: ResU64, fallback: u64) -> u64 {
+    match r { ResU64.Ok { value } => value, ResU64.Err { error: _ } => fallback }
+}
+
+pub fn value(r: ResU64) -> u64 fails { NotFound } {
+    match r { ResU64.Ok { value } => value, ResU64.Err { error: _ } => fail NotFound {} }
+}
+
+pub fn error(r: ResU64) -> u64 fails { NotFound } {
+    match r { ResU64.Ok { value: _ } => fail NotFound {}, ResU64.Err { error } => error }
+}
+
+pub fn eq(a: ResU64, b: ResU64) -> bool {
+    if is_ok(a) { is_ok(b) && unwrap_or(a, 0) == unwrap_or(b, 0) }
+    else { is_err(b) && (try { error(a)? } catch { _ => 0 }) == (try { error(b)? } catch { _ => 1 }) }
+}
+
+test "result_ops" {
+    let a: ResU64 = ResU64.Ok { value: 77 }
+    let b: ResU64 = ResU64.Err { error: 13 }
+    assert is_ok(a) && !is_err(a) && is_err(b) && !is_ok(b)
+    assert unwrap_or(a, 0) == 77 && unwrap_or(b, 5) == 5
+    assert eq(a, ResU64.Ok { value: 77 }) && eq(b, ResU64.Err { error: 13 }) && !eq(a, b)
+    let v1: u64 = try { value(a)? } catch { _ => 0 }
+    let v2: u64 = try { value(b)? } catch { _ => 99 }
+    let e1: u64 = try { error(b)? } catch { _ => 0 }
+    let e2: u64 = try { error(a)? } catch { _ => 88 }
+    assert v1 == 77 && v2 == 99 && e1 == 13 && e2 == 88
+}

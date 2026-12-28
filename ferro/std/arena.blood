@@ -1,0 +1,121 @@
+// Ferro typed-ID dense arena, checked ordinal narrowings & scoped Arena scratch slices (<= 194 prod LOC).
+namespace std.arena;
+
+@derive(Copy)
+pub struct NodeId { pub raw: u32 }
+
+@derive(Copy)
+pub struct EdgeId { pub raw: u32 }
+
+pub fn node_of(value: u64) -> NodeId requires value <= 4294967295u64 {
+    NodeId { raw: value.to_u32() }
+}
+
+pub fn node_index(id: NodeId) -> u64 { id.raw.to_u64() }
+
+pub fn edge_of(value: u64) -> EdgeId requires value <= 4294967295u64 {
+    EdgeId { raw: value.to_u32() }
+}
+
+pub fn edge_index(id: EdgeId) -> u64 { id.raw.to_u64() }
+
+pub fn narrow_u8(value: u64) -> u8 requires value <= 255u64 { value.to_u8() }
+
+pub fn narrow_u16(value: u64) -> u16 requires value <= 65535u64 { value.to_u16() }
+
+pub fn narrow_u32(value: u64) -> u32 requires value <= 4294967295u64 { value.to_u32() }
+
+pub fn check_ordinal_bound(value: u64, count: u64) requires value < count {
+    let _v: u64 = value
+    let _c: u64 = count
+}
+
+pub struct ArenaU64 {
+    priv items: Vec<u64>,
+}
+
+pub fn arena_new() -> ArenaU64 {
+    ArenaU64 { items: Vec.new<u64>() }
+}
+
+pub fn arena_with_capacity(cap: u64) -> ArenaU64 {
+    ArenaU64 { items: Vec.with_capacity<u64>(cap) }
+}
+
+pub fn arena_filled(n: u64, value: u64) -> ArenaU64 {
+    ArenaU64 { items: Vec.filled<u64>(n, value) }
+}
+
+pub fn arena_len(a: ArenaU64) -> u64 { a.items.len() }
+
+pub fn arena_is_empty(a: ArenaU64) -> bool { a.items.len() == 0u64 }
+
+pub fn arena_alloc(mut a: ArenaU64, value: u64) -> NodeId {
+    let idx: u64 = a.items.len()
+    a.items.push(value)
+    node_of(idx)
+}
+
+pub fn arena_get(a: ArenaU64, id: NodeId) -> u64 {
+    a.items[id.raw.to_u64()]
+}
+
+pub fn arena_set(mut a: ArenaU64, id: NodeId, value: u64) {
+    a.items[id.raw.to_u64()] = value
+}
+
+pub fn arena_clear(mut a: ArenaU64) {
+    a.items.clear()
+}
+
+pub fn arena_contains(a: ArenaU64, id: NodeId) -> bool {
+    id.raw.to_u64() < a.items.len()
+}
+
+@overflow(wrap)
+pub fn arena_sum(a: ArenaU64) -> u64 {
+    let s: u64 = 0
+    for i in 0..a.items.len() {
+        s = s + a.items[i]
+    }
+    s
+}
+
+pub fn scratch_prefix_sum(n: u64) -> u64 {
+    provide { Arena } {
+        let buf: [u64] = std.slice.new<u64>(n, 0u64)
+        for i in 0..n {
+            buf[i] = i + 1u64
+        }
+        let acc: u64 = 0
+        for i in 0..n {
+            acc = acc + buf[i]
+        }
+        acc
+    }
+}
+
+test "arena_typed_ids_and_dense_table" {
+    let a: ArenaU64 = arena_with_capacity(8)
+    assert arena_is_empty(a)
+    let id0: NodeId = arena_alloc(mut a, 100)
+    let id1: NodeId = arena_alloc(mut a, 200)
+    let id2: NodeId = arena_alloc(mut a, 300)
+    assert node_index(id0) == 0 && node_index(id1) == 1 && node_index(id2) == 2
+    assert arena_len(a) == 3 && !arena_is_empty(a) && arena_contains(a, id2)
+    assert arena_get(a, id0) == 100 && arena_get(a, id1) == 200 && arena_get(a, id2) == 300
+    arena_set(mut a, id1, 250)
+    assert arena_get(a, id1) == 250 && arena_sum(a) == 650
+    arena_clear(mut a)
+    assert arena_is_empty(a) && !arena_contains(a, id0)
+}
+
+test "arena_filled_narrow_and_scratch" {
+    let f: ArenaU64 = arena_filled(5, 7)
+    assert arena_len(f) == 5 && arena_sum(f) == 35
+    assert narrow_u8(255) == 255u8 && narrow_u16(65535) == 65535u16 && narrow_u32(1000) == 1000u32
+    let e: EdgeId = edge_of(19)
+    assert edge_index(e) == 19
+    check_ordinal_bound(4, 5)
+    assert scratch_prefix_sum(100) == 5050
+}

@@ -1,0 +1,27 @@
+// Ferro optional-value operations matching std.Option semantics (<= 32 prod LOC).
+namespace std.option;
+
+@derive(Copy)
+pub enum OptU64 { None, Some { value: u64 } }
+
+pub fn none() -> OptU64 { OptU64.None }
+pub fn some(v: u64) -> OptU64 { OptU64.Some { value: v } }
+pub fn is_some(o: OptU64) -> bool { match o { OptU64.Some { value: _ } => true, OptU64.None => false } }
+pub fn is_none(o: OptU64) -> bool { !is_some(o) }
+pub fn unwrap_or(o: OptU64, fallback: u64) -> u64 { match o { OptU64.Some { value } => value, OptU64.None => fallback } }
+pub fn get(o: OptU64) -> u64 fails { NotFound } { match o { OptU64.Some { value } => value, OptU64.None => fail NotFound {} } }
+pub fn eq(a: OptU64, b: OptU64) -> bool { if is_some(a) { is_some(b) && unwrap_or(a, 0) == unwrap_or(b, 0) } else { is_none(b) } }
+pub fn take(mut o: OptU64) -> OptU64 { let prev: OptU64 = o; o = none(); prev }
+
+test "option_ops" {
+    let s: OptU64 = some(42)
+    let n: OptU64 = none()
+    assert is_some(s) && !is_none(s) && is_none(n) && !is_some(n)
+    assert unwrap_or(s, 9) == 42 && unwrap_or(n, 9) == 9
+    assert eq(s, some(42)) && !eq(s, n) && eq(n, none())
+    let got: u64 = try { get(s)? } catch { _ => 0 }
+    let miss: u64 = try { get(n)? } catch { _ => 99 }
+    assert got == 42 && miss == 99
+    let t: OptU64 = take(mut s)
+    assert unwrap_or(t, 0) == 42 && is_none(s)
+}

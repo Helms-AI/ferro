@@ -1,0 +1,146 @@
+// Ferro monotonic timing spans, robust sample statistics & paired ABBA benchmark analysis (<= 1489 prod LOC).
+namespace std.perf;
+
+@derive(Copy)
+pub struct Span {
+    pub start_ns: u64,
+    pub end_ns: u64,
+}
+
+@derive(Copy)
+pub struct SampleStats {
+    pub count: u64,
+    pub min: u64,
+    pub p25: u64,
+    pub median: u64,
+    pub p75: u64,
+    pub p95: u64,
+    pub max: u64,
+    pub iqr: u64,
+    pub mean_ns: f64,
+}
+
+pub fn elapsed_ns(start: u64, end: u64) -> u64 {
+    if end >= start { end - start } else { 0u64 }
+}
+
+pub fn span_begin() -> Span {
+    let t: u64 = std.perf.now_ns()
+    Span { start_ns: t, end_ns: t }
+}
+
+pub fn span_finish(s: Span) -> Span {
+    Span { start_ns: s.start_ns, end_ns: std.perf.now_ns() }
+}
+
+pub fn span_ns(s: Span) -> u64 { elapsed_ns(s.start_ns, s.end_ns) }
+
+fn swap_sample(mut xs: [u64], i: u64, j: u64) {
+    let t: u64 = xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+
+fn sift_down(mut xs: [u64], start: u64, end: u64) {
+    let root: u64 = start
+    while root * 2u64 + 1u64 < end {
+        let child: u64 = root * 2u64 + 1u64
+        let best: u64 = root
+        if xs[best] < xs[child] { best = child }
+        if child + 1u64 < end && xs[best] < xs[child + 1u64] { best = child + 1u64 }
+        if best == root { return }
+        swap_sample(mut xs, root, best)
+        root = best
+    }
+}
+
+pub fn sort_samples(mut xs: [u64]) {
+    let n: u64 = xs.len()
+    if n < 2u64 { return }
+    let i: u64 = n / 2u64
+    while i > 0u64 {
+        i = i - 1u64
+        sift_down(mut xs, i, n)
+    }
+    let end: u64 = n
+    while end > 1u64 {
+        end = end - 1u64
+        swap_sample(mut xs, 0u64, end)
+        sift_down(mut xs, 0u64, end)
+    }
+}
+
+pub fn percentile_sorted(xs: [u64], num: u64, den: u64) -> u64 {
+    let n: u64 = xs.len()
+    if n == 0u64 { return 0u64 }
+    let idx: u64 = ((n - 1u64) * num) / den
+    xs[idx]
+}
+
+pub fn summarize_samples(mut xs: [u64]) -> SampleStats {
+    let n: u64 = xs.len()
+    if n == 0u64 {
+        return SampleStats { count: 0, min: 0, p25: 0, median: 0, p75: 0, p95: 0, max: 0, iqr: 0, mean_ns: 0.0 }
+    }
+    sort_samples(mut xs)
+    let total: f64 = 0.0
+    for i in 0..n { total = total + xs[i].to_f64() }
+    let q1: u64 = percentile_sorted(xs, 1u64, 4u64)
+    let med: u64 = xs[n / 2u64]
+    let q3: u64 = percentile_sorted(xs, 3u64, 4u64)
+    let p95: u64 = percentile_sorted(xs, 95u64, 100u64)
+    SampleStats {
+        count: n,
+        min: xs[0],
+        p25: q1,
+        median: med,
+        p75: q3,
+        p95: p95,
+        max: xs[n - 1u64],
+        iqr: q3 - q1,
+        mean_ns: total / n.to_f64(),
+    }
+}
+
+pub fn abba_speedup(ferro_ns: u64, baseline_ns: u64) -> f64 {
+    if ferro_ns == 0u64 { return 0.0 }
+    baseline_ns.to_f64() / ferro_ns.to_f64()
+}
+
+pub fn paired_wins(a: [u64], b: [u64]) -> u64 {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let wins: u64 = 0
+    for i in 0..n {
+        if a[i] < b[i] { wins = wins + 1u64 }
+    }
+    wins
+}
+
+pub fn throughput_mb_per_sec(bytes: u64, ns: u64) -> f64 {
+    if ns == 0u64 { return 0.0 }
+    (bytes.to_f64() * 1000.0) / ns.to_f64()
+}
+
+@overflow(wrap)
+pub fn black_box_u64(x: u64) -> u64 { x }
+
+test "perf_monotonic_span_and_stats" {
+    let s0: Span = span_begin()
+    let acc: u64 = 0
+    for i in 0..1000u64 { acc = acc.wrapping_add(i * 3u64) }
+    let s1: Span = span_finish(s0)
+    assert black_box_u64(acc) > 0u64 && s1.end_ns >= s1.start_ns && span_ns(s1) == (s1.end_ns - s1.start_ns)
+    provide { Arena } {
+        let xs: [u64] = std.slice.new<u64>(9, 0u64)
+        xs[0] = 900; xs[1] = 100; xs[2] = 500; xs[3] = 300; xs[4] = 700
+        xs[5] = 200; xs[6] = 800; xs[7] = 400; xs[8] = 600
+        let st: SampleStats = summarize_samples(mut xs)
+        assert st.count == 9 && st.min == 100 && st.p25 == 300 && st.median == 500
+        assert st.p75 == 700 && st.max == 900 && st.iqr == 400 && st.mean_ns == 500.0
+        let base: [u64] = std.slice.new<u64>(4, 500u64)
+        let cand: [u64] = std.slice.new<u64>(4, 400u64)
+        cand[2] = 600u64
+        assert paired_wins(cand, base) == 3u64
+        assert abba_speedup(400, 500) > 1.24 && throughput_mb_per_sec(1000000, 1000000) == 1000.0
+    }
+}
