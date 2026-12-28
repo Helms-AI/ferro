@@ -8,7 +8,8 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("target datalayout = \"e-m:o-i64:64-i128:128-n32:64-S128\"\n")
     out.push("target triple = \"arm64-apple-macosx15.0.0\"\n\n")
     out.push("%Buf = type { ptr, i64, i64 }\n")
-    out.push("%Slice = type { ptr, i64 }\n\n")
+    out.push("%Slice = type { ptr, i64 }\n")
+    out.push("%Closure = type { ptr, ptr }\n\n")
 
     // Standard POSIX / C89 declarations (zero platform-dependent struct layouts)
     out.push("declare ptr @malloc(i64)\n")
@@ -51,8 +52,10 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("@__sh_ls_suf = private unnamed_addr constant [14 x i8] c\"' 2>/dev/null\\00\"\n")
     out.push("@__sh_argc = internal global i32 0, align 4\n")
     out.push("@__sh_argv = internal global ptr null, align 8\n")
-    out.push("@__sh_err_flag = internal global i1 false, align 1\n")
-    out.push("@__sh_err_tag = internal global i32 0, align 4\n")
+    out.push("@__sh_err_flag = internal thread_local global i1 false, align 1\n")
+    out.push("@__sh_err_tag = internal thread_local global i32 0, align 4\n")
+    out.push("@__sh_err_buf = internal thread_local global [128 x i8] zeroinitializer, align 8\n")
+    out.push("@__sh_layer_ctx = internal thread_local global [16 x i64] zeroinitializer, align 8\n")
     out.push("@__sh_hex_lut = private unnamed_addr constant [16 x i8] c\"0123456789abcdef\"\n\n")
 
     // Trap & monotonic clock
@@ -189,6 +192,14 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("  %c1 = icmp ult i64 %n, 1\n  %cnt = select i1 %c1, i64 1, i64 %n\n")
     out.push("  %p = call ptr @calloc(i64 %cnt, i64 %esz)\n")
     out.push("  %s0 = insertvalue %Slice undef, ptr %p, 0\n  %s1 = insertvalue %Slice %s0, i64 %n, 1\n  ret %Slice %s1\n}\n\n")
+
+    out.push("define internal %Buf @sh_str_slice(ptr %s, i64 %lo, i64 %hi) {\n")
+    out.push("  %lp = getelementptr inbounds %Buf, ptr %s, i32 0, i32 1\n  %len = load i64, ptr %lp, align 8\n")
+    out.push("  %h1 = icmp ugt i64 %hi, %len\n  %h2 = select i1 %h1, i64 %len, i64 %hi\n")
+    out.push("  %ok = icmp ugt i64 %h2, %lo\n  br i1 %ok, label %do_s, label %empty\n")
+    out.push("do_s:\n  %p = load ptr, ptr %s, align 8\n  %sp = getelementptr inbounds i8, ptr %p, i64 %lo\n")
+    out.push("  %cnt = sub i64 %h2, %lo\n  %res = call %Buf @sh_str_lit(ptr %sp, i64 %cnt)\n  ret %Buf %res\n")
+    out.push("empty:\n  ret %Buf zeroinitializer\n}\n\n")
 
     out.push("define internal %Buf @sh_bytes_from_str(ptr %s) {\n")
     out.push("  %p = call ptr @sh_str_cstr(ptr %s)\n")
