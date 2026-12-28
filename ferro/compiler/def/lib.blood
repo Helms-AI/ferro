@@ -1,0 +1,69 @@
+// Ferro compiler.def: Canonical DefId, FileId, Span, and span-merge / FNV-1a def hashing.
+namespace compiler.def;
+
+@derive(Copy)
+pub struct FileId { pub raw: u32 }
+
+@derive(Copy)
+pub struct DefId { pub hash_lo: u64, pub hash_hi: u64 }
+
+@derive(Copy)
+pub struct Span { pub file: u32, pub start: u32, pub end: u32 }
+
+pub fn span_new(file: u32, start: u32, end: u32) -> Span {
+    Span { file: file, start: start, end: end }
+}
+
+pub fn span_size(s: Span) -> u32 {
+    if s.end > s.start { s.end - s.start } else { 0u32 }
+}
+
+pub fn span_merge(a: Span, b: Span) -> Span {
+    let lo: u32 = if a.start < b.start { a.start } else { b.start }
+    let hi: u32 = if a.end > b.end { a.end } else { b.end }
+    Span { file: a.file, start: lo, end: hi }
+}
+
+pub fn span_contains(outer: Span, inner: Span) -> bool {
+    outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end
+}
+
+pub fn def_id_hash(pkg: [u8], kind: [u8], name: [u8]) -> DefId {
+    let h1: u64 = 14695981039346656037u64
+    let h2: u64 = 1099511628211u64 ^ 0x9E3779B97F4A7C15u64
+    for i in 0..pkg.len() {
+        h1 = (h1 ^ pkg[i].to_u64()).wrapping_mul(1099511628211u64)
+        h2 = (h2 ^ (pkg[i].to_u64() + 17u64)).wrapping_mul(1099511628211u64)
+    }
+    h1 = (h1 ^ 0x3Au64).wrapping_mul(1099511628211u64)
+    for i in 0..kind.len() {
+        h1 = (h1 ^ kind[i].to_u64()).wrapping_mul(1099511628211u64)
+        h2 = (h2 ^ (kind[i].to_u64() + 31u64)).wrapping_mul(1099511628211u64)
+    }
+    h1 = (h1 ^ 0x3Au64).wrapping_mul(1099511628211u64)
+    for i in 0..name.len() {
+        h1 = (h1 ^ name[i].to_u64()).wrapping_mul(1099511628211u64)
+        h2 = (h2 ^ (name[i].to_u64() + 53u64)).wrapping_mul(1099511628211u64)
+    }
+    DefId { hash_lo: h1, hash_hi: h2 }
+}
+
+pub fn def_id_eq(a: DefId, b: DefId) -> bool {
+    a.hash_lo == b.hash_lo && a.hash_hi == b.hash_hi
+}
+
+test "compiler_def_span_and_id" {
+    let a: Span = span_new(1u32, 10u32, 22u32)
+    let b: Span = span_new(1u32, 18u32, 40u32)
+    let m: Span = span_merge(a, b)
+    assert m.start == 10u32 && m.end == 40u32 && span_size(m) == 30u32
+    assert span_contains(m, a) && span_contains(m, b)
+    let p: Bytes = std.bytes.from_str("std")
+    let k: Bytes = std.bytes.from_str("fn")
+    let n1: Bytes = std.bytes.from_str("sort")
+    let n2: Bytes = std.bytes.from_str("copy")
+    let d1: DefId = def_id_hash(p.view_of(), k.view_of(), n1.view_of())
+    let d2: DefId = def_id_hash(p.view_of(), k.view_of(), n1.view_of())
+    let d3: DefId = def_id_hash(p.view_of(), k.view_of(), n2.view_of())
+    assert def_id_eq(d1, d2) && !def_id_eq(d1, d3)
+}

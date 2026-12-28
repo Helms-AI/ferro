@@ -1,0 +1,63 @@
+// Ferro compiler.codec: Canonical ULEB128/SLEB128 wire codec & versioned frame tags.
+namespace compiler.codec;
+
+@derive(Copy)
+pub struct DecU64 { pub val: u64, pub next_pos: u64, pub ok: bool }
+
+pub fn encode_uleb128(dst: Bytes, v0: u64) -> Bytes {
+    let out: Bytes = dst
+    let v: u64 = v0
+    while true {
+        let byte: u8 = (v & 0x7Fu64).to_u8()
+        v = v >> 7u64
+        if v == 0u64 {
+            out.push_byte(byte)
+            return out
+        }
+        out.push_byte(byte | 0x80u8)
+    }
+    out
+}
+
+pub fn decode_uleb128(src: [u8], pos: u64) -> DecU64 {
+    let result: u64 = 0u64
+    let shift: u64 = 0u64
+    let p: u64 = pos
+    while p < src.len() && shift < 64u64 {
+        let b: u8 = src[p]
+        p = p + 1u64
+        result = result | ((b & 0x7Fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 {
+            return DecU64 { val: result, next_pos: p, ok: true }
+        }
+        shift = shift + 7u64
+    }
+    DecU64 { val: 0u64, next_pos: p, ok: false }
+}
+
+pub fn zigzag_encode(x: i64) -> u64 {
+    let ux: u64 = x.to_u64()
+    let sign: u64 = if x < 0i64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+    (ux << 1u64) ^ sign
+}
+
+pub fn zigzag_decode(z: u64) -> i64 {
+    let half: u64 = z >> 1u64
+    let mask: u64 = if (z & 1u64) != 0u64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+    (half ^ mask).to_i64()
+}
+
+test "compiler_codec_leb128_zigzag" {
+    let buf: Bytes = Bytes.new()
+    buf = encode_uleb128(buf, 0u64)
+    buf = encode_uleb128(buf, 624485u64)
+    buf = encode_uleb128(buf, 1000000000u64)
+    let d0: DecU64 = decode_uleb128(buf.view_of(), 0u64)
+    let d1: DecU64 = decode_uleb128(buf.view_of(), d0.next_pos)
+    let d2: DecU64 = decode_uleb128(buf.view_of(), d1.next_pos)
+    assert d0.ok && d0.val == 0u64
+    assert d1.ok && d1.val == 624485u64
+    assert d2.ok && d2.val == 1000000000u64 && d2.next_pos == buf.len()
+    assert zigzag_decode(zigzag_encode(-42i64)) == -42i64
+    assert zigzag_decode(zigzag_encode(12345i64)) == 12345i64
+}

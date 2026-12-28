@@ -1,0 +1,50 @@
+// Ferro compiler.find: Workspace symbol index & substring/prefix matcher.
+namespace compiler.find;
+
+@derive(Copy)
+pub struct SymSpan { pub def_id: u64, pub name_start: u64, pub name_end: u64 }
+
+pub fn slice_has_prefix(pool: [u8], start: u64, end: u64, prefix: [u8]) -> bool {
+    if end - start < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if pool[start + i] != prefix[i] { return false }
+    }
+    true
+}
+
+pub fn slice_contains(pool: [u8], start: u64, end: u64, needle: [u8]) -> bool {
+    let n: u64 = needle.len()
+    if n == 0u64 { return true }
+    if end - start < n { return false }
+    let limit: u64 = end - n + 1u64
+    for pos in start..limit {
+        let matched: bool = true
+        for j in 0..n {
+            if pool[pos + j] != needle[j] { matched = false; break }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+pub fn find_matching_defs(pool: [u8], syms: [SymSpan], needle: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..syms.len() {
+        let s: SymSpan = syms[i]
+        if slice_contains(pool, s.name_start, s.name_end, needle) {
+            out.push(s.def_id)
+        }
+    }
+    out
+}
+
+test "compiler_find_symbols" {
+    let pool: Bytes = std.bytes.from_str("parse_exprparse_typelower_mir")
+    let syms: Vec<SymSpan> = Vec.new()
+    syms.push(SymSpan { def_id: 10u64, name_start: 0u64, name_end: 10u64 })
+    syms.push(SymSpan { def_id: 20u64, name_start: 10u64, name_end: 20u64 })
+    syms.push(SymSpan { def_id: 30u64, name_start: 20u64, name_end: 29u64 })
+    let hits: Vec<u64> = find_matching_defs(pool.view_of(), syms.view_of(), std.bytes.from_str("parse_").view_of())
+    assert hits.len() == 2u64 && hits[0u64] == 10u64 && hits[1u64] == 20u64
+    assert slice_has_prefix(pool.view_of(), 20u64, 29u64, std.bytes.from_str("lower").view_of())
+}

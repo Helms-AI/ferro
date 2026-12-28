@@ -1,0 +1,54 @@
+// Ferro compiler.store_v2: Content-addressed definition store envelope & structural diff.
+namespace compiler.store_v2;
+
+pub const MAGIC_STORE: u32 = 0x46525332u32
+
+@derive(Copy)
+pub struct StoreEntry { pub def_id: u64, pub body_digest: u64, pub sig_digest: u64, pub name_hash: u64 }
+
+@derive(Copy)
+pub struct DiffSummary { pub added: u64, pub body_changed: u64, pub sig_changed: u64, pub renamed_only: u64 }
+
+pub fn envelope_checksum(magic: u32, schema_ver: u32, payload: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64 ^ (magic.to_u64() << 32u64) ^ schema_ver.to_u64()
+    for i in 0..payload.len() {
+        h = (h ^ payload[i].to_u64()).wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+pub fn diff_snapshots(prev: [StoreEntry], curr: [StoreEntry]) -> DiffSummary {
+    let added: u64 = 0u64
+    let body_chg: u64 = 0u64
+    let sig_chg: u64 = 0u64
+    let renamed: u64 = 0u64
+    for i in 0..curr.len() {
+        let c: StoreEntry = curr[i]
+        let found: bool = false
+        for j in 0..prev.len() {
+            let p: StoreEntry = prev[j]
+            if p.def_id == c.def_id {
+                found = true
+                if p.sig_digest != c.sig_digest { sig_chg = sig_chg + 1u64 }
+                else if p.body_digest != c.body_digest { body_chg = body_chg + 1u64 }
+                else if p.name_hash != c.name_hash { renamed = renamed + 1u64 }
+            }
+        }
+        if !found { added = added + 1u64 }
+    }
+    DiffSummary { added: added, body_changed: body_chg, sig_changed: sig_chg, renamed_only: renamed }
+}
+
+test "compiler_store_v2_diff_and_envelope" {
+    let p: Vec<StoreEntry> = Vec.new()
+    p.push(StoreEntry { def_id: 1u64, body_digest: 10u64, sig_digest: 20u64, name_hash: 30u64 })
+    p.push(StoreEntry { def_id: 2u64, body_digest: 11u64, sig_digest: 21u64, name_hash: 31u64 })
+    let c: Vec<StoreEntry> = Vec.new()
+    c.push(StoreEntry { def_id: 1u64, body_digest: 10u64, sig_digest: 20u64, name_hash: 99u64 })
+    c.push(StoreEntry { def_id: 2u64, body_digest: 77u64, sig_digest: 21u64, name_hash: 31u64 })
+    c.push(StoreEntry { def_id: 3u64, body_digest: 12u64, sig_digest: 22u64, name_hash: 32u64 })
+    let d: DiffSummary = diff_snapshots(p.view_of(), c.view_of())
+    assert d.renamed_only == 1u64 && d.body_changed == 1u64 && d.sig_changed == 0u64 && d.added == 1u64
+    let chk: u64 = envelope_checksum(MAGIC_STORE, 1u32, std.bytes.from_str("hello").view_of())
+    assert chk != 0u64 && chk == envelope_checksum(MAGIC_STORE, 1u32, std.bytes.from_str("hello").view_of())
+}

@@ -1,0 +1,60 @@
+// Ferro compiler.ingest: Source LOC scanner, namespace extractor, and package manifest scanner.
+namespace compiler.ingest;
+
+@derive(Copy)
+pub struct SourceStats { pub total_lines: u64, pub code_lines: u64, pub test_blocks: u64 }
+
+fn is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 13u8 }
+
+fn starts_with_at(src: [u8], pos: u64, pat: [u8]) -> bool {
+    if pos + pat.len() > src.len() { return false }
+    for j in 0..pat.len() {
+        if src[pos + j] != pat[j] { return false }
+    }
+    true
+}
+
+pub fn scan_source_stats(src: [u8]) -> SourceStats {
+    let total: u64 = 0u64
+    let code: u64 = 0u64
+    let tests: u64 = 0u64
+    let test_pat: Bytes = std.bytes.from_str("test \"")
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let line_end: u64 = i
+        while line_end < n && src[line_end] != 10u8 { line_end = line_end + 1u64 }
+        total = total + 1u64
+        let p: u64 = i
+        while p < line_end && is_ws(src[p]) { p = p + 1u64 }
+        if p < line_end {
+            let is_comment: bool = (p + 1u64 < line_end) && src[p] == 47u8 && src[p + 1u64] == 47u8
+            if !is_comment {
+                code = code + 1u64
+                if starts_with_at(src, p, test_pat.view_of()) { tests = tests + 1u64 }
+            }
+        }
+        i = if line_end < n { line_end + 1u64 } else { n }
+    }
+    SourceStats { total_lines: total, code_lines: code, test_blocks: tests }
+}
+
+pub fn count_manifest_members(src: [u8]) -> u64 {
+    let count: u64 = 0u64
+    let in_str: bool = false
+    for i in 0..src.len() {
+        if src[i] == 34u8 {
+            if in_str { count = count + 1u64 }
+            in_str = !in_str
+        }
+    }
+    count
+}
+
+test "compiler_ingest_stats" {
+    let src: Bytes = std.bytes.from_str("// comment\n\nnamespace a;\nfn f() -> u64 { 1u64 }\ntest \"t\" { assert f() == 1u64 }\n")
+    let st: SourceStats = scan_source_stats(src.view_of())
+    assert st.total_lines == 5u64 && st.code_lines == 3u64 && st.test_blocks == 1u64
+    let man: Bytes = std.bytes.from_str("members = [\"std\", \"compiler\", \"pkg\"]")
+    assert count_manifest_members(man.view_of()) == 3u64
+}

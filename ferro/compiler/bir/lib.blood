@@ -1,0 +1,59 @@
+// Ferro compiler.bir: Blood IR (SSA MIR) basic blocks, terminators & unreachable-block pruning.
+namespace compiler.bir;
+
+pub const TERM_RET: u8 = 0u8
+pub const TERM_GOTO: u8 = 1u8
+pub const TERM_BRANCH: u8 = 2u8
+pub const TERM_TRAP: u8 = 3u8
+
+@derive(Copy)
+pub struct BasicBlock {
+    pub id: u32,
+    pub stmt_count: u32,
+    pub term_kind: u8,
+    pub succ_a: u32,
+    pub succ_b: u32
+}
+
+pub fn mark_reachable(blocks: [BasicBlock], entry: u32) -> Vec<u8> {
+    let n: u64 = blocks.len()
+    let seen: Vec<u8> = Vec.new()
+    for _ in 0..n { seen.push(0u8) }
+    let work: Vec<u32> = Vec.new()
+    if entry.to_u64() < n {
+        seen[entry.to_u64()] = 1u8
+        work.push(entry)
+    }
+    while work.len() > 0u64 {
+        let cur: u32 = work[work.len() - 1u64]
+        let _ = work.pop()
+        let bb: BasicBlock = blocks[cur.to_u64()]
+        if bb.term_kind == TERM_GOTO || bb.term_kind == TERM_BRANCH {
+            let a: u64 = bb.succ_a.to_u64()
+            if a < n && seen[a] == 0u8 { seen[a] = 1u8; work.push(bb.succ_a) }
+        }
+        if bb.term_kind == TERM_BRANCH {
+            let b: u64 = bb.succ_b.to_u64()
+            if b < n && seen[b] == 0u8 { seen[b] = 1u8; work.push(bb.succ_b) }
+        }
+    }
+    seen
+}
+
+pub fn count_live_blocks(seen: [u8]) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..seen.len() { if seen[i] != 0u8 { c = c + 1u64 } }
+    c
+}
+
+test "compiler_bir_reachability" {
+    let bbs: Vec<BasicBlock> = Vec.new()
+    bbs.push(BasicBlock { id: 0u32, stmt_count: 3u32, term_kind: TERM_BRANCH, succ_a: 1u32, succ_b: 2u32 })
+    bbs.push(BasicBlock { id: 1u32, stmt_count: 1u32, term_kind: TERM_GOTO, succ_a: 3u32, succ_b: 0u32 })
+    bbs.push(BasicBlock { id: 2u32, stmt_count: 2u32, term_kind: TERM_GOTO, succ_a: 3u32, succ_b: 0u32 })
+    bbs.push(BasicBlock { id: 3u32, stmt_count: 1u32, term_kind: TERM_RET, succ_a: 0u32, succ_b: 0u32 })
+    bbs.push(BasicBlock { id: 4u32, stmt_count: 5u32, term_kind: TERM_TRAP, succ_a: 0u32, succ_b: 0u32 })
+    let seen: Vec<u8> = mark_reachable(bbs.view_of(), 0u32)
+    assert count_live_blocks(seen.view_of()) == 4u64
+    assert seen[3u64] == 1u8 && seen[4u64] == 0u8
+}

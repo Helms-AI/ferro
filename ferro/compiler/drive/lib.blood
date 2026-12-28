@@ -1,0 +1,55 @@
+// Ferro compiler.drive: CLI verb dispatcher & Ferro monotonic ratchet debt engine.
+namespace compiler.drive;
+
+pub const VERB_UNKNOWN: u8 = 0u8
+pub const VERB_CHECK: u8 = 1u8
+pub const VERB_BUILD: u8 = 2u8
+pub const VERB_RUN: u8 = 3u8
+pub const VERB_TEST: u8 = 4u8
+pub const VERB_BENCH: u8 = 5u8
+pub const VERB_LOC: u8 = 6u8
+pub const VERB_RATCHET: u8 = 7u8
+
+@derive(Copy)
+pub struct RatchetState {
+    pub missing_mods: u64,
+    pub over_half_mods: u64,
+    pub bench_uncovered: u64,
+    pub bench_slower: u64,
+    pub non_ferro_files: u64
+}
+
+fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+pub fn parse_verb(arg: [u8]) -> u8 {
+    if bytes_eq(arg, std.bytes.from_str("check").view_of()) { return VERB_CHECK }
+    if bytes_eq(arg, std.bytes.from_str("build").view_of()) { return VERB_BUILD }
+    if bytes_eq(arg, std.bytes.from_str("run").view_of()) { return VERB_RUN }
+    if bytes_eq(arg, std.bytes.from_str("test").view_of()) { return VERB_TEST }
+    if bytes_eq(arg, std.bytes.from_str("bench").view_of()) { return VERB_BENCH }
+    if bytes_eq(arg, std.bytes.from_str("loc").view_of()) { return VERB_LOC }
+    if bytes_eq(arg, std.bytes.from_str("ratchet").view_of()) { return VERB_RATCHET }
+    VERB_UNKNOWN
+}
+
+pub fn ratchet_debt(s: RatchetState) -> u64 {
+    s.missing_mods + (s.over_half_mods * 2u64) + s.bench_uncovered + s.bench_slower + s.non_ferro_files
+}
+
+test "compiler_drive_verbs_and_ratchet" {
+    assert parse_verb(std.bytes.from_str("test").view_of()) == VERB_TEST
+    assert parse_verb(std.bytes.from_str("ratchet").view_of()) == VERB_RATCHET
+    assert parse_verb(std.bytes.from_str("retired").view_of()) == VERB_UNKNOWN
+    let zero: RatchetState = RatchetState {
+        missing_mods: 0u64, over_half_mods: 0u64, bench_uncovered: 0u64, bench_slower: 0u64, non_ferro_files: 0u64
+    }
+    assert ratchet_debt(zero) == 0u64
+    let mid: RatchetState = RatchetState {
+        missing_mods: 35u64, over_half_mods: 1u64, bench_uncovered: 0u64, bench_slower: 2u64, non_ferro_files: 39u64
+    }
+    assert ratchet_debt(mid) == 78u64
+}

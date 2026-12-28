@@ -1,0 +1,87 @@
+// Ferro compiler.comptime: Compile-time constant evaluator & checked arithmetic folder (<= 117 LOC).
+namespace compiler.comptime;
+
+pub const OP_ADD: u8 = 0u8
+pub const OP_SUB: u8 = 1u8
+pub const OP_MUL: u8 = 2u8
+pub const OP_DIV: u8 = 3u8
+pub const OP_SHL: u8 = 4u8
+pub const OP_SHR: u8 = 5u8
+pub const OP_BITAND: u8 = 6u8
+pub const OP_BITOR: u8 = 7u8
+pub const OP_BITXOR: u8 = 8u8
+
+@derive(Copy)
+pub struct FoldOut { pub ok: bool, pub val: u64 }
+
+pub fn fold_u64(op: u8, lhs: u64, rhs: u64) -> FoldOut {
+    if op == OP_ADD {
+        let r: u64 = lhs + rhs
+        if r < lhs { return FoldOut { ok: false, val: 0u64 } }
+        return FoldOut { ok: true, val: r }
+    }
+    if op == OP_SUB {
+        if rhs > lhs { return FoldOut { ok: false, val: 0u64 } }
+        return FoldOut { ok: true, val: lhs - rhs }
+    }
+    if op == OP_MUL {
+        if lhs != 0u64 && rhs > (0xFFFFFFFFFFFFFFFFu64 / lhs) {
+            return FoldOut { ok: false, val: 0u64 }
+        }
+        return FoldOut { ok: true, val: lhs * rhs }
+    }
+    if op == OP_DIV {
+        if rhs == 0u64 { return FoldOut { ok: false, val: 0u64 } }
+        return FoldOut { ok: true, val: lhs / rhs }
+    }
+    if op == OP_SHL {
+        if rhs >= 64u64 { return FoldOut { ok: false, val: 0u64 } }
+        return FoldOut { ok: true, val: lhs << rhs }
+    }
+    if op == OP_SHR {
+        if rhs >= 64u64 { return FoldOut { ok: false, val: 0u64 } }
+        return FoldOut { ok: true, val: lhs >> rhs }
+    }
+    if op == OP_BITAND { return FoldOut { ok: true, val: lhs & rhs } }
+    if op == OP_BITOR { return FoldOut { ok: true, val: lhs | rhs } }
+    if op == OP_BITXOR { return FoldOut { ok: true, val: lhs ^ rhs } }
+    FoldOut { ok: false, val: 0u64 }
+}
+
+pub fn eval_rpn(ops: [u8], imms: [u64]) -> FoldOut {
+    let stack: Vec<u64> = Vec.new()
+    for i in 0..ops.len() {
+        let op: u8 = ops[i]
+        if op == 255u8 {
+            stack.push(imms[i])
+        } else {
+            if stack.len() < 2u64 { return FoldOut { ok: false, val: 0u64 } }
+            let b: u64 = stack[stack.len() - 1u64]
+            let _ = stack.pop()
+            let a: u64 = stack[stack.len() - 1u64]
+            let _ = stack.pop()
+            let r: FoldOut = fold_u64(op, a, b)
+            if !r.ok { return r }
+            stack.push(r.val)
+        }
+    }
+    if stack.len() != 1u64 { return FoldOut { ok: false, val: 0u64 } }
+    FoldOut { ok: true, val: stack[0u64] }
+}
+
+test "compiler_comptime_fold" {
+    let a: FoldOut = fold_u64(OP_ADD, 100u64, 23u64)
+    assert a.ok && a.val == 123u64
+    assert !fold_u64(OP_DIV, 10u64, 0u64).ok
+    assert !fold_u64(OP_SUB, 3u64, 9u64).ok
+    assert !fold_u64(OP_SHL, 1u64, 64u64).ok
+    let ops: Vec<u8> = Vec.new()
+    let imms: Vec<u64> = Vec.new()
+    ops.push(255u8); imms.push(6u64)
+    ops.push(255u8); imms.push(7u64)
+    ops.push(OP_MUL); imms.push(0u64)
+    ops.push(255u8); imms.push(8u64)
+    ops.push(OP_ADD); imms.push(0u64)
+    let res: FoldOut = eval_rpn(ops.view_of(), imms.view_of())
+    assert res.ok && res.val == 50u64
+}

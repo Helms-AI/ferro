@@ -1,0 +1,59 @@
+// Ferro compiler.eval: Register-based MIR interpreter with step budget & trap handling.
+namespace compiler.eval;
+
+pub const OP_LOADI: u8 = 0u8
+pub const OP_ADD: u8 = 1u8
+pub const OP_SUB: u8 = 2u8
+pub const OP_MUL: u8 = 3u8
+pub const OP_JNZ: u8 = 4u8
+pub const OP_RET: u8 = 5u8
+
+@derive(Copy)
+pub struct Inst { pub op: u8, pub dst: u8, pub a: u8, pub b: u8, pub imm: i64 }
+
+@derive(Copy)
+pub struct EvalOut { pub ok: bool, pub val: i64, pub steps: u64 }
+
+pub fn run_mir(prog: [Inst], n_regs: u64, gas: u64) -> EvalOut {
+    let regs: Vec<i64> = Vec.new()
+    for _ in 0..n_regs { regs.push(0i64) }
+    let pc: u64 = 0u64
+    let steps: u64 = 0u64
+    while pc < prog.len() && steps < gas {
+        let ins: Inst = prog[pc]
+        steps = steps + 1u64
+        if ins.op == OP_LOADI {
+            regs[ins.dst.to_u64()] = ins.imm
+            pc = pc + 1u64
+        } else if ins.op == OP_ADD {
+            regs[ins.dst.to_u64()] = regs[ins.a.to_u64()] + regs[ins.b.to_u64()]
+            pc = pc + 1u64
+        } else if ins.op == OP_SUB {
+            regs[ins.dst.to_u64()] = regs[ins.a.to_u64()] - regs[ins.b.to_u64()]
+            pc = pc + 1u64
+        } else if ins.op == OP_MUL {
+            regs[ins.dst.to_u64()] = regs[ins.a.to_u64()] * regs[ins.b.to_u64()]
+            pc = pc + 1u64
+        } else if ins.op == OP_JNZ {
+            if regs[ins.a.to_u64()] != 0i64 { pc = ins.imm.to_u64() } else { pc = pc + 1u64 }
+        } else if ins.op == OP_RET {
+            return EvalOut { ok: true, val: regs[ins.a.to_u64()], steps: steps }
+        } else {
+            return EvalOut { ok: false, val: 0i64, steps: steps }
+        }
+    }
+    EvalOut { ok: false, val: 0i64, steps: steps }
+}
+
+test "compiler_eval_sum_loop" {
+    let p: Vec<Inst> = Vec.new()
+    p.push(Inst { op: OP_LOADI, dst: 0u8, a: 0u8, b: 0u8, imm: 0i64 })
+    p.push(Inst { op: OP_LOADI, dst: 1u8, a: 0u8, b: 0u8, imm: 10i64 })
+    p.push(Inst { op: OP_LOADI, dst: 2u8, a: 0u8, b: 0u8, imm: 1i64 })
+    p.push(Inst { op: OP_ADD, dst: 0u8, a: 0u8, b: 1u8, imm: 0i64 })
+    p.push(Inst { op: OP_SUB, dst: 1u8, a: 1u8, b: 2u8, imm: 0i64 })
+    p.push(Inst { op: OP_JNZ, dst: 0u8, a: 1u8, b: 0u8, imm: 3i64 })
+    p.push(Inst { op: OP_RET, dst: 0u8, a: 0u8, b: 0u8, imm: 0i64 })
+    let out: EvalOut = run_mir(p.view_of(), 4u64, 1000u64)
+    assert out.ok && out.val == 55i64 && out.steps == 34u64
+}

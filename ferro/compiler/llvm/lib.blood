@@ -1,0 +1,41 @@
+// Ferro compiler.llvm: LLVM target triple, data layout & function attribute descriptors.
+namespace compiler.llvm;
+
+pub const TARGET_ARM64_MACOS: u8 = 0u8
+pub const TARGET_X64_LINUX: u8 = 1u8
+pub const TARGET_WASM32: u8 = 2u8
+
+pub const ATTR_NOUNWIND: u32 = 1u32
+pub const ATTR_READONLY: u32 = 2u32
+pub const ATTR_WILLRETURN: u32 = 4u32
+pub const ATTR_ALWAYSINLINE: u32 = 8u32
+pub const ATTR_NOALIAS: u32 = 16u32
+
+@derive(Copy)
+pub struct TargetSpec { pub target: u8, pub ptr_bits: u8, pub uses_fastcc: bool, pub supports_simd128: bool }
+
+pub fn target_spec(target: u8) -> TargetSpec {
+    if target == TARGET_ARM64_MACOS {
+        return TargetSpec { target: target, ptr_bits: 64u8, uses_fastcc: true, supports_simd128: true }
+    }
+    if target == TARGET_X64_LINUX {
+        return TargetSpec { target: target, ptr_bits: 64u8, uses_fastcc: true, supports_simd128: true }
+    }
+    TargetSpec { target: TARGET_WASM32, ptr_bits: 32u8, uses_fastcc: false, supports_simd128: true }
+}
+
+pub fn pure_fn_attrs(is_leaf: bool, is_small: bool) -> u32 {
+    let m: u32 = ATTR_NOUNWIND | ATTR_WILLRETURN
+    if is_leaf { m = m | ATTR_READONLY }
+    if is_small { m = m | ATTR_ALWAYSINLINE }
+    m
+}
+
+test "compiler_llvm_target_and_attrs" {
+    let arm: TargetSpec = target_spec(TARGET_ARM64_MACOS)
+    let wasm: TargetSpec = target_spec(TARGET_WASM32)
+    assert arm.ptr_bits == 64u8 && arm.uses_fastcc
+    assert wasm.ptr_bits == 32u8 && !wasm.uses_fastcc && wasm.supports_simd128
+    let a: u32 = pure_fn_attrs(true, true)
+    assert (a & ATTR_NOUNWIND) != 0u32 && (a & ATTR_READONLY) != 0u32 && (a & ATTR_ALWAYSINLINE) != 0u32
+}

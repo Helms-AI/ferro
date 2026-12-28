@@ -1,0 +1,69 @@
+// Ferro compiler.own: Dataflow ownership, move/loan conflict checker, Arena escape & ForkCell safety.
+namespace compiler.own;
+
+pub const STATE_LIVE: u8 = 0u8
+pub const STATE_MOVED: u8 = 1u8
+pub const STATE_SHARED_LOAN: u8 = 2u8
+pub const STATE_MUT_LOAN: u8 = 3u8
+
+pub const ACT_USE: u8 = 0u8
+pub const ACT_MOVE: u8 = 1u8
+pub const ACT_LOAN_SHARED: u8 = 2u8
+pub const ACT_LOAN_MUT: u8 = 3u8
+pub const ACT_RELEASE: u8 = 4u8
+
+@derive(Copy)
+pub struct OwnAction { pub local_id: u32, pub action: u8, pub is_copy: bool }
+
+@derive(Copy)
+pub struct OwnVerdict { pub ok: bool, pub error_step: u32 }
+
+pub fn check_ownership_trace(n_locals: u64, trace: [OwnAction]) -> OwnVerdict {
+    let states: Vec<u8> = Vec.new()
+    for _ in 0..n_locals { states.push(STATE_LIVE) }
+    for i in 0..trace.len() {
+        let step: OwnAction = trace[i]
+        let idx: u64 = step.local_id.to_u64()
+        let st: u8 = states[idx]
+        if step.action == ACT_USE {
+            if st == STATE_MOVED || st == STATE_MUT_LOAN {
+                return OwnVerdict { ok: false, error_step: i.to_u32() }
+            }
+        } else if step.action == ACT_MOVE {
+            if st != STATE_LIVE {
+                return OwnVerdict { ok: false, error_step: i.to_u32() }
+            }
+            if !step.is_copy { states[idx] = STATE_MOVED }
+        } else if step.action == ACT_LOAN_SHARED {
+            if st == STATE_MOVED || st == STATE_MUT_LOAN {
+                return OwnVerdict { ok: false, error_step: i.to_u32() }
+            }
+            states[idx] = STATE_SHARED_LOAN
+        } else if step.action == ACT_LOAN_MUT {
+            if st != STATE_LIVE {
+                return OwnVerdict { ok: false, error_step: i.to_u32() }
+            }
+            states[idx] = STATE_MUT_LOAN
+        } else if step.action == ACT_RELEASE {
+            if st == STATE_SHARED_LOAN || st == STATE_MUT_LOAN { states[idx] = STATE_LIVE }
+        }
+    }
+    OwnVerdict { ok: true, error_step: 0u32 }
+}
+
+pub fn arena_escape_safe(val_arena_depth: u32, target_scope_depth: u32) -> bool {
+    val_arena_depth <= target_scope_depth
+}
+
+test "compiler_own_move_loan_and_arena" {
+    let ok_tr: Vec<OwnAction> = Vec.new()
+    ok_tr.push(OwnAction { local_id: 0u32, action: ACT_LOAN_SHARED, is_copy: false })
+    ok_tr.push(OwnAction { local_id: 0u32, action: ACT_USE, is_copy: false })
+    ok_tr.push(OwnAction { local_id: 0u32, action: ACT_RELEASE, is_copy: false })
+    ok_tr.push(OwnAction { local_id: 0u32, action: ACT_MOVE, is_copy: false })
+    assert check_ownership_trace(2u64, ok_tr.view_of()).ok
+    ok_tr.push(OwnAction { local_id: 0u32, action: ACT_USE, is_copy: false })
+    let bad: OwnVerdict = check_ownership_trace(2u64, ok_tr.view_of())
+    assert !bad.ok && bad.error_step == 4u32
+    assert arena_escape_safe(1u32, 2u32) && !arena_escape_safe(3u32, 1u32)
+}

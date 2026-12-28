@@ -1,0 +1,56 @@
+// Ferro compiler.codegen: ABI value layout engine (24B SSO str, 24B Vec, 8B Box, niche Option).
+namespace compiler.codegen;
+
+pub const KIND_SCALAR: u8 = 0u8
+pub const KIND_SSO_STR: u8 = 1u8
+pub const KIND_VEC: u8 = 2u8
+pub const KIND_BOX: u8 = 3u8
+pub const KIND_SLICE: u8 = 4u8
+
+@derive(Copy)
+pub struct Layout { pub size: u32, pub align: u32, pub has_niche: bool }
+
+pub fn align_up(offset: u32, align: u32) -> u32 {
+    if align <= 1u32 { return offset }
+    let mask: u32 = align - 1u32
+    (offset + mask) & (0xFFFFFFFFu32 ^ mask)
+}
+
+pub fn builtin_layout(kind: u8, ptr_bytes: u32) -> Layout {
+    if kind == KIND_SSO_STR { return Layout { size: 24u32, align: 8u32, has_niche: false } }
+    if kind == KIND_VEC { return Layout { size: ptr_bytes * 3u32, align: ptr_bytes, has_niche: true } }
+    if kind == KIND_BOX { return Layout { size: ptr_bytes, align: ptr_bytes, has_niche: true } }
+    if kind == KIND_SLICE { return Layout { size: ptr_bytes * 2u32, align: ptr_bytes, has_niche: false } }
+    Layout { size: 8u32, align: 8u32, has_niche: false }
+}
+
+pub fn option_layout(inner: Layout) -> Layout {
+    if inner.has_niche { return Layout { size: inner.size, align: inner.align, has_niche: false } }
+    let sz: u32 = align_up(inner.size + 1u32, inner.align)
+    Layout { size: sz, align: inner.align, has_niche: false }
+}
+
+pub fn struct_layout(fields: [Layout]) -> Layout {
+    let off: u32 = 0u32
+    let max_a: u32 = 1u32
+    for i in 0..fields.len() {
+        let f: Layout = fields[i]
+        if f.align > max_a { max_a = f.align }
+        off = align_up(off, f.align) + f.size
+    }
+    Layout { size: align_up(off, max_a), align: max_a, has_niche: false }
+}
+
+test "compiler_codegen_layouts" {
+    let l_str: Layout = builtin_layout(KIND_SSO_STR, 8u32)
+    let l_vec: Layout = builtin_layout(KIND_VEC, 8u32)
+    let l_box: Layout = builtin_layout(KIND_BOX, 8u32)
+    assert l_str.size == 24u32 && l_vec.size == 24u32 && l_box.size == 8u32
+    assert option_layout(l_box).size == 8u32
+    assert option_layout(Layout { size: 8u32, align: 8u32, has_niche: false }).size == 16u32
+    let fs: Vec<Layout> = Vec.new()
+    fs.push(Layout { size: 1u32, align: 1u32, has_niche: false })
+    fs.push(Layout { size: 8u32, align: 8u32, has_niche: false })
+    fs.push(Layout { size: 1u32, align: 1u32, has_niche: false })
+    assert struct_layout(fs.view_of()).size == 24u32
+}

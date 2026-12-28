@@ -1,0 +1,27 @@
+// Ferro compiler.bind_spec: Compact C-ABI binding spec descriptor (strictly <= 30 LOC).
+namespace compiler.bind_spec;
+
+pub const ABI_C: u8 = 0u8
+pub const ABI_SWIFT: u8 = 1u8
+pub const ABI_WASM: u8 = 2u8
+pub const FLAG_PURE: u8 = 1u8
+pub const FLAG_NO_ESCAPE: u8 = 2u8
+
+@derive(Copy)
+pub struct BindSpec { pub abi: u8, pub flags: u8, pub arity: u8, pub ret_bytes: u16 }
+
+pub fn is_safe_binding(s: BindSpec) -> bool {
+    (s.abi <= ABI_WASM) && ((s.flags & FLAG_NO_ESCAPE) != 0u8) && (s.ret_bytes <= 64u16)
+}
+
+pub fn pack_spec(s: BindSpec) -> u32 {
+    let v: u64 = (s.abi.to_u64() << 24u64) | (s.flags.to_u64() << 16u64) | (s.arity.to_u64() << 8u64) | (s.ret_bytes.to_u64() & 255u64)
+    v.to_u32()
+}
+
+test "compiler_bind_spec_pack" {
+    let s: BindSpec = BindSpec { abi: ABI_C, flags: FLAG_PURE | FLAG_NO_ESCAPE, arity: 3u8, ret_bytes: 8u16 }
+    assert is_safe_binding(s) && pack_spec(s) == 0x00030308u32
+    let bad: BindSpec = BindSpec { abi: 9u8, flags: 0u8, arity: 1u8, ret_bytes: 8u16 }
+    assert !is_safe_binding(bad)
+}

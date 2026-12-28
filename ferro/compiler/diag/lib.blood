@@ -1,0 +1,72 @@
+// Ferro compiler.diag: Diagnostic severity, source line/col resolution, and error sink.
+namespace compiler.diag;
+
+pub const SEV_NOTE: u8 = 0u8
+pub const SEV_WARN: u8 = 1u8
+pub const SEV_ERROR: u8 = 2u8
+
+@derive(Copy)
+pub struct LineCol { pub line: u32, pub col: u32 }
+
+@derive(Copy)
+pub struct Diagnostic {
+    pub severity: u8,
+    pub code: u32,
+    pub file: u32,
+    pub start: u32,
+    pub end: u32
+}
+
+pub struct DiagBag {
+    pub items: Vec<Diagnostic>,
+    pub error_count: u64,
+    pub warn_count: u64
+}
+
+pub fn bag_new() -> DiagBag {
+    DiagBag { items: Vec.new(), error_count: 0u64, warn_count: 0u64 }
+}
+
+pub fn bag_push(bag: DiagBag, d: Diagnostic) -> DiagBag {
+    let b: DiagBag = bag
+    b.items.push(d)
+    if d.severity == SEV_ERROR { b.error_count = b.error_count + 1u64 }
+    if d.severity == SEV_WARN { b.warn_count = b.warn_count + 1u64 }
+    b
+}
+
+pub fn resolve_line_col(src: [u8], byte_offset: u64) -> LineCol {
+    let limit: u64 = if byte_offset < src.len() { byte_offset } else { src.len() }
+    let line: u32 = 1u32
+    let col: u32 = 1u32
+    for i in 0..limit {
+        if src[i] == 10u8 {
+            line = line + 1u32
+            col = 1u32
+        } else {
+            col = col + 1u32
+        }
+    }
+    LineCol { line: line, col: col }
+}
+
+pub fn line_slice_bounds(src: [u8], byte_offset: u64) -> LineCol {
+    let off: u64 = if byte_offset < src.len() { byte_offset } else { src.len() }
+    let lo: u64 = off
+    while lo > 0u64 && src[lo - 1u64] != 10u8 { lo = lo - 1u64 }
+    let hi: u64 = off
+    while hi < src.len() && src[hi] != 10u8 { hi = hi + 1u64 }
+    LineCol { line: lo.to_u32(), col: hi.to_u32() }
+}
+
+test "compiler_diag_line_col_and_bag" {
+    let src: Bytes = std.bytes.from_str("fn main() {\n  let x = 1\n}\n")
+    let lc: LineCol = resolve_line_col(src.view_of(), 14u64)
+    assert lc.line == 2u32 && lc.col == 3u32
+    let bounds: LineCol = line_slice_bounds(src.view_of(), 14u64)
+    assert bounds.line == 12u32 && bounds.col == 23u32
+    let bag: DiagBag = bag_new()
+    bag = bag_push(bag, Diagnostic { severity: SEV_WARN, code: 1001u32, file: 0u32, start: 14u32, end: 17u32 })
+    bag = bag_push(bag, Diagnostic { severity: SEV_ERROR, code: 2004u32, file: 0u32, start: 18u32, end: 19u32 })
+    assert bag.error_count == 1u64 && bag.warn_count == 1u64 && bag.items.len() == 2u64
+}
