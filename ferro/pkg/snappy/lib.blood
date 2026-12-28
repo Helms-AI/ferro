@@ -1,0 +1,95 @@
+// Ferro pkg.snappy: Snappy block format compressor & decompressor (varint header, literal, copy-1).
+namespace pkg.snappy;
+
+@overflow(wrap)
+fn push_varint(mut out: Bytes, x0: u64) {
+    let x: u64 = x0
+    while x >= 128u64 { out.push_byte(((x & 127u64) | 128u64).to_u8()); x = x >> 7u64 }
+    out.push_byte(x.to_u8())
+}
+
+@overflow(wrap)
+fn read_varint(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    let val: u64 = 0u64; let shift: u64 = 0u64
+    while at < buf.len() {
+        let b: u8 = buf[at]; at = at + 1u64
+        val = val | ((b & 127u8).to_u64() << shift)
+        if b < 128u8 { return val }
+        shift = shift + 7u64
+    }
+    fail Malformed {}
+}
+
+fn emit_literal(mut out: Bytes, src: [u8], start: u64, count: u64) {
+    if count == 0u64 { return }
+    let pos: u64 = start; let rem: u64 = count
+    while rem > 0u64 {
+        let chunk: u64 = if rem > 60u64 { 60u64 } else { rem }
+        out.push_byte(((chunk - 1u64) << 2u64).to_u8())
+        for k in 0..chunk { out.push_byte(src[pos + k]) }
+        pos = pos + chunk; rem = rem - chunk
+    }
+}
+
+pub fn snappy_compress(src: [u8]) -> Bytes {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity(n + 16u64)
+    push_varint(mut out, n)
+    let anchor: u64 = 0u64; let i: u64 = 0u64
+    while i + 4u64 <= n {
+        let best_len: u64 = 0u64; let best_off: u64 = 0u64
+        let win: u64 = if i > 2047u64 { i - 2047u64 } else { 0u64 }
+        let p: u64 = win
+        while p < i {
+            let m: u64 = 0u64
+            while i + m < n && m < 11u64 && src[p + m] == src[i + m] { m = m + 1u64 }
+            if m > best_len { best_len = m; best_off = i - p }
+            p = p + 1u64
+        }
+        if best_len >= 4u64 {
+            emit_literal(mut out, src, anchor, i - anchor)
+            let tag: u64 = 1u64 | ((best_len - 4u64) << 2u64) | ((best_off >> 8u64) << 5u64)
+            out.push_byte(tag.to_u8())
+            out.push_byte((best_off & 255u64).to_u8())
+            i = i + best_len; anchor = i
+        } else {
+            i = i + 1u64
+        }
+    }
+    emit_literal(mut out, src, anchor, n - anchor)
+    out
+}
+
+pub fn snappy_decompress(src: [u8]) -> Bytes fails { Malformed } {
+    let at: u64 = 0u64
+    let exp_len: u64 = read_varint(src, mut at)?
+    let out: Bytes = Bytes.with_capacity(exp_len)
+    while at < src.len() {
+        let tag: u64 = src[at].to_u64(); at = at + 1u64
+        let kind: u64 = tag & 3u64
+        if kind == 0u64 {
+            let lits: u64 = (tag >> 2u64) + 1u64
+            if at + lits > src.len() { fail Malformed {} }
+            for k in 0..lits { out.push_byte(src[at + k]) }
+            at = at + lits
+        } else if kind == 1u64 {
+            if at >= src.len() { fail Malformed {} }
+            let mlen: u64 = ((tag >> 2u64) & 7u64) + 4u64
+            let off: u64 = ((tag >> 5u64) << 8u64) | src[at].to_u64()
+            at = at + 1u64
+            if off == 0u64 || off > out.len() { fail Malformed {} }
+            for _k in 0..mlen { out.push_byte(out.byte(out.len() - off)) }
+        } else {
+            fail Malformed {}
+        }
+    }
+    if out.len() != exp_len { fail Malformed {} }
+    out
+}
+
+test "snappy_compress_decompress_roundtrip" {
+    let msg: Bytes = std.bytes.from_str("snappy_fast_snappy_fast_snappy_fast_payload_987654321")
+    let comp: Bytes = snappy_compress(msg.view_of())
+    let dec: Bytes = try { snappy_decompress(comp.view_of())? } catch { _ => Bytes.new() }
+    assert comp.len() < msg.len() && std.bytes.eq(msg.view_of(), dec.view_of())
+}

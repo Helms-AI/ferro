@@ -1,0 +1,41 @@
+// Ferro pkg.semver: SemVer 2.0 with pre-release precedence & caret/tilde constraint matching.
+namespace pkg.semver;
+
+@derive(Copy)
+pub struct Version { pub major: u64, pub minor: u64, pub patch: u64, pub pre_rank: u64 }
+
+pub fn ver_release(maj: u64, min: u64, pat: u64) -> Version {
+    Version { major: maj, minor: min, patch: pat, pre_rank: 18446744073709551615u64 }
+}
+
+pub fn ver_pre(maj: u64, min: u64, pat: u64, rank: u64) -> Version {
+    Version { major: maj, minor: min, patch: pat, pre_rank: rank }
+}
+
+pub fn ver_cmp(a: Version, b: Version) -> i64 {
+    if a.major != b.major { return if a.major < b.major { -1i64 } else { 1i64 } }
+    if a.minor != b.minor { return if a.minor < b.minor { -1i64 } else { 1i64 } }
+    if a.patch != b.patch { return if a.patch < b.patch { -1i64 } else { 1i64 } }
+    if a.pre_rank != b.pre_rank { return if a.pre_rank < b.pre_rank { -1i64 } else { 1i64 } }
+    0i64
+}
+
+pub fn matches_tilde(req: Version, cand: Version) -> bool {
+    ver_cmp(cand, req) >= 0i64 && cand.major == req.major && cand.minor == req.minor
+}
+
+pub fn matches_caret(req: Version, cand: Version) -> bool {
+    if ver_cmp(cand, req) < 0i64 { return false }
+    if req.major > 0u64 { cand.major == req.major }
+    else if req.minor > 0u64 { cand.major == 0u64 && cand.minor == req.minor }
+    else { cand.major == 0u64 && cand.minor == 0u64 && cand.patch == req.patch }
+}
+
+test "semver_prerelease_and_ranges" {
+    let alpha: Version = ver_pre(1u64, 0u64, 0u64, 1u64)
+    let rel: Version = ver_release(1u64, 0u64, 0u64)
+    let patch: Version = ver_release(1u64, 0u64, 5u64)
+    let minor: Version = ver_release(1u64, 2u64, 0u64)
+    assert ver_cmp(alpha, rel) == -1i64 && matches_tilde(rel, patch) && !matches_tilde(rel, minor)
+    assert matches_caret(rel, minor) && !matches_caret(rel, ver_release(2u64, 0u64, 0u64))
+}

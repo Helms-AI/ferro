@@ -1,0 +1,49 @@
+// Ferro pkg.sql: SQL statement classifier, token counter & safe parameterized placeholder counter.
+namespace pkg.sql;
+
+pub const STMT_UNKNOWN: u8 = 0u8
+pub const STMT_SELECT: u8 = 1u8
+pub const STMT_INSERT: u8 = 2u8
+pub const STMT_UPDATE: u8 = 3u8
+pub const STMT_DELETE: u8 = 4u8
+pub const STMT_CREATE: u8 = 5u8
+
+fn up(b: u8) -> u8 { if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b } }
+
+fn starts_with_ci(src: [u8], off: u64, kw: [u8]) -> bool {
+    if off + kw.len() > src.len() { return false }
+    for i in 0..kw.len() { if up(src[off + i]) != up(kw[i]) { return false } }
+    true
+}
+
+pub fn classify_stmt(sql: str) -> u8 {
+    let bs: Bytes = std.bytes.from_str(sql)
+    let s: [u8] = bs.view_of()
+    let p: u64 = 0u64
+    while p < s.len() && (s[p] == 32u8 || s[p] == 9u8 || s[p] == 10u8) { p = p + 1u64 }
+    if starts_with_ci(s, p, std.bytes.from_str("SELECT").view_of()) { STMT_SELECT }
+    else if starts_with_ci(s, p, std.bytes.from_str("INSERT").view_of()) { STMT_INSERT }
+    else if starts_with_ci(s, p, std.bytes.from_str("UPDATE").view_of()) { STMT_UPDATE }
+    else if starts_with_ci(s, p, std.bytes.from_str("DELETE").view_of()) { STMT_DELETE }
+    else if starts_with_ci(s, p, std.bytes.from_str("CREATE").view_of()) { STMT_CREATE }
+    else { STMT_UNKNOWN }
+}
+
+pub fn count_bind_params(sql: str) -> u64 {
+    let n: u64 = sql.len()
+    let in_str: bool = false
+    let c: u64 = 0u64
+    for i in 0..n {
+        let ch: u8 = sql.byte(i)
+        if ch == 39u8 { in_str = !in_str }
+        else if !in_str && ch == 63u8 { c = c + 1u64 }
+    }
+    c
+}
+
+test "sql_classify_and_bind_params" {
+    assert classify_stmt("  select id from users where a = ? and b = '?' and c = ?") == STMT_SELECT
+    assert count_bind_params("select * from t where a = ? and b = '?' and c = ?") == 2u64
+    assert classify_stmt("INSERT INTO t VALUES (?, ?)") == STMT_INSERT
+    assert classify_stmt("CREATE TABLE t (id INT)") == STMT_CREATE
+}

@@ -1,0 +1,34 @@
+// Ferro pkg.pty: pseudo-terminal WinSize geometry & raw/cooked termios flag masks.
+namespace pkg.pty;
+
+pub const LFLAG_ECHO: u32 = 0x0008u32
+pub const LFLAG_ICANON: u32 = 0x0100u32
+pub const LFLAG_ISIG: u32 = 0x0080u32
+
+@derive(Copy)
+pub struct WinSize { pub rows: u16, pub cols: u16, pub xpixel: u16, pub ypixel: u16 }
+
+pub fn winsize_clamp(rows: u16, cols: u16) -> WinSize {
+    let r: u16 = if rows == 0u16 { 24u16 } else if rows > 500u16 { 500u16 } else { rows }
+    let c: u16 = if cols == 0u16 { 80u16 } else if cols > 1000u16 { 1000u16 } else { cols }
+    WinSize { rows: r, cols: c, xpixel: 0u16, ypixel: 0u16 }
+}
+
+pub fn winsize_cells(w: WinSize) -> u64 { w.rows.to_u64() * w.cols.to_u64() }
+
+pub fn make_raw_lflag(cur: u32) -> u32 {
+    let drop_mask: u64 = (LFLAG_ECHO | LFLAG_ICANON | LFLAG_ISIG).to_u64()
+    (cur.to_u64() & (0xffffffffu64 ^ drop_mask)).to_u32()
+}
+
+pub fn is_raw_lflag(lflag: u32) -> bool {
+    (lflag & (LFLAG_ECHO | LFLAG_ICANON | LFLAG_ISIG)) == 0u32
+}
+
+test "pty_winsize_and_raw_mode" {
+    let ws: WinSize = winsize_clamp(0u16, 120u16)
+    assert ws.rows == 24u16 && ws.cols == 120u16 && winsize_cells(ws) == 2880u64
+    let cooked: u32 = LFLAG_ECHO | LFLAG_ICANON | LFLAG_ISIG | 0x0001u32
+    let raw: u32 = make_raw_lflag(cooked)
+    assert !is_raw_lflag(cooked) && is_raw_lflag(raw) && raw == 1u32
+}

@@ -1,0 +1,50 @@
+// Ferro pkg.shader: WGSL compute/vertex/fragment stage classifier & @workgroup_size parser.
+namespace pkg.shader;
+
+pub const STAGE_UNKNOWN: u8 = 0u8
+pub const STAGE_VERTEX: u8 = 1u8
+pub const STAGE_FRAGMENT: u8 = 2u8
+pub const STAGE_COMPUTE: u8 = 3u8
+
+fn contains_bytes(hay: [u8], pat: [u8]) -> bool {
+    if pat.len() > hay.len() { return false }
+    for i in 0..(hay.len() - pat.len() + 1u64) {
+        let ok: bool = true
+        for j in 0..pat.len() { if hay[i + j] != pat[j] { ok = false; break } }
+        if ok { return true }
+    }
+    false
+}
+
+pub fn detect_stage(src: [u8]) -> u8 {
+    if contains_bytes(src, std.bytes.from_str("@compute").view_of()) { STAGE_COMPUTE }
+    else if contains_bytes(src, std.bytes.from_str("@vertex").view_of()) { STAGE_VERTEX }
+    else if contains_bytes(src, std.bytes.from_str("@fragment").view_of()) { STAGE_FRAGMENT }
+    else { STAGE_UNKNOWN }
+}
+
+pub fn parse_workgroup_x(src: [u8]) -> u64 fails { NotFound } {
+    let pat: Bytes = std.bytes.from_str("@workgroup_size(")
+    if pat.len() > src.len() { fail NotFound {} }
+    for i in 0..(src.len() - pat.len() + 1u64) {
+        let ok: bool = true
+        for j in 0..pat.len() { if src[i + j] != pat.byte(j) { ok = false; break } }
+        if ok {
+            let p: u64 = i + pat.len()
+            let val: u64 = 0u64
+            let d0: u64 = p
+            while p < src.len() && src[p] >= 48u8 && src[p] <= 57u8 {
+                val = val * 10u64 + (src[p] - 48u8).to_u64()
+                p = p + 1u64
+            }
+            if p > d0 { return val }
+        }
+    }
+    fail NotFound {}
+}
+
+test "shader_wgsl_stage_and_workgroup" {
+    let wgsl: Bytes = std.bytes.from_str("@compute @workgroup_size(64, 1, 1)\nfn main() {}")
+    assert detect_stage(wgsl.view_of()) == STAGE_COMPUTE
+    assert (try { parse_workgroup_x(wgsl.view_of())? } catch { _ => 0u64 }) == 64u64
+}

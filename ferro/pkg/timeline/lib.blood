@@ -1,0 +1,31 @@
+// Ferro pkg.timeline: keyframe animation track evaluator with linear interpolation & clamping.
+namespace pkg.timeline;
+
+@derive(Copy)
+pub struct Keyframe { pub t_ms: u64, pub value: f64 }
+
+pub fn eval_track(keys: [Keyframe], t_ms: u64) -> f64 {
+    let n: u64 = keys.len()
+    if n == 0u64 { return 0.0 }
+    if t_ms <= keys[0].t_ms { return keys[0].value }
+    if t_ms >= keys[n - 1u64].t_ms { return keys[n - 1u64].value }
+    for i in 0..(n - 1u64) {
+        let a: Keyframe = keys[i]; let b: Keyframe = keys[i + 1u64]
+        if t_ms >= a.t_ms && t_ms <= b.t_ms {
+            if b.t_ms == a.t_ms { return b.value }
+            let alpha: f64 = (t_ms - a.t_ms).to_f64() / (b.t_ms - a.t_ms).to_f64()
+            return a.value + (b.value - a.value) * alpha
+        }
+    }
+    keys[n - 1u64].value
+}
+
+test "timeline_keyframe_interpolation" {
+    provide { Arena } {
+        let ks: [Keyframe] = std.slice.new<Keyframe>(3, Keyframe { t_ms: 0u64, value: 0.0 })
+        ks[0] = Keyframe { t_ms: 0u64, value: 0.0 }
+        ks[1] = Keyframe { t_ms: 100u64, value: 50.0 }
+        ks[2] = Keyframe { t_ms: 300u64, value: 150.0 }
+        assert eval_track(ks, 50u64) == 25.0 && eval_track(ks, 200u64) == 100.0 && eval_track(ks, 500u64) == 150.0
+    }
+}

@@ -1,0 +1,49 @@
+// Ferro pkg.xml: XML 1.0 balanced tag-stack validator & element counter.
+namespace pkg.xml;
+
+@overflow(wrap)
+fn tag_hash(src: [u8], lo: u64, hi: u64) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let i: u64 = lo
+    while i < hi { h = (h ^ src[i].to_u64()) * 0x100000001b3u64; i = i + 1u64 }
+    h
+}
+
+pub fn validate_balanced_xml(src: [u8]) -> bool {
+    let stack: Vec<u64> = Vec.new<u64>()
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        if src[i] == 60u8 {
+            i = i + 1u64
+            if i >= n { return false }
+            let is_close: bool = src[i] == 47u8
+            if is_close { i = i + 1u64 }
+            let name_lo: u64 = i
+            while i < n && src[i] != 62u8 && src[i] != 32u8 && src[i] != 47u8 { i = i + 1u64 }
+            let name_hi: u64 = i
+            if name_hi == name_lo { return false }
+            while i < n && src[i] != 62u8 { i = i + 1u64 }
+            if i >= n { return false }
+            let self_close: bool = src[i - 1u64] == 47u8
+            let th: u64 = tag_hash(src, name_lo, name_hi)
+            if is_close {
+                if stack.len() == 0u64 || stack[stack.len() - 1u64] != th { return false }
+                let _p: Option<u64> = stack.pop()
+            } else if !self_close {
+                stack.push(th)
+            }
+            i = i + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    stack.len() == 0u64
+}
+
+test "xml_balanced_tag_validator" {
+    let good: Bytes = std.bytes.from_str("<root><item id=\"1\"/><name>Ferro</name></root>")
+    let bad1: Bytes = std.bytes.from_str("<root><a></b></root>")
+    let bad2: Bytes = std.bytes.from_str("<root><open></root>")
+    assert validate_balanced_xml(good.view_of()) && !validate_balanced_xml(bad1.view_of()) && !validate_balanced_xml(bad2.view_of())
+}

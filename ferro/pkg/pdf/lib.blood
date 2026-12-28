@@ -1,0 +1,48 @@
+// Ferro pkg.pdf: minimal PDF 1.7 document assembler with indirect objects & xref offset table.
+namespace pkg.pdf;
+
+pub fn has_pdf_header(buf: [u8]) -> bool {
+    buf.len() >= 8u64 && buf[0] == 37u8 && buf[1] == 80u8 && buf[2] == 68u8 && buf[3] == 70u8 && buf[4] == 45u8
+}
+
+pub fn build_minimal_pdf(body: str) -> str {
+    let out: str = "%PDF-1.7\n"
+    let off1: u64 = out.len()
+    out.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    let off2: u64 = out.len()
+    out.push("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n")
+    let off3: u64 = out.len()
+    out.push("3 0 obj\n<< /Length ")
+    out.push_u64(body.len())
+    out.push(" >>\nstream\n")
+    out.push(body)
+    out.push("\nendstream\nendobj\n")
+    let xref_off: u64 = out.len()
+    out.push("xref\n0 4\n0000000000 65535 f \n")
+    out.push_u64(off1); out.push(" 00000 n \n")
+    out.push_u64(off2); out.push(" 00000 n \n")
+    out.push_u64(off3); out.push(" 00000 n \n")
+    out.push("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(xref_off)
+    out.push("\n%%EOF\n")
+    out
+}
+
+pub fn count_indirect_objs(doc: [u8]) -> u64 {
+    let pat: Bytes = std.bytes.from_str("endobj")
+    let c: u64 = 0u64
+    let n: u64 = doc.len(); let m: u64 = pat.len()
+    if m > n { return 0u64 }
+    for i in 0..(n - m + 1u64) {
+        let ok: bool = true
+        for j in 0..m { if doc[i + j] != pat.byte(j) { ok = false; break } }
+        if ok { c = c + 1u64 }
+    }
+    c
+}
+
+test "pdf_document_builder_and_xref" {
+    let doc: str = build_minimal_pdf("BT /F1 12 Tf (Ferro) Tj ET")
+    let bs: Bytes = std.bytes.from_str(doc)
+    assert has_pdf_header(bs.view_of()) && count_indirect_objs(bs.view_of()) == 3u64
+}

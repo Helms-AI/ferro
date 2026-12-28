@@ -1,0 +1,50 @@
+// Ferro pkg.ui: declarative box-model layout solver, constraints & z-ordered hit testing.
+namespace pkg.ui;
+
+@derive(Copy)
+pub struct BoxRect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+@derive(Copy)
+pub struct Constraints { pub min_w: f64, pub max_w: f64, pub min_h: f64, pub max_h: f64 }
+
+pub fn hit_test(r: BoxRect, px: f64, py: f64) -> bool {
+    px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+}
+
+pub fn clamp_box(w: f64, h: f64, c: Constraints) -> BoxRect {
+    let cw: f64 = if w < c.min_w { c.min_w } else if w > c.max_w { c.max_w } else { w }
+    let ch: f64 = if h < c.min_h { c.min_h } else if h > c.max_h { c.max_h } else { h }
+    BoxRect { x: 0.0, y: 0.0, w: cw, h: ch }
+}
+
+pub fn vstack_height(heights: [f64], gap: f64) -> f64 {
+    let n: u64 = heights.len()
+    if n == 0u64 { return 0.0 }
+    let total: f64 = 0.0
+    for i in 0..n { total = total + heights[i] }
+    total + gap * (n - 1u64).to_f64()
+}
+
+pub fn top_hit_index(rects: [BoxRect], px: f64, py: f64) -> u64 fails { NotFound } {
+    let i: u64 = rects.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if hit_test(rects[i], px, py) { return i }
+    }
+    fail NotFound {}
+}
+
+test "ui_layout_constraints_and_hit_test" {
+    let c: Constraints = Constraints { min_w: 100.0, max_w: 400.0, min_h: 24.0, max_h: 200.0 }
+    let b: BoxRect = clamp_box(50.0, 300.0, c)
+    assert b.w == 100.0 && b.h == 200.0
+    provide { Arena } {
+        let hs: [f64] = std.slice.new<f64>(3, 20.0)
+        assert vstack_height(hs, 8.0) == 76.0
+        let rs: [BoxRect] = std.slice.new<BoxRect>(2, BoxRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+        rs[0] = BoxRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+        rs[1] = BoxRect { x: 20.0, y: 20.0, w: 40.0, h: 40.0 }
+        assert (try { top_hit_index(rs, 30.0, 30.0)? } catch { _ => 99u64 }) == 1u64
+        assert (try { top_hit_index(rs, 5.0, 5.0)? } catch { _ => 99u64 }) == 0u64
+    }
+}

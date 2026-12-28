@@ -1,0 +1,52 @@
+// Ferro pkg.proto: Protocol Buffers v3 wire encoder/decoder (varint tags & length-delimited fields).
+namespace pkg.proto;
+
+pub const WIRE_VARINT: u64 = 0u64
+pub const WIRE_LEN: u64 = 2u64
+
+@overflow(wrap)
+pub fn encode_varint(mut out: Bytes, x0: u64) {
+    let x: u64 = x0
+    while x >= 128u64 { out.push_byte(((x & 127u64) | 128u64).to_u8()); x = x >> 7u64 }
+    out.push_byte(x.to_u8())
+}
+
+@overflow(wrap)
+pub fn decode_varint(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    if at >= buf.len() { fail Malformed {} }
+    let val: u64 = 0u64; let shift: u64 = 0u64
+    while at < buf.len() {
+        let b: u8 = buf[at]; at = at + 1u64
+        if shift >= 64u64 { fail Malformed {} }
+        val = val | ((b & 127u8).to_u64() << shift)
+        if b < 128u8 { return val }
+        shift = shift + 7u64
+    }
+    fail Malformed {}
+}
+
+pub fn encode_u64_field(mut out: Bytes, field_num: u64, v: u64) {
+    encode_varint(mut out, (field_num << 3u64) | WIRE_VARINT)
+    encode_varint(mut out, v)
+}
+
+pub fn encode_bytes_field(mut out: Bytes, field_num: u64, data: [u8]) {
+    encode_varint(mut out, (field_num << 3u64) | WIRE_LEN)
+    encode_varint(mut out, data.len())
+    for i in 0..data.len() { out.push_byte(data[i]) }
+}
+
+test "proto_wire_fields_roundtrip" {
+    let msg: Bytes = Bytes.with_capacity(32u64)
+    encode_u64_field(mut msg, 1u64, 150u64)
+    let txt: Bytes = std.bytes.from_str("testing")
+    encode_bytes_field(mut msg, 2u64, txt.view_of())
+    let bv: [u8] = msg.view_of()
+    let at: u64 = 0u64
+    let tag1: u64 = try { decode_varint(bv, mut at)? } catch { _ => 0u64 }
+    let val1: u64 = try { decode_varint(bv, mut at)? } catch { _ => 0u64 }
+    let tag2: u64 = try { decode_varint(bv, mut at)? } catch { _ => 0u64 }
+    let len2: u64 = try { decode_varint(bv, mut at)? } catch { _ => 0u64 }
+    assert (tag1 >> 3u64) == 1u64 && (tag1 & 7u64) == WIRE_VARINT && val1 == 150u64
+    assert (tag2 >> 3u64) == 2u64 && (tag2 & 7u64) == WIRE_LEN && len2 == 7u64 && at + len2 == bv.len()
+}

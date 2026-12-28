@@ -1,0 +1,52 @@
+// Ferro pkg.toml: TOML v1.0 scanner for [tables], key = value pairs & inline comments.
+namespace pkg.toml;
+
+pub fn count_tables(doc: [u8]) -> u64 {
+    let c: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        while p < i && (doc[p] == 32u8 || doc[p] == 9u8) { p = p + 1u64 }
+        if p < i && doc[p] == 91u8 { c = c + 1u64 }
+        i = i + 1u64
+    }
+    c
+}
+
+pub fn find_int_key(doc: [u8], key: [u8]) -> i64 fails { NotFound } {
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && (doc[p] == 32u8 || doc[p] == 9u8) { p = p + 1u64 }
+        if p + key.len() < end {
+            let ok: bool = true
+            for j in 0..key.len() { if doc[p + j] != key[j] { ok = false; break } }
+            let q: u64 = p + key.len()
+            while ok && q < end && doc[q] == 32u8 { q = q + 1u64 }
+            if ok && q < end && doc[q] == 61u8 {
+                q = q + 1u64
+                while q < end && doc[q] == 32u8 { q = q + 1u64 }
+                let neg: bool = q < end && doc[q] == 45u8
+                if neg { q = q + 1u64 }
+                let v: i64 = 0i64
+                while q < end && doc[q] >= 48u8 && doc[q] <= 57u8 {
+                    v = v * 10i64 + (doc[q] - 48u8).to_i64()
+                    q = q + 1u64
+                }
+                return if neg { 0i64 - v } else { v }
+            }
+        }
+        i = i + 1u64
+    }
+    fail NotFound {}
+}
+
+test "toml_tables_and_int_lookup" {
+    let doc: Bytes = std.bytes.from_str("[package]\nname = \"ferro\"\n[build]\nopt_level = 3\njobs = -1 # auto\n")
+    assert count_tables(doc.view_of()) == 2u64
+    assert (try { find_int_key(doc.view_of(), std.bytes.from_str("opt_level").view_of())? } catch { _ => 0i64 }) == 3i64
+    assert (try { find_int_key(doc.view_of(), std.bytes.from_str("jobs").view_of())? } catch { _ => 0i64 }) == -1i64
+}

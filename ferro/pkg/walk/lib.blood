@@ -1,0 +1,32 @@
+// Ferro pkg.walk: directory walker glob pattern matcher (* and ?) & ignore-dir pruner.
+namespace pkg.walk;
+
+pub fn glob_match(pat: [u8], text: [u8]) -> bool {
+    let pi: u64 = 0u64; let ti: u64 = 0u64
+    let star_p: u64 = pat.len() + 1u64
+    let star_t: u64 = 0u64
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == 63u8 || pat[pi] == text[ti]) {
+            pi = pi + 1u64; ti = ti + 1u64
+        } else if pi < pat.len() && pat[pi] == 42u8 {
+            star_p = pi; star_t = ti; pi = pi + 1u64
+        } else if star_p <= pat.len() {
+            pi = star_p + 1u64; star_t = star_t + 1u64; ti = star_t
+        } else {
+            return false
+        }
+    }
+    while pi < pat.len() && pat[pi] == 42u8 { pi = pi + 1u64 }
+    pi == pat.len()
+}
+
+pub fn should_skip_dir(name: str) -> bool {
+    name == ".git" || name == "target" || name == "node_modules" || name == ".ferro-db"
+}
+
+test "walk_glob_and_prune" {
+    assert glob_match(std.bytes.from_str("*.blood").view_of(), std.bytes.from_str("lib.blood").view_of())
+    assert glob_match(std.bytes.from_str("s0?_*.blood").view_of(), std.bytes.from_str("s06_test.blood").view_of())
+    assert !glob_match(std.bytes.from_str("*.rs").view_of(), std.bytes.from_str("lib.blood").view_of())
+    assert should_skip_dir("target") && should_skip_dir(".git") && !should_skip_dir("ferro")
+}

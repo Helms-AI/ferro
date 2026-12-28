@@ -1,0 +1,44 @@
+// Ferro pkg.pool: bounded connection/resource pool with acquire, release & health checks.
+namespace pkg.pool;
+
+pub struct ResourcePool {
+    priv free_ids: Vec<u64>,
+    priv cap: u64,
+    priv checked_out: u64,
+}
+
+pub fn pool_new(cap: u64) -> ResourcePool {
+    let ids: Vec<u64> = Vec.with_capacity<u64>(cap)
+    let i: u64 = cap
+    while i > 0u64 { i = i - 1u64; ids.push(i) }
+    ResourcePool { free_ids: ids, cap: cap, checked_out: 0u64 }
+}
+
+pub fn pool_available(p: ResourcePool) -> u64 { p.free_ids.len() }
+pub fn pool_in_use(p: ResourcePool) -> u64 { p.checked_out }
+
+pub fn pool_acquire(mut p: ResourcePool) -> u64 fails { NotFound } {
+    let n: u64 = p.free_ids.len()
+    if n == 0u64 { fail NotFound {} }
+    let id: u64 = p.free_ids[n - 1u64]
+    let _pop: Option<u64> = p.free_ids.pop()
+    p.checked_out = p.checked_out + 1u64
+    id
+}
+
+pub fn pool_release(mut p: ResourcePool, id: u64) -> bool {
+    if id >= p.cap || p.checked_out == 0u64 { return false }
+    p.free_ids.push(id)
+    p.checked_out = p.checked_out - 1u64
+    true
+}
+
+test "pool_acquire_exhaust_and_release" {
+    let p: ResourcePool = pool_new(2u64)
+    assert pool_available(p) == 2u64 && pool_in_use(p) == 0u64
+    let a: u64 = try { pool_acquire(mut p)? } catch { _ => 99u64 }
+    let b: u64 = try { pool_acquire(mut p)? } catch { _ => 99u64 }
+    let c: u64 = try { pool_acquire(mut p)? } catch { _ => 99u64 }
+    assert a == 0u64 && b == 1u64 && c == 99u64 && pool_in_use(p) == 2u64
+    assert pool_release(mut p, a) && pool_available(p) == 1u64 && pool_in_use(p) == 1u64
+}

@@ -1,0 +1,33 @@
+// Ferro pkg.svg: SVG document, viewBox & vector rect/path serializer.
+namespace pkg.svg;
+
+pub fn svg_open(w: u64, h: u64) -> str {
+    let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "
+    out.push_u64(w); out.push(" "); out.push_u64(h); out.push("\">")
+    out
+}
+
+pub fn svg_rect(x: u64, y: u64, w: u64, h: u64, fill: str) -> str {
+    let out: str = "<rect x=\""
+    out.push_u64(x); out.push("\" y=\""); out.push_u64(y)
+    out.push("\" width=\""); out.push_u64(w); out.push("\" height=\""); out.push_u64(h)
+    out.push("\" fill=\""); out.push(fill); out.push("\"/>")
+    out
+}
+
+pub fn svg_path_box(x: u64, y: u64, w: u64, h: u64) -> str {
+    let out: str = "M"
+    out.push_u64(x); out.push(" "); out.push_u64(y)
+    out.push(" H"); out.push_u64(x + w)
+    out.push(" V"); out.push_u64(y + h)
+    out.push(" H"); out.push_u64(x)
+    out.push(" Z")
+    out
+}
+
+test "svg_elements_and_path_commands" {
+    let doc: str = svg_open(100u64, 50u64)
+    doc.push(svg_rect(5u64, 10u64, 20u64, 30u64, "#00ff88"))
+    doc.push("</svg>")
+    assert doc.len() > 80u64 && svg_path_box(10u64, 20u64, 30u64, 40u64) == "M10 20 H40 V60 H10 Z"
+}

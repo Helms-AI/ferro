@@ -1,0 +1,59 @@
+// Ferro pkg.zip: PKZIP local file header (PK\x03\x04) builder, stored entry & IEEE CRC32 verifier.
+namespace pkg.zip;
+
+@overflow(wrap)
+pub fn crc32(data: [u8]) -> u32 {
+    let crc: u64 = 0xffffffffu64
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u64()
+        for _b in 0..8u64 {
+            let m: u64 = 0u64 - (crc & 1u64)
+            crc = (crc >> 1u64) ^ (0xedb88320u64 & m)
+        }
+    }
+    ((crc ^ 0xffffffffu64) & 0xffffffffu64).to_u32()
+}
+
+fn push_u16_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8()); out.push_byte(((v >> 8u64) & 255u64).to_u8())
+}
+
+fn push_u32_le(mut out: Bytes, v: u64) {
+    for i in 0..4u64 { out.push_byte(((v >> (i * 8u64)) & 255u64).to_u8()) }
+}
+
+pub fn pack_stored_entry(name: [u8], data: [u8]) -> Bytes {
+    let c: u64 = crc32(data).to_u64()
+    let out: Bytes = Bytes.with_capacity(30u64 + name.len() + data.len())
+    push_u32_le(mut out, 0x04034b50u64)
+    push_u16_le(mut out, 20u64)
+    push_u16_le(mut out, 0u64)
+    push_u16_le(mut out, 0u64)
+    push_u16_le(mut out, 0u64)
+    push_u16_le(mut out, 0u64)
+    push_u32_le(mut out, c)
+    push_u32_le(mut out, data.len())
+    push_u32_le(mut out, data.len())
+    push_u16_le(mut out, name.len())
+    push_u16_le(mut out, 0u64)
+    for i in 0..name.len() { out.push_byte(name[i]) }
+    for i in 0..data.len() { out.push_byte(data[i]) }
+    out
+}
+
+pub fn verify_stored_entry(entry: [u8]) -> bool {
+    if entry.len() < 30u64 { return false }
+    if entry[0] != 0x50u8 || entry[1] != 0x4bu8 || entry[2] != 0x03u8 || entry[3] != 0x04u8 { return false }
+    let crc_rec: u64 = entry[14].to_u64() | (entry[15].to_u64() << 8u64) | (entry[16].to_u64() << 16u64) | (entry[17].to_u64() << 24u64)
+    let dlen: u64 = entry[18].to_u64() | (entry[19].to_u64() << 8u64) | (entry[20].to_u64() << 16u64) | (entry[21].to_u64() << 24u64)
+    let nlen: u64 = entry[26].to_u64() | (entry[27].to_u64() << 8u64)
+    if entry.len() != 30u64 + nlen + dlen { return false }
+    let data: Bytes = Bytes.with_capacity(dlen)
+    for i in 0..dlen { data.push_byte(entry[30u64 + nlen + i]) }
+    crc32(data.view_of()).to_u64() == crc_rec
+}
+
+test "zip_stored_local_header_and_crc32" {
+    let e: Bytes = pack_stored_entry(std.bytes.from_str("hello.txt").view_of(), std.bytes.from_str("123456789").view_of())
+    assert e.len() == 48u64 && verify_stored_entry(e.view_of())
+}

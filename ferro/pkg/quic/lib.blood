@@ -1,0 +1,50 @@
+// Ferro pkg.quic: RFC 9000 QUIC variable-length integer codec & packet header classifier.
+namespace pkg.quic;
+
+pub fn encode_quic_varint(mut out: Bytes, v: u64) fails { Overflow } {
+    if v < 64u64 {
+        out.push_byte(v.to_u8())
+    } else if v < 16384u64 {
+        out.push_byte((0x40u64 | (v >> 8u64)).to_u8())
+        out.push_byte((v & 255u64).to_u8())
+    } else if v < 1073741824u64 {
+        out.push_byte((0x80u64 | (v >> 24u64)).to_u8())
+        out.push_byte(((v >> 16u64) & 255u64).to_u8())
+        out.push_byte(((v >> 8u64) & 255u64).to_u8())
+        out.push_byte((v & 255u64).to_u8())
+    } else if v < 4611686018427387904u64 {
+        out.push_byte((0xc0u64 | (v >> 56u64)).to_u8())
+        for i in 1..8u64 { out.push_byte(((v >> (56u64 - i * 8u64)) & 255u64).to_u8()) }
+    } else {
+        fail Overflow {}
+    }
+}
+
+pub fn decode_quic_varint(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    if at >= buf.len() { fail Malformed {} }
+    let first: u64 = buf[at].to_u64()
+    let prefix: u64 = first >> 6u64
+    let nbytes: u64 = 1u64 << prefix
+    if at + nbytes > buf.len() { fail Malformed {} }
+    let val: u64 = first & 63u64
+    for i in 1..nbytes { val = (val << 8u64) | buf[at + i].to_u64() }
+    at = at + nbytes
+    val
+}
+
+pub fn is_long_header(first_byte: u8) -> bool { (first_byte & 0x80u8) != 0u8 }
+
+test "quic_rfc9000_varint_roundtrip" {
+    let b: Bytes = Bytes.with_capacity(32u64)
+    let _o0: bool = try { encode_quic_varint(mut b, 37u64)?; true } catch { _ => false }
+    let _o1: bool = try { encode_quic_varint(mut b, 15293u64)?; true } catch { _ => false }
+    let _o2: bool = try { encode_quic_varint(mut b, 494878333u64)?; true } catch { _ => false }
+    let _o3: bool = try { encode_quic_varint(mut b, 151288809941952652u64)?; true } catch { _ => false }
+    let bv: [u8] = b.view_of()
+    let at: u64 = 0u64
+    assert (try { decode_quic_varint(bv, mut at)? } catch { _ => 0u64 }) == 37u64
+    assert (try { decode_quic_varint(bv, mut at)? } catch { _ => 0u64 }) == 15293u64
+    assert (try { decode_quic_varint(bv, mut at)? } catch { _ => 0u64 }) == 494878333u64
+    assert (try { decode_quic_varint(bv, mut at)? } catch { _ => 0u64 }) == 151288809941952652u64
+    assert at == bv.len() && is_long_header(0xc0u8) && !is_long_header(0x40u8)
+}
