@@ -76,7 +76,7 @@ pub struct Val { pub reg: u32, pub ty: u32, pub elem: u32 }
 pub struct StructInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub field_start: u32, pub field_count: u32 }
 
 @derive(Copy)
-pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32, pub def_s: u32, pub def_e: u32 }
+pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32, pub def_s: u32, pub def_e: u32, pub cli_def_s: u32, pub cli_def_e: u32 }
 
 @derive(Copy)
 pub struct FnInfo {
@@ -713,6 +713,18 @@ pub fn parse_type_spec(mut c: Compiler) -> TypeSpec {
         let rty: u32 = intern_result_ty(mut c, okt.ty, okt.elem, errt.ty, errt.elem)
         return TypeSpec { ty: rty, elem: okt.ty }
     }
+    if src_eq_lit(c.src, s, e, "Fd") || src_eq_lit(c.src, s, e, "Poller") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "TimerHeap") {
+        return TypeSpec { ty: TY_PTR, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "SocketAddr") {
+        return TypeSpec { ty: TY_U64, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Interest") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
     if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") || src_eq_lit(c.src, s, e, "Channel") || src_eq_lit(c.src, s, e, "Task") {
         let inner_el: u32 = TY_U64
         if eat_kind(mut c, TK_LT) {
@@ -920,7 +932,27 @@ pub fn collect_all_decls(mut c: Compiler) {
             let fcnt: u32 = 0u32
             if eat_kind(mut c, TK_LBRACE) {
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-                    skip_attrs(mut c)
+                    let cli_ds: u32 = 0u32
+                    let cli_de: u32 = 0u32
+                    while eat_kind(mut c, TK_AT) {
+                        let _ = bump_tok(mut c)
+                        while eat_kind(mut c, TK_DOT) { let _ = bump_tok(mut c) }
+                        if eat_kind(mut c, TK_LPAREN) {
+                            let depth: u64 = 1u64
+                            while depth > 0u64 && peek_kind(mut c) != TK_EOF {
+                                let at: LexTok = bump_tok(mut c)
+                                if at.kind == TK_LPAREN { depth = depth + 1u64 }
+                                else if at.kind == TK_RPAREN { depth = depth - 1u64 }
+                                else if depth == 1u64 && at.kind == TK_IDENT && src_eq_lit(c.src, at.start, at.end, "default") && eat_kind(mut c, TK_COLON) {
+                                    let dv: LexTok = bump_tok(mut c)
+                                    if dv.kind == TK_STR && dv.end > dv.start + 1u32 {
+                                        cli_ds = dv.start + 1u32
+                                        cli_de = dv.end - 1u32
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if peek_kind(mut c) == TK_RBRACE { break }
                     let _ = eat_kind(mut c, TK_PUB)
                     let _ = eat_kind(mut c, TK_PRIV)
@@ -947,7 +979,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                         }
                         de = c.pos.to_u32()
                     }
-                    c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt, def_s: ds, def_e: de })
+                    c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt, def_s: ds, def_e: de, cli_def_s: cli_ds, cli_def_e: cli_de })
                     fcnt = fcnt + 1u32
                     let _ = eat_kind(mut c, TK_COMMA)
                 }
@@ -1085,7 +1117,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                             let fnm: LexTok = bump_tok(mut c)
                             let _ = eat_kind(mut c, TK_COLON)
                             let fts: TypeSpec = parse_type_spec(mut c)
-                            c.enum_fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32 })
+                            c.enum_fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
                             pb = pb + approx_ty_bytes(fts.ty)
                             fcnt = fcnt + 1u32
                             let _ = eat_kind(mut c, TK_COMMA)
@@ -1095,7 +1127,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                         is_tup = true
                         while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                             let fts: TypeSpec = parse_type_spec(mut c)
-                            c.enum_fields.push(FieldInfo { name_s: 0u32, name_e: 0u32, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32 })
+                            c.enum_fields.push(FieldInfo { name_s: 0u32, name_e: 0u32, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
                             pb = pb + approx_ty_bytes(fts.ty)
                             fcnt = fcnt + 1u32
                             let _ = eat_kind(mut c, TK_COMMA)
