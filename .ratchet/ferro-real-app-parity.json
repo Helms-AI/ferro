@@ -28,7 +28,7 @@
     "description": "Remaining failing real-app parity acceptance checks (5 compiler/language + 3 runtime/stdlib + 5 unmodified llm-gateway + 11 unmodified easyracer/fixed-point checks) -\u003e 0",
     "command": "if out=$(ferro/target/release/ferro real-app-ratchet --metric 2\u003e/dev/null); then echo \"$out\"; else echo 24; fi",
     "baseline": 24,
-    "currentCeiling": 19,
+    "currentCeiling": 17,
     "target": 0
   },
   "adapter": {
@@ -92,7 +92,13 @@
         "ferro/std/cli.blood"
       ],
       "expectedCeiling": 17,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s03-tls-errors-provide-and-cli-derive",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s03-tls-errors-provide-and-cli-derive",
+      "workerName": "coordinator-s03",
+      "actualAfter": 17,
+      "startedAt": "2026-12-28T15:08:28.155101Z",
+      "mergedAt": "2026-12-28T15:14:05.756579Z"
     },
     {
       "id": "s04-posix-net-poll-timer-and-std-surface",
@@ -162,5 +168,5 @@
     }
   ],
   "createdAt": "2026-12-28T14:44:07.576063Z",
-  "updatedAt": "2026-12-28T15:07:52.705011Z"
+  "updatedAt": "2026-12-28T15:14:05.756579Z"
 }
