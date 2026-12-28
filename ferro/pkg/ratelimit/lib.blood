@@ -1,0 +1,39 @@
+// Ferro pkg.ratelimit: monotonic token-bucket & GCRA burst rate limiter.
+namespace pkg.ratelimit;
+
+@derive(Copy)
+pub struct TokenBucket {
+    pub tokens: u64,
+    pub capacity: u64,
+    pub refill_per_sec: u64,
+    pub last_ms: u64,
+}
+
+pub fn bucket_new(capacity: u64, refill_per_sec: u64, now_ms: u64) -> TokenBucket {
+    TokenBucket { tokens: capacity, capacity: capacity, refill_per_sec: refill_per_sec, last_ms: now_ms }
+}
+
+pub fn bucket_try_acquire(mut b: TokenBucket, cost: u64, now_ms: u64) -> bool {
+    if now_ms > b.last_ms {
+        let added: u64 = ((now_ms - b.last_ms) * b.refill_per_sec) / 1000u64
+        if added > 0u64 {
+            let next: u64 = b.tokens + added
+            b.tokens = if next > b.capacity { b.capacity } else { next }
+            b.last_ms = now_ms
+        }
+    }
+    if b.tokens >= cost {
+        b.tokens = b.tokens - cost
+        true
+    } else {
+        false
+    }
+}
+
+test "ratelimit_token_bucket_refill" {
+    let b: TokenBucket = bucket_new(10u64, 5u64, 1000u64)
+    assert bucket_try_acquire(mut b, 6u64, 1000u64) && b.tokens == 4u64
+    assert !bucket_try_acquire(mut b, 5u64, 1000u64)
+    assert bucket_try_acquire(mut b, 5u64, 1400u64) && b.tokens == 1u64
+    assert bucket_try_acquire(mut b, 10u64, 10000u64) && b.tokens == 0u64
+}

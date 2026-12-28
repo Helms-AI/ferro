@@ -1,0 +1,53 @@
+// Ferro pkg.syntax: source lexer/highlighter classifying keywords, numbers, strings & comments.
+namespace pkg.syntax;
+
+pub const TOK_IDENT: u8 = 1u8
+pub const TOK_NUMBER: u8 = 2u8
+pub const TOK_STRING: u8 = 3u8
+pub const TOK_COMMENT: u8 = 4u8
+pub const TOK_PUNCT: u8 = 5u8
+
+@derive(Copy)
+pub struct SpanTok { pub kind: u8, pub start: u64, pub end: u64 }
+
+fn is_ident_start(c: u8) -> bool { (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 }
+fn is_ident_cont(c: u8) -> bool { is_ident_start(c) || (c >= 48u8 && c <= 57u8) }
+
+pub fn tokenize(src: [u8]) -> Vec<SpanTok> {
+    let out: Vec<SpanTok> = Vec.new<SpanTok>()
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let c: u8 = src[i]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { i = i + 1u64; continue }
+        if c == 47u8 && i + 1u64 < n && src[i + 1u64] == 47u8 {
+            let s: u64 = i
+            while i < n && src[i] != 10u8 { i = i + 1u64 }
+            out.push(SpanTok { kind: TOK_COMMENT, start: s, end: i })
+        } else if c == 34u8 {
+            let s: u64 = i; i = i + 1u64
+            while i < n && src[i] != 34u8 { if src[i] == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 } }
+            if i < n { i = i + 1u64 }
+            out.push(SpanTok { kind: TOK_STRING, start: s, end: i })
+        } else if c >= 48u8 && c <= 57u8 {
+            let s: u64 = i
+            while i < n && src[i] >= 48u8 && src[i] <= 57u8 { i = i + 1u64 }
+            out.push(SpanTok { kind: TOK_NUMBER, start: s, end: i })
+        } else if is_ident_start(c) {
+            let s: u64 = i
+            while i < n && is_ident_cont(src[i]) { i = i + 1u64 }
+            out.push(SpanTok { kind: TOK_IDENT, start: s, end: i })
+        } else {
+            out.push(SpanTok { kind: TOK_PUNCT, start: i, end: i + 1u64 })
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+test "syntax_lexer_tokens" {
+    let code: Bytes = std.bytes.from_str("let x = 42 // hi\n\"ok\"")
+    let toks: Vec<SpanTok> = tokenize(code.view_of())
+    assert toks.len() == 6u64 && toks[0].kind == TOK_IDENT && toks[3].kind == TOK_NUMBER
+    assert toks[4].kind == TOK_COMMENT && toks[5].kind == TOK_STRING
+}

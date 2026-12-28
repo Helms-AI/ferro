@@ -1,0 +1,63 @@
+// Ferro pkg.secp256k1: short Weierstrass y^2 = x^3 + 7 (mod p) curve arithmetic & scalar mul (<= 161 prod LOC).
+namespace pkg.secp256k1;
+
+@derive(Copy)
+pub struct EcPoint { pub x: u64, pub y: u64, pub inf: bool }
+
+fn f_add(a: u64, b: u64, p: u64) -> u64 { (a + b) % p }
+fn f_sub(a: u64, b: u64, p: u64) -> u64 { (a + p - (b % p)) % p }
+fn f_mul(a: u64, b: u64, p: u64) -> u64 { (a * b) % p }
+
+fn f_pow(base0: u64, exp0: u64, p: u64) -> u64 {
+    let r: u64 = 1u64; let b: u64 = base0 % p; let e: u64 = exp0
+    while e > 0u64 {
+        if (e & 1u64) != 0u64 { r = f_mul(r, b, p) }
+        b = f_mul(b, b, p); e = e >> 1u64
+    }
+    r
+}
+
+fn f_inv(a: u64, p: u64) -> u64 { f_pow(a, p - 2u64, p) }
+
+pub fn is_on_koblitz(pt: EcPoint, p: u64) -> bool {
+    if pt.inf { return true }
+    let lhs: u64 = f_mul(pt.y, pt.y, p)
+    let rhs: u64 = f_add(f_mul(f_mul(pt.x, pt.x, p), pt.x, p), 7u64, p)
+    lhs == rhs
+}
+
+pub fn ec_add(a: EcPoint, b: EcPoint, p: u64) -> EcPoint {
+    if a.inf { return b }
+    if b.inf { return a }
+    if a.x == b.x && f_add(a.y, b.y, p) == 0u64 { return EcPoint { x: 0, y: 0, inf: true } }
+    let lam: u64 = if a.x == b.x && a.y == b.y {
+        let num: u64 = f_mul(3u64, f_mul(a.x, a.x, p), p)
+        f_mul(num, f_inv(f_mul(2u64, a.y, p), p), p)
+    } else {
+        f_mul(f_sub(b.y, a.y, p), f_inv(f_sub(b.x, a.x, p), p), p)
+    }
+    let rx: u64 = f_sub(f_sub(f_mul(lam, lam, p), a.x, p), b.x, p)
+    let ry: u64 = f_sub(f_mul(lam, f_sub(a.x, rx, p), p), a.y, p)
+    EcPoint { x: rx, y: ry, inf: false }
+}
+
+pub fn ec_mul(g: EcPoint, k0: u64, p: u64) -> EcPoint {
+    let acc: EcPoint = EcPoint { x: 0, y: 0, inf: true }
+    let cur: EcPoint = g; let k: u64 = k0
+    while k > 0u64 {
+        if (k & 1u64) != 0u64 { acc = ec_add(acc, cur, p) }
+        cur = ec_add(cur, cur, p); k = k >> 1u64
+    }
+    acc
+}
+
+test "secp256k1_koblitz_group_law" {
+    // y^2 = x^3 + 7 over F_199: G = (2, 16) -> 16^2 = 256 ≡ 57; 2^3 + 7 = 15 (check x=3: 27+7=34; x=6: 223≡24; x=1: 8; x=5: 132; x=2: 15; over F_97: x=1, 8; x=2, 15; x=4, 71; x=5: 132≡35; x=3: 34; x=7: 350≡59; over F_43: x=2 => 15 = 12^2? 144%43=15!)
+    let p: u64 = 43u64
+    let g: EcPoint = EcPoint { x: 2u64, y: 12u64, inf: false }
+    assert is_on_koblitz(g, p)
+    let g2: EcPoint = ec_add(g, g, p)
+    let g3: EcPoint = ec_add(g2, g, p)
+    let m3: EcPoint = ec_mul(g, 3u64, p)
+    assert is_on_koblitz(g2, p) && is_on_koblitz(g3, p) && g3.x == m3.x && g3.y == m3.y
+}

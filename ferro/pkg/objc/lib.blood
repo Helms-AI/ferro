@@ -1,0 +1,36 @@
+// Ferro pkg.objc: Objective-C selector arity, validation & @encode type-encoding classifier.
+namespace pkg.objc;
+
+pub fn selector_arity(sel: str) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..sel.len() { if sel.byte(i) == 58u8 { c = c + 1u64 } }
+    c
+}
+
+pub fn is_valid_selector(sel: str) -> bool {
+    let n: u64 = sel.len()
+    if n == 0u64 { return false }
+    let first: u8 = sel.byte(0u64)
+    if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8) { return false }
+    for i in 0..n {
+        let ch: u8 = sel.byte(i)
+        let ok: bool = (ch >= 65u8 && ch <= 90u8) || (ch >= 97u8 && ch <= 122u8)
+            || (ch >= 48u8 && ch <= 57u8) || ch == 95u8 || ch == 58u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn type_encoding_size(code: u8) -> u64 {
+    if code == 99u8 || code == 67u8 || code == 66u8 { 1u64 }
+    else if code == 115u8 || code == 83u8 { 2u64 }
+    else if code == 105u8 || code == 73u8 || code == 102u8 { 4u64 }
+    else if code == 113u8 || code == 81u8 || code == 100u8 || code == 64u8 || code == 58u8 { 8u64 }
+    else { 0u64 }
+}
+
+test "objc_selectors_and_type_encodings" {
+    assert is_valid_selector("initWithFrame:styleMask:") && selector_arity("initWithFrame:styleMask:") == 2u64
+    assert is_valid_selector("release") && selector_arity("release") == 0u64 && !is_valid_selector("1bad:")
+    assert type_encoding_size(64u8) == 8u64 && type_encoding_size(105u8) == 4u64 && type_encoding_size(66u8) == 1u64
+}

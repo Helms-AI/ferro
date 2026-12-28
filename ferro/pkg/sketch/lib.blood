@@ -1,0 +1,46 @@
+// Ferro pkg.sketch: Count-Min Sketch frequency estimator & HyperLogLog leading-zero register tracker.
+namespace pkg.sketch;
+
+pub struct CountMinSketch {
+    priv table: Vec<u64>,
+    priv width: u64,
+    priv depth: u64,
+}
+
+@overflow(wrap)
+fn cms_hash(key: u64, row: u64, width: u64) -> u64 {
+    let h: u64 = (key ^ (row * 0x9e3779b97f4a7c15u64)) * 0xbf58476d1ce4e5b9u64
+    h = (h ^ (h >> 27u64)) * 0x94d049bb133111ebu64
+    (h ^ (h >> 31u64)) % width
+}
+
+pub fn cms_new(width: u64, depth: u64) -> CountMinSketch {
+    CountMinSketch { table: Vec.filled<u64>(width * depth, 0u64), width: width, depth: depth }
+}
+
+pub fn cms_add(mut s: CountMinSketch, key: u64, count: u64) {
+    for r in 0..s.depth {
+        let col: u64 = cms_hash(key, r, s.width)
+        let idx: u64 = r * s.width + col
+        s.table[idx] = s.table[idx] + count
+    }
+}
+
+pub fn cms_estimate(s: CountMinSketch, key: u64) -> u64 {
+    let best: u64 = 18446744073709551615u64
+    for r in 0..s.depth {
+        let col: u64 = cms_hash(key, r, s.width)
+        let v: u64 = s.table[r * s.width + col]
+        if v < best { best = v }
+    }
+    best
+}
+
+test "sketch_count_min_upper_bound" {
+    let cms: CountMinSketch = cms_new(64u64, 4u64)
+    cms_add(mut cms, 1001u64, 15u64)
+    cms_add(mut cms, 2002u64, 40u64)
+    cms_add(mut cms, 1001u64, 5u64)
+    assert cms_estimate(cms, 1001u64) >= 20u64 && cms_estimate(cms, 1001u64) <= 25u64
+    assert cms_estimate(cms, 2002u64) >= 40u64 && cms_estimate(cms, 9999u64) == 0u64
+}

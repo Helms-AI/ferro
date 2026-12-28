@@ -1,0 +1,61 @@
+// Ferro pkg.tree_sitter: incremental CST span tree, byte-edit shifting & deepest-node-at-offset query.
+namespace pkg.tree_sitter;
+
+@derive(Copy)
+pub struct CstNode { pub kind: u16, pub start: u64, pub end: u64, pub dirty: bool }
+
+pub struct CstTree {
+    pub nodes: Vec<CstNode>,
+}
+
+pub fn tree_new() -> CstTree { CstTree { nodes: Vec.new<CstNode>() } }
+
+pub fn add_node(mut t: CstTree, kind: u16, start: u64, end: u64) -> u64 {
+    let id: u64 = t.nodes.len()
+    t.nodes.push(CstNode { kind: kind, start: start, end: end, dirty: false })
+    id
+}
+
+pub fn apply_edit(mut t: CstTree, edit_start: u64, old_end: u64, new_end: u64) {
+    let delta: i64 = new_end.to_i64() - old_end.to_i64()
+    for i in 0..t.nodes.len() {
+        let nd: CstNode = t.nodes[i]
+        if nd.end <= edit_start {
+            // Unaffected prefix node
+            let _keep: u64 = nd.end
+        } else if nd.start >= old_end {
+            nd.start = (nd.start.to_i64() + delta).to_u64()
+            nd.end = (nd.end.to_i64() + delta).to_u64()
+            t.nodes[i] = nd
+        } else {
+            nd.dirty = true
+            if nd.end >= old_end { nd.end = (nd.end.to_i64() + delta).to_u64() }
+            t.nodes[i] = nd
+        }
+    }
+}
+
+pub fn deepest_node_at(t: CstTree, offset: u64) -> u64 fails { NotFound } {
+    let best_id: u64 = t.nodes.len()
+    let best_span: u64 = 18446744073709551615u64
+    for i in 0..t.nodes.len() {
+        let nd: CstNode = t.nodes[i]
+        if offset >= nd.start && offset < nd.end {
+            let span: u64 = nd.end - nd.start
+            if span < best_span { best_span = span; best_id = i }
+        }
+    }
+    if best_id == t.nodes.len() { fail NotFound {} }
+    best_id
+}
+
+test "tree_sitter_incremental_edit_and_lookup" {
+    let t: CstTree = tree_new()
+    let _root: u64 = add_node(mut t, 1u16, 0u64, 100u64)
+    let _fn1: u64 = add_node(mut t, 2u16, 0u64, 30u64)
+    let fn2: u64 = add_node(mut t, 2u16, 40u64, 80u64)
+    let _id: u64 = add_node(mut t, 3u16, 50u64, 55u64)
+    assert (try { deepest_node_at(t, 52u64)? } catch { _ => 99u64 }) == 3u64
+    apply_edit(mut t, 10u64, 20u64, 25u64)
+    assert t.nodes[1].dirty && !t.nodes[fn2].dirty && t.nodes[fn2].start == 45u64 && t.nodes[fn2].end == 85u64
+}

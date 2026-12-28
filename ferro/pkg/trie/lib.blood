@@ -1,0 +1,69 @@
+// Ferro pkg.trie: compact arena-indexed ASCII prefix Trie with O(|key|) lookup & prefix counts.
+namespace pkg.trie;
+
+pub struct Trie {
+    priv edge_parent: Vec<u64>,
+    priv edge_byte: Vec<u8>,
+    priv edge_child: Vec<u64>,
+    priv terminal: Vec<u8>,
+    priv pass_count: Vec<u64>,
+}
+
+pub fn trie_new() -> Trie {
+    let term: Vec<u8> = Vec.new<u8>(); term.push(0u8)
+    let pass: Vec<u64> = Vec.new<u64>(); pass.push(0u64)
+    Trie { edge_parent: Vec.new<u64>(), edge_byte: Vec.new<u8>(), edge_child: Vec.new<u64>(), terminal: term, pass_count: pass }
+}
+
+fn find_child(t: Trie, node: u64, ch: u8) -> u64 fails { NotFound } {
+    for i in 0..t.edge_parent.len() {
+        if t.edge_parent[i] == node && t.edge_byte[i] == ch { return t.edge_child[i] }
+    }
+    fail NotFound {}
+}
+
+pub fn trie_insert(mut t: Trie, word: [u8]) {
+    let cur: u64 = 0u64
+    t.pass_count[0] = t.pass_count[0] + 1u64
+    for i in 0..word.len() {
+        let ch: u8 = word[i]
+        let next: u64 = try { find_child(t, cur, ch)? } catch { _ => t.terminal.len() }
+        if next == t.terminal.len() {
+            t.terminal.push(0u8)
+            t.pass_count.push(0u64)
+            t.edge_parent.push(cur)
+            t.edge_byte.push(ch)
+            t.edge_child.push(next)
+        }
+        cur = next
+        t.pass_count[cur] = t.pass_count[cur] + 1u64
+    }
+    t.terminal[cur] = 1u8
+}
+
+pub fn trie_contains(t: Trie, word: [u8]) -> bool {
+    let cur: u64 = 0u64
+    for i in 0..word.len() {
+        cur = try { find_child(t, cur, word[i])? } catch { _ => return false }
+    }
+    t.terminal[cur] == 1u8
+}
+
+pub fn trie_prefix_count(t: Trie, prefix: [u8]) -> u64 {
+    let cur: u64 = 0u64
+    for i in 0..prefix.len() {
+        cur = try { find_child(t, cur, prefix[i])? } catch { _ => return 0u64 }
+    }
+    t.pass_count[cur]
+}
+
+test "trie_insert_contains_and_prefix_count" {
+    let t: Trie = trie_new()
+    trie_insert(mut t, std.bytes.from_str("ferro").view_of())
+    trie_insert(mut t, std.bytes.from_str("ferric").view_of())
+    trie_insert(mut t, std.bytes.from_str("blood").view_of())
+    assert trie_contains(t, std.bytes.from_str("ferro").view_of())
+    assert !trie_contains(t, std.bytes.from_str("ferr").view_of())
+    assert trie_prefix_count(t, std.bytes.from_str("ferr").view_of()) == 2u64
+    assert trie_prefix_count(t, std.bytes.from_str("xyz").view_of()) == 0u64
+}

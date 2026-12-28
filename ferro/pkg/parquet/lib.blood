@@ -1,0 +1,56 @@
+// Ferro pkg.parquet: Apache Parquet PAR1 file framing & RLE hybrid run-length encoder/decoder.
+namespace pkg.parquet;
+
+pub fn has_par1_magic(buf: [u8]) -> bool {
+    let n: u64 = buf.len()
+    if n < 8u64 { return false }
+    buf[0] == 80u8 && buf[1] == 65u8 && buf[2] == 82u8 && buf[3] == 49u8
+        && buf[n - 4u64] == 80u8 && buf[n - 3u64] == 65u8 && buf[n - 2u64] == 82u8 && buf[n - 1u64] == 49u8
+}
+
+pub fn frame_par1(footer_bytes: [u8]) -> Bytes {
+    let n: u64 = footer_bytes.len()
+    let out: Bytes = Bytes.with_capacity(12u64 + n)
+    out.push_byte(80u8); out.push_byte(65u8); out.push_byte(82u8); out.push_byte(49u8)
+    for i in 0..n { out.push_byte(footer_bytes[i]) }
+    out.push_byte((n & 255u64).to_u8()); out.push_byte(((n >> 8u64) & 255u64).to_u8())
+    out.push_byte(((n >> 16u64) & 255u64).to_u8()); out.push_byte(((n >> 24u64) & 255u64).to_u8())
+    out.push_byte(80u8); out.push_byte(65u8); out.push_byte(82u8); out.push_byte(49u8)
+    out
+}
+
+pub fn encode_rle_u8(vals: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(vals.len())
+    let i: u64 = 0u64
+    while i < vals.len() {
+        let v: u8 = vals[i]
+        let run: u64 = 1u64
+        while i + run < vals.len() && vals[i + run] == v && run < 127u64 { run = run + 1u64 }
+        out.push_byte((run << 1u64).to_u8())
+        out.push_byte(v)
+        i = i + run
+    }
+    out
+}
+
+pub fn decode_rle_u8(src: [u8]) -> Bytes fails { Malformed } {
+    let out: Bytes = Bytes.with_capacity(src.len() * 2u64)
+    let i: u64 = 0u64
+    while i < src.len() {
+        if i + 1u64 >= src.len() { fail Malformed {} }
+        let run: u64 = src[i].to_u64() >> 1u64
+        let v: u8 = src[i + 1u64]
+        for _k in 0..run { out.push_byte(v) }
+        i = i + 2u64
+    }
+    out
+}
+
+test "parquet_par1_and_rle_codec" {
+    let f: Bytes = frame_par1(std.bytes.from_str("meta").view_of())
+    assert has_par1_magic(f.view_of()) && f.len() == 16u64
+    let raw: Bytes = std.bytes.from_str("aaaaabbbcccccc")
+    let enc: Bytes = encode_rle_u8(raw.view_of())
+    let dec: Bytes = try { decode_rle_u8(enc.view_of())? } catch { _ => Bytes.new() }
+    assert enc.len() == 6u64 && std.bytes.eq(raw.view_of(), dec.view_of())
+}

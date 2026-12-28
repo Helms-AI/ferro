@@ -1,0 +1,47 @@
+// Ferro pkg.watch: filesystem event debouncer & coalescing batch collector.
+namespace pkg.watch;
+
+pub const EV_CREATE: u8 = 1u8
+pub const EV_MODIFY: u8 = 2u8
+pub const EV_REMOVE: u8 = 4u8
+
+pub struct WatchBatch {
+    priv path_hashes: Vec<u64>,
+    priv mask: Vec<u8>,
+    priv last_ms: Vec<u64>,
+    pub window_ms: u64,
+}
+
+pub fn batch_new(window_ms: u64) -> WatchBatch {
+    WatchBatch { path_hashes: Vec.new<u64>(), mask: Vec.new<u8>(), last_ms: Vec.new<u64>(), window_ms: window_ms }
+}
+
+pub fn batch_push(mut b: WatchBatch, path_hash: u64, kind: u8, now_ms: u64) {
+    for i in 0..b.path_hashes.len() {
+        if b.path_hashes[i] == path_hash {
+            b.mask[i] = b.mask[i] | kind
+            b.last_ms[i] = now_ms
+            return
+        }
+    }
+    b.path_hashes.push(path_hash); b.mask.push(kind); b.last_ms.push(now_ms)
+}
+
+pub fn batch_len(b: WatchBatch) -> u64 { b.path_hashes.len() }
+
+pub fn batch_ready_count(b: WatchBatch, now_ms: u64) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..b.last_ms.len() {
+        if now_ms >= b.last_ms[i] + b.window_ms { c = c + 1u64 }
+    }
+    c
+}
+
+test "watch_coalesce_and_debounce" {
+    let b: WatchBatch = batch_new(50u64)
+    batch_push(mut b, 0x1111u64, EV_CREATE, 100u64)
+    batch_push(mut b, 0x1111u64, EV_MODIFY, 120u64)
+    batch_push(mut b, 0x2222u64, EV_MODIFY, 100u64)
+    assert batch_len(b) == 2u64 && b.mask[0] == (EV_CREATE | EV_MODIFY)
+    assert batch_ready_count(b, 155u64) == 1u64 && batch_ready_count(b, 175u64) == 2u64
+}

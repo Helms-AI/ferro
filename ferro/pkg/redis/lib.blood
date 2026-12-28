@@ -1,0 +1,44 @@
+// Ferro pkg.redis: RESP2/RESP3 Redis wire encoder/decoder (SimpleString, Integer, BulkString, Array).
+namespace pkg.redis;
+
+pub fn encode_bulk(s: str) -> str {
+    let out: str = "$"
+    out.push_u64(s.len())
+    out.push("\r\n")
+    out.push(s)
+    out.push("\r\n")
+    out
+}
+
+pub fn encode_get_cmd(key: str) -> str {
+    let out: str = "*2\r\n"
+    out.push(encode_bulk("GET"))
+    out.push(encode_bulk(key))
+    out
+}
+
+pub fn decode_resp_int(buf: [u8]) -> i64 fails { Malformed } {
+    if buf.len() < 4u64 || buf[0] != 58u8 { fail Malformed {} }
+    let i: u64 = 1u64
+    let neg: bool = buf[i] == 45u8
+    if neg { i = i + 1u64 }
+    let val: i64 = 0i64
+    let d0: u64 = i
+    while i < buf.len() && buf[i] >= 48u8 && buf[i] <= 57u8 {
+        val = val * 10i64 + (buf[i] - 48u8).to_i64()
+        i = i + 1u64
+    }
+    if i == d0 || i + 1u64 >= buf.len() || buf[i] != 13u8 || buf[i + 1u64] != 10u8 { fail Malformed {} }
+    if neg { 0i64 - val } else { val }
+}
+
+pub fn is_ok_reply(buf: [u8]) -> bool {
+    buf.len() == 5u64 && buf[0] == 43u8 && buf[1] == 79u8 && buf[2] == 75u8 && buf[3] == 13u8 && buf[4] == 10u8
+}
+
+test "redis_resp_codec" {
+    assert encode_get_cmd("ferro") == "*2\r\n$3\r\nGET\r\n$5\r\nferro\r\n"
+    assert is_ok_reply(std.bytes.from_str("+OK\r\n").view_of())
+    assert (try { decode_resp_int(std.bytes.from_str(":-42\r\n").view_of())? } catch { _ => 0i64 }) == -42i64
+    assert (try { decode_resp_int(std.bytes.from_str(":1024\r\n").view_of())? } catch { _ => 0i64 }) == 1024i64
+}

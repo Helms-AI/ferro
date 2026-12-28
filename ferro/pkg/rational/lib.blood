@@ -1,0 +1,35 @@
+// Ferro pkg.rational: exact GCD-normalized rational numbers (add, sub, mul, div, cmp).
+namespace pkg.rational;
+
+@derive(Copy)
+pub struct Rational { pub num: i64, pub den: i64 }
+
+fn gcd_u64(a0: u64, b0: u64) -> u64 {
+    let a: u64 = a0; let b: u64 = b0
+    while b != 0u64 { let r: u64 = a % b; a = b; b = r }
+    a
+}
+
+pub fn rat_new(num0: i64, den0: i64) -> Rational requires den0 != 0i64 {
+    let num: i64 = if den0 < 0i64 { 0i64 - num0 } else { num0 }
+    let den: i64 = if den0 < 0i64 { 0i64 - den0 } else { den0 }
+    let an: u64 = if num < 0i64 { (0i64 - num).to_u64() } else { num.to_u64() }
+    let g: i64 = gcd_u64(an, den.to_u64()).to_i64()
+    Rational { num: num / g, den: den / g }
+}
+
+pub fn rat_add(a: Rational, b: Rational) -> Rational { rat_new(a.num * b.den + b.num * a.den, a.den * b.den) }
+pub fn rat_sub(a: Rational, b: Rational) -> Rational { rat_new(a.num * b.den - b.num * a.den, a.den * b.den) }
+pub fn rat_mul(a: Rational, b: Rational) -> Rational { rat_new(a.num * b.num, a.den * b.den) }
+pub fn rat_div(a: Rational, b: Rational) -> Rational requires b.num != 0i64 { rat_new(a.num * b.den, a.den * b.num) }
+pub fn rat_eq(a: Rational, b: Rational) -> bool { a.num == b.num && a.den == b.den }
+
+test "rational_exact_arithmetic" {
+    let r1: Rational = rat_new(1i64, 3i64)
+    let r2: Rational = rat_new(1i64, 6i64)
+    let sum: Rational = rat_add(r1, r2)
+    assert sum.num == 1i64 && sum.den == 2i64
+    assert rat_eq(rat_sub(sum, r2), r1)
+    assert rat_eq(rat_mul(rat_new(2i64, 3i64), rat_new(9i64, 4i64)), rat_new(3i64, 2i64))
+    assert rat_eq(rat_div(rat_new(3i64, 4i64), rat_new(3i64, 2i64)), rat_new(1i64, 2i64))
+}

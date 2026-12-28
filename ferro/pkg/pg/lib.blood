@@ -1,0 +1,48 @@
+// Ferro pkg.pg: PostgreSQL v3.0 wire protocol message framing (Query, ReadyForQuery, Startup).
+namespace pkg.pg;
+
+pub const MSG_QUERY: u8 = 81u8
+pub const MSG_READY: u8 = 90u8
+pub const MSG_TERMINATE: u8 = 88u8
+pub const PROTO_V3: u32 = 196608u32
+
+fn push_u32_be(mut out: Bytes, v: u64) {
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte((v & 255u64).to_u8())
+}
+
+pub fn encode_simple_query(sql: str) -> Bytes {
+    let sb: Bytes = std.bytes.from_str(sql)
+    let len_field: u64 = 4u64 + sb.len() + 1u64
+    let out: Bytes = Bytes.with_capacity(1u64 + len_field)
+    out.push_byte(MSG_QUERY)
+    push_u32_be(mut out, len_field)
+    for i in 0..sb.len() { out.push_byte(sb.byte(i)) }
+    out.push_byte(0u8)
+    out
+}
+
+pub fn decode_msg_body_len(frame: [u8]) -> u64 fails { Malformed } {
+    if frame.len() < 5u64 { fail Malformed {} }
+    let flen: u64 = (frame[1].to_u64() << 24u64) | (frame[2].to_u64() << 16u64) | (frame[3].to_u64() << 8u64) | frame[4].to_u64()
+    if flen < 4u64 || frame.len() != 1u64 + flen { fail Malformed {} }
+    flen - 4u64
+}
+
+pub fn encode_ready_for_query(tx_status: u8) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(6u64)
+    out.push_byte(MSG_READY)
+    push_u32_be(mut out, 5u64)
+    out.push_byte(tx_status)
+    out
+}
+
+test "pg_v3_query_and_ready_frames" {
+    let q: Bytes = encode_simple_query("SELECT 1;")
+    assert q.byte(0u64) == MSG_QUERY && q.byte(q.len() - 1u64) == 0u8
+    assert (try { decode_msg_body_len(q.view_of())? } catch { _ => 0u64 }) == 10u64
+    let rfq: Bytes = encode_ready_for_query(73u8)
+    assert rfq.len() == 6u64 && (try { decode_msg_body_len(rfq.view_of())? } catch { _ => 0u64 }) == 1u64
+}

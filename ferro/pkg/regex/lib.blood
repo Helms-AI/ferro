@@ -1,0 +1,54 @@
+// Ferro pkg.regex: regular expression matcher supporting ^, $, ., *, +, ? & literal search.
+namespace pkg.regex;
+
+fn match_char(pat_ch: u8, txt_ch: u8) -> bool { pat_ch == 46u8 || pat_ch == txt_ch }
+
+fn match_here(pat: [u8], pi: u64, txt: [u8], ti: u64) -> bool {
+    if pi >= pat.len() { return true }
+    if pat[pi] == 36u8 && pi + 1u64 == pat.len() { return ti == txt.len() }
+    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 42u8 {
+        return match_star(pat[pi], pat, pi + 2u64, txt, ti)
+    }
+    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 43u8 {
+        if ti < txt.len() && match_char(pat[pi], txt[ti]) {
+            return match_star(pat[pi], pat, pi + 2u64, txt, ti + 1u64)
+        }
+        return false
+    }
+    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 63u8 {
+        if match_here(pat, pi + 2u64, txt, ti) { return true }
+        if ti < txt.len() && match_char(pat[pi], txt[ti]) { return match_here(pat, pi + 2u64, txt, ti + 1u64) }
+        return false
+    }
+    if ti < txt.len() && match_char(pat[pi], txt[ti]) {
+        return match_here(pat, pi + 1u64, txt, ti + 1u64)
+    }
+    false
+}
+
+fn match_star(ch: u8, pat: [u8], pi: u64, txt: [u8], ti0: u64) -> bool {
+    let ti: u64 = ti0
+    while true {
+        if match_here(pat, pi, txt, ti) { return true }
+        if ti >= txt.len() || !match_char(ch, txt[ti]) { return false }
+        ti = ti + 1u64
+    }
+    false
+}
+
+pub fn is_match(pattern: str, text: str) -> bool {
+    let pb: Bytes = std.bytes.from_str(pattern)
+    let tb: Bytes = std.bytes.from_str(text)
+    let p: [u8] = pb.view_of(); let t: [u8] = tb.view_of()
+    if p.len() > 0u64 && p[0] == 94u8 { return match_here(p, 1u64, t, 0u64) }
+    for ti in 0..(t.len() + 1u64) {
+        if match_here(p, 0u64, t, ti) { return true }
+    }
+    false
+}
+
+test "regex_anchors_wildcards_and_quantifiers" {
+    assert is_match("^fer+o$", "ferrrro") && !is_match("^fer+o$", "feo")
+    assert is_match("a.*z", "xxabbbczz") && is_match("colou?r", "color") && is_match("colou?r", "colour")
+    assert !is_match("^abc$", "abcd")
+}

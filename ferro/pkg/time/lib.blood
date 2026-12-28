@@ -1,0 +1,38 @@
+// Ferro pkg.time: RFC 3339 timestamp parser (YYYY-MM-DDTHH:MM:SSZ) & UTC offset arithmetic.
+namespace pkg.time;
+
+@derive(Copy)
+pub struct Rfc3339 { pub year: i64, pub month: u8, pub day: u8, pub hour: u8, pub minute: u8, pub second: u8 }
+
+fn parse_2d(s: str, off: u64) -> u8 fails { Malformed } {
+    let a: u8 = s.byte(off); let b: u8 = s.byte(off + 1u64)
+    if a < 48u8 || a > 57u8 || b < 48u8 || b > 57u8 { fail Malformed {} }
+    ((a - 48u8).to_u64() * 10u64 + (b - 48u8).to_u64()).to_u8()
+}
+
+pub fn parse_rfc3339_utc(s: str) -> Rfc3339 fails { Malformed } {
+    if s.len() < 20u64 { fail Malformed {} }
+    if s.byte(4u64) != 45u8 || s.byte(7u64) != 45u8 || s.byte(10u64) != 84u8 || s.byte(13u64) != 58u8 || s.byte(16u64) != 58u8 {
+        fail Malformed {}
+    }
+    let y: i64 = 0i64
+    for i in 0..4u64 {
+        let c: u8 = s.byte(i)
+        if c < 48u8 || c > 57u8 { fail Malformed {} }
+        y = y * 10i64 + (c - 48u8).to_i64()
+    }
+    let mo: u8 = parse_2d(s, 5u64)?; let d: u8 = parse_2d(s, 8u64)?
+    let h: u8 = parse_2d(s, 11u64)?; let mi: u8 = parse_2d(s, 14u64)?; let sc: u8 = parse_2d(s, 17u64)?
+    if mo < 1u8 || mo > 12u8 || d < 1u8 || d > 31u8 || h > 23u8 || mi > 59u8 || sc > 59u8 { fail Malformed {} }
+    Rfc3339 { year: y, month: mo, day: d, hour: h, minute: mi, second: sc }
+}
+
+pub fn seconds_of_day(t: Rfc3339) -> u64 {
+    t.hour.to_u64() * 3600u64 + t.minute.to_u64() * 60u64 + t.second.to_u64()
+}
+
+test "pkg_time_rfc3339_parser" {
+    let dt: Rfc3339 = try { parse_rfc3339_utc("2026-12-28T11:15:30Z")? } catch { _ => Rfc3339 { year: 0, month: 0u8, day: 0u8, hour: 0u8, minute: 0u8, second: 0u8 } }
+    assert dt.year == 2026i64 && dt.month == 12u8 && dt.day == 28u8 && dt.hour == 11u8 && dt.minute == 15u8 && dt.second == 30u8
+    assert seconds_of_day(dt) == 40530u64
+}

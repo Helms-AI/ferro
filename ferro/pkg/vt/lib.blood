@@ -1,0 +1,44 @@
+// Ferro pkg.vt: VT100/ANSI CSI escape sequence parser (`ESC [ p0 ; p1 <final>`).
+namespace pkg.vt;
+
+@derive(Copy)
+pub struct CsiSeq { pub p0: u64, pub p1: u64, pub param_count: u8, pub final_byte: u8 }
+
+pub fn parse_csi(buf: [u8]) -> CsiSeq fails { Malformed } {
+    let n: u64 = buf.len()
+    if n < 3u64 || buf[0] != 27u8 || buf[1] != 91u8 { fail Malformed {} }
+    let i: u64 = 2u64
+    let p0: u64 = 0u64; let p1: u64 = 0u64
+    let cur: u64 = 0u64; let has_digits: bool = false
+    let count: u8 = 0u8
+    while i < n {
+        let c: u8 = buf[i]
+        if c >= 48u8 && c <= 57u8 {
+            cur = cur * 10u64 + (c - 48u8).to_u64()
+            has_digits = true
+        } else if c == 59u8 {
+            if count == 0u8 { p0 = cur } else if count == 1u8 { p1 = cur }
+            count = count + 1u8
+            cur = 0u64; has_digits = false
+        } else if c >= 64u8 && c <= 126u8 {
+            if has_digits || count > 0u8 {
+                if count == 0u8 { p0 = cur } else if count == 1u8 { p1 = cur }
+                count = count + 1u8
+            }
+            return CsiSeq { p0: p0, p1: p1, param_count: count, final_byte: c }
+        } else {
+            fail Malformed {}
+        }
+        i = i + 1u64
+    }
+    fail Malformed {}
+}
+
+test "vt_csi_cursor_and_sgr_parser" {
+    let mv: Bytes = std.bytes.from_str("\x1b[12;34H")
+    let seq: CsiSeq = try { parse_csi(mv.view_of())? } catch { _ => CsiSeq { p0: 0, p1: 0, param_count: 0u8, final_byte: 0u8 } }
+    assert seq.p0 == 12u64 && seq.p1 == 34u64 && seq.param_count == 2u8 && seq.final_byte == 72u8
+    let clr: Bytes = std.bytes.from_str("\x1b[2J")
+    let s2: CsiSeq = try { parse_csi(clr.view_of())? } catch { _ => CsiSeq { p0: 0, p1: 0, param_count: 0u8, final_byte: 0u8 } }
+    assert s2.p0 == 2u64 && s2.param_count == 1u8 && s2.final_byte == 74u8
+}

@@ -1,0 +1,40 @@
+// Ferro pkg.schedule: 5-field cron schedule matching & next-fire minute search.
+namespace pkg.schedule;
+
+@derive(Copy)
+pub struct CronSpec {
+    pub min_step: u8,
+    pub hour_lo: u8,
+    pub hour_hi: u8,
+    pub dow_mask: u8,
+}
+
+pub fn cron_matches(c: CronSpec, minute: u8, hour: u8, dow: u8) -> bool {
+    let min_ok: bool = c.min_step == 0u8 || (minute % c.min_step) == 0u8
+    let hr_ok: bool = hour >= c.hour_lo && hour <= c.hour_hi
+    let dow_ok: bool = ((c.dow_mask.to_u64() >> dow.to_u64()) & 1u64) != 0u64
+    min_ok && hr_ok && dow_ok
+}
+
+pub fn next_fire_offset_min(c: CronSpec, cur_min: u8, cur_hr: u8, cur_dow: u8) -> u64 fails { NotFound } {
+    let m: u64 = cur_min.to_u64()
+    let h: u64 = cur_hr.to_u64()
+    let d: u64 = cur_dow.to_u64()
+    for step in 1..10081u64 {
+        let tot_m: u64 = m + step
+        let nm: u8 = (tot_m % 60u64).to_u8()
+        let tot_h: u64 = h + (tot_m / 60u64)
+        let nh: u8 = (tot_h % 24u64).to_u8()
+        let nd: u8 = ((d + (tot_h / 24u64)) % 7u64).to_u8()
+        if cron_matches(c, nm, nh, nd) { return step }
+    }
+    fail NotFound {}
+}
+
+test "schedule_cron_match_and_next_fire" {
+    // Every 15 minutes during 09:00..17:59 Mon..Fri (bits 1..5 = 0x3e)
+    let work: CronSpec = CronSpec { min_step: 15u8, hour_lo: 9u8, hour_hi: 17u8, dow_mask: 0x3eu8 }
+    assert cron_matches(work, 30u8, 10u8, 2u8) && !cron_matches(work, 30u8, 10u8, 0u8)
+    assert (try { next_fire_offset_min(work, 10u8, 9u8, 1u8)? } catch { _ => 0u64 }) == 5u64
+    assert (try { next_fire_offset_min(work, 50u8, 17u8, 1u8)? } catch { _ => 0u64 }) == 910u64
+}

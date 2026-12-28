@@ -1,0 +1,78 @@
+// Ferro pkg.yaml: YAML 1.2 indentation scanner, mapping key-value counter & sequence item detector.
+namespace pkg.yaml;
+
+pub fn leading_spaces(line: [u8]) -> u64 {
+    let c: u64 = 0u64
+    while c < line.len() && line[c] == 32u8 { c = c + 1u64 }
+    c
+}
+
+pub fn count_yaml_items(doc: [u8]) -> (u64, u64) {
+    let mappings: u64 = 0u64
+    let seq_items: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && doc[p] == 32u8 { p = p + 1u64 }
+        if p < end && doc[p] != 35u8 {
+            if doc[p] == 45u8 && (p + 1u64 == end || doc[p + 1u64] == 32u8) {
+                seq_items = seq_items + 1u64
+            } else {
+                let k: u64 = p
+                while k < end && doc[k] != 35u8 {
+                    if doc[k] == 58u8 && (k + 1u64 == end || doc[k + 1u64] == 32u8 || doc[k + 1u64] == 13u8) {
+                        mappings = mappings + 1u64
+                        break
+                    }
+                    k = k + 1u64
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    (mappings, seq_items)
+}
+
+pub fn count_yaml_mappings(doc: [u8]) -> u64 {
+    let mappings: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && doc[p] == 32u8 { p = p + 1u64 }
+        if p < end && doc[p] != 35u8 && doc[p] != 45u8 {
+            let k: u64 = p
+            while k < end && doc[k] != 35u8 {
+                if doc[k] == 58u8 && (k + 1u64 == end || doc[k + 1u64] == 32u8 || doc[k + 1u64] == 13u8) {
+                    mappings = mappings + 1u64; break
+                }
+                k = k + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    mappings
+}
+
+pub fn count_yaml_seq_items(doc: [u8]) -> u64 {
+    let seq: u64 = 0u64
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && doc[p] == 32u8 { p = p + 1u64 }
+        if p < end && doc[p] == 45u8 && (p + 1u64 == end || doc[p + 1u64] == 32u8) { seq = seq + 1u64 }
+        i = i + 1u64
+    }
+    seq
+}
+
+test "yaml_indent_mappings_and_sequences" {
+    assert leading_spaces(std.bytes.from_str("    key: val").view_of()) == 4u64
+    let doc: Bytes = std.bytes.from_str("# config\nname: ferro\ntargets:\n  - aarch64\n  - wasm32\n")
+    assert count_yaml_mappings(doc.view_of()) == 2u64 && count_yaml_seq_items(doc.view_of()) == 2u64
+}

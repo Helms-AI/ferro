@@ -1,0 +1,44 @@
+// Ferro pkg.tui: terminal UI Rect layout splitting, border insets & viewport clamping.
+namespace pkg.tui;
+
+@derive(Copy)
+pub struct Rect { pub x: u16, pub y: u16, pub w: u16, pub h: u16 }
+
+pub fn rect_area(r: Rect) -> u64 { r.w.to_u64() * r.h.to_u64() }
+
+pub fn inset(r: Rect, pad: u16) -> Rect {
+    let d: u16 = pad * 2u16
+    let nw: u16 = if r.w > d { r.w - d } else { 0u16 }
+    let nh: u16 = if r.h > d { r.h - d } else { 0u16 }
+    Rect { x: r.x + pad, y: r.y + pad, w: nw, h: nh }
+}
+
+pub fn split_left(r: Rect, left_w: u16) -> Rect {
+    let w: u16 = if left_w < r.w { left_w } else { r.w }
+    Rect { x: r.x, y: r.y, w: w, h: r.h }
+}
+
+pub fn split_right(r: Rect, left_w: u16) -> Rect {
+    let w: u16 = if left_w < r.w { left_w } else { r.w }
+    Rect { x: r.x + w, y: r.y, w: r.w - w, h: r.h }
+}
+
+pub fn split_top(r: Rect, top_h: u16) -> Rect {
+    let h: u16 = if top_h < r.h { top_h } else { r.h }
+    Rect { x: r.x, y: r.y, w: r.w, h: h }
+}
+
+pub fn split_bottom(r: Rect, top_h: u16) -> Rect {
+    let h: u16 = if top_h < r.h { top_h } else { r.h }
+    Rect { x: r.x, y: r.y + h, w: r.w, h: r.h - h }
+}
+
+test "tui_rect_splits_and_insets" {
+    let screen: Rect = Rect { x: 0u16, y: 0u16, w: 120u16, h: 40u16 }
+    let left: Rect = split_left(screen, 30u16)
+    let right: Rect = split_right(screen, 30u16)
+    let inner: Rect = inset(right, 1u16)
+    let body: Rect = split_bottom(inner, 3u16)
+    assert left.w == 30u16 && right.x == 30u16 && right.w == 90u16
+    assert inner.w == 88u16 && inner.h == 38u16 && body.h == 35u16 && rect_area(body) == 3080u64
+}

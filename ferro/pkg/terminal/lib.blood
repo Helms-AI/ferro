@@ -1,0 +1,52 @@
+// Ferro pkg.terminal: 2D terminal cell grid buffer, cursor writes, line wrap & scroll-up.
+namespace pkg.terminal;
+
+pub struct TermGrid {
+    pub rows: u64,
+    pub cols: u64,
+    pub cur_r: u64,
+    pub cur_c: u64,
+    pub cells: Vec<u8>,
+}
+
+pub fn term_new(rows: u64, cols: u64) -> TermGrid {
+    TermGrid { rows: rows, cols: cols, cur_r: 0u64, cur_c: 0u64, cells: Vec.filled<u8>(rows * cols, 32u8) }
+}
+
+pub fn term_scroll_up(mut t: TermGrid) {
+    for r in 1..t.rows {
+        for c in 0..t.cols { t.cells[(r - 1u64) * t.cols + c] = t.cells[r * t.cols + c] }
+    }
+    let last: u64 = (t.rows - 1u64) * t.cols
+    for c in 0..t.cols { t.cells[last + c] = 32u8 }
+}
+
+pub fn term_put_bytes(mut t: TermGrid, data: [u8]) {
+    for i in 0..data.len() {
+        let ch: u8 = data[i]
+        if ch == 10u8 {
+            t.cur_c = 0u64
+            if t.cur_r + 1u64 < t.rows { t.cur_r = t.cur_r + 1u64 }
+            else {
+                for r in 1..t.rows { for c in 0..t.cols { t.cells[(r - 1u64) * t.cols + c] = t.cells[r * t.cols + c] } }
+                let last: u64 = (t.rows - 1u64) * t.cols
+                for c in 0..t.cols { t.cells[last + c] = 32u8 }
+            }
+        } else {
+            t.cells[t.cur_r * t.cols + t.cur_c] = ch
+            t.cur_c = t.cur_c + 1u64
+            if t.cur_c >= t.cols {
+                t.cur_c = 0u64
+                if t.cur_r + 1u64 < t.rows { t.cur_r = t.cur_r + 1u64 }
+            }
+        }
+    }
+}
+
+pub fn term_cell(t: TermGrid, r: u64, c: u64) -> u8 { t.cells[r * t.cols + c] }
+
+test "terminal_grid_write_and_scroll" {
+    let g: TermGrid = term_new(2u64, 8u64)
+    term_put_bytes(mut g, std.bytes.from_str("AA\nBB\nCC").view_of())
+    assert term_cell(g, 0u64, 0u64) == 66u8 && term_cell(g, 1u64, 0u64) == 67u8 && g.cur_r == 1u64 && g.cur_c == 2u64
+}

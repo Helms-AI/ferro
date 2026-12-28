@@ -1,0 +1,37 @@
+// Ferro pkg.verify: finite-state BFS model checker exploring state transitions & invariants.
+namespace pkg.verify;
+
+@derive(Copy)
+pub struct CheckResult {
+    pub states_visited: u64,
+    pub violated: bool,
+    pub bad_state: u64,
+}
+
+// Explores a bounded counter-transition system (mod `n_states`) with 2 transitions per state:
+// T0: (s + 1) % n_states, T1: (s + jump) % n_states, asserting `s != forbidden`.
+pub fn bfs_check_ring(n_states: u64, init: u64, jump: u64, forbidden: u64) -> CheckResult {
+    let visited: Vec<u8> = Vec.filled<u8>(n_states, 0u8)
+    let q: Vec<u64> = Vec.with_capacity<u64>(n_states)
+    visited[init] = 1u8
+    q.push(init)
+    let head: u64 = 0u64
+    while head < q.len() {
+        let s: u64 = q[head]; head = head + 1u64
+        if s == forbidden {
+            return CheckResult { states_visited: head, violated: true, bad_state: s }
+        }
+        let n0: u64 = (s + 1u64) % n_states
+        if visited[n0] == 0u8 { visited[n0] = 1u8; q.push(n0) }
+        let n1: u64 = (s + jump) % n_states
+        if visited[n1] == 0u8 { visited[n1] = 1u8; q.push(n1) }
+    }
+    CheckResult { states_visited: q.len(), violated: false, bad_state: 0u64 }
+}
+
+test "verify_bfs_model_checker" {
+    let ok: CheckResult = bfs_check_ring(16u64, 0u64, 4u64, 99u64)
+    assert !ok.violated && ok.states_visited == 16u64
+    let bad: CheckResult = bfs_check_ring(16u64, 0u64, 4u64, 8u64)
+    assert bad.violated && bad.bad_state == 8u64 && bad.states_visited < 16u64
+}
