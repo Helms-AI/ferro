@@ -281,6 +281,23 @@ pub fn prove_and_elide_checks(func: &mut MirFn, types: &TypeTable) -> ProofStats
                         _ => {}
                     }
                 }
+                MirStmt::Assert { cond, .. } => {
+                    if let Some(cloc) = operand_local(cond) {
+                        if let Some((lhs, op, rhs)) = dom.cond_defs.get(&cloc).cloned() {
+                            refine_branch(&mut dom, &lhs, op, &rhs, true);
+                        }
+                    }
+                }
+                MirStmt::Call {
+                    dst: Some(dst),
+                    callee: MirCallee::Intrinsic(iname),
+                    args,
+                    ..
+                } if dst.proj.is_empty() && iname == "vec_filled" => {
+                    if let Some(liv) = args.first().and_then(|a| operand_interval(&dom, a)) {
+                        dom.known_container_len.insert(dst.local, liv);
+                    }
+                }
                 _ => {}
             }
         }
@@ -416,6 +433,7 @@ fn eval_interval_binop(op: BinOp, a: Interval, b: Interval) -> Option<Interval> 
         BinOp::Mul if a.lo >= 0 && b.lo >= 0 => {
             Some(Interval::new(a.lo.checked_mul(b.lo)?, a.hi.checked_mul(b.hi)?))
         }
+        BinOp::BitAnd if a.lo >= 0 && b.lo >= 0 => Some(Interval::new(0, a.hi.min(b.hi))),
         _ => None,
     }
 }

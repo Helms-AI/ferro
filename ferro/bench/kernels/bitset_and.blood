@@ -11,6 +11,15 @@ fn mix(x0: u64) -> u64 {
 }
 
 @overflow(wrap)
+fn row_bitset_and(bav: [u64], bbv: [u64]) -> u64 {
+    let ones: u64 = 0
+    for i in 0..bav.len() {
+        ones = ones + std.u64.popcount(bav[i] & bbv[i])
+    }
+    ones
+}
+
+@overflow(wrap)
 pub fn run() -> u64 {
     let nbits: u64 = 10000000
     let nwords: u64 = (nbits + 63) / 64
@@ -20,9 +29,29 @@ pub fn run() -> u64 {
         if mix(i) & 1 == 0 { ba[i / 64] = ba[i / 64] | (1u64 << (i % 64)) }
         if mix(i + 999) & 1 == 0 { bb[i / 64] = bb[i / 64] | (1u64 << (i % 64)) }
     }
-    let ones: u64 = 0
-    for i in 0..nwords {
-        ones = ones + std.u64.popcount(ba[i] & bb[i])
+    row_bitset_and(ba.view_of(), bb.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let nbits: u64 = 10000000
+    let nwords: u64 = (nbits + 63) / 64
+    let ba: Vec<u64> = Vec.filled<u64>(nwords, 0)
+    let bb: Vec<u64> = Vec.filled<u64>(nwords, 0)
+    for i in 0..nbits {
+        if mix(i) & 1 == 0 { ba[i / 64] = ba[i / 64] | (1u64 << (i % 64)) }
+        if mix(i + 999) & 1 == 0 { bb[i / 64] = bb[i / 64] | (1u64 << (i % 64)) }
     }
-    ones
+    let bav: [u64] = ba.view_of()
+    let bbv: [u64] = bb.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_bitset_and(bav, bbv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW bitset_and ${ck} ${ns}\n")
 }
