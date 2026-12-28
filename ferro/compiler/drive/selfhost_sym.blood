@@ -1,6 +1,11 @@
 // Ferro Self-Hosted Compiler — Type System, Symbol Tables & Pass-1 Declaration Collector.
 namespace compiler.selfhost;
 
+pub const TGT_MACOS_ARM64: u8 = 0u8
+pub const TGT_LINUX_X64: u8 = 1u8
+pub const TGT_LINUX_ARM64: u8 = 2u8
+pub const TGT_WASM32: u8 = 3u8
+
 pub const TY_VOID: u32 = 0u32
 pub const TY_U64: u32 = 1u32
 pub const TY_I64: u32 = 2u32
@@ -99,6 +104,8 @@ pub struct FnInfo {
     pub param_start: u32, pub param_count: u32,
     pub ret_ty: u32, pub ret_elem: u32,
     pub is_main: bool,
+    pub is_pub: bool,
+    pub is_noinline: bool,
     pub idx_id: u32,
     pub layer_idx: i32,
     pub has_fails: bool,
@@ -182,6 +189,7 @@ pub struct Compiler {
     pub try_catch_lbl: u32,
     pub has_main: bool,
     pub main_ret_ty: u32,
+    pub target_id: u8,
     pub errors: u64,
     pub err_msg: str,
     pub item_count: u64,
@@ -272,6 +280,7 @@ pub fn compiler_new(src: str) -> Compiler {
         try_catch_lbl: 0u32,
         has_main: false,
         main_ret_ty: TY_VOID,
+        target_id: TGT_MACOS_ARM64,
         errors: 0u64,
         err_msg: "",
         item_count: 0u64,
@@ -740,6 +749,10 @@ pub fn push_llvm_zero(mut out: str, mut c: Compiler, ty: u32) {
 }
 
 pub fn push_sizeof_expr(mut out: str, mut c: Compiler, ty: u32) {
+    if c.target_id == TGT_WASM32 {
+        if ty >= TY_PTR && ty <= TY_CANCEL { out.push("4"); return () }
+        if is_fn_ty(ty) { out.push("8"); return () }
+    }
     if ty == TY_U64 || ty == TY_I64 || ty == TY_F64 || (ty >= TY_PTR && ty <= TY_CANCEL) { out.push("8") }
     else if ty == TY_U32 || ty == TY_I32 { out.push("4") }
     else if ty == TY_U16 || ty == TY_I16 { out.push("2") }
@@ -950,9 +963,11 @@ pub fn skip_balanced_braces(mut c: Compiler) {
     }
 }
 
-pub fn skip_attrs(mut c: Compiler) {
+pub fn skip_attrs(mut c: Compiler) -> bool {
+    let noinl: bool = false
     while eat_kind(mut c, TK_AT) {
-        let _ = bump_tok(mut c)
+        let at: LexTok = bump_tok(mut c)
+        if src_eq_lit(c.src, at.start, at.end, "noinline") { noinl = true }
         while eat_kind(mut c, TK_DOT) {
             let _ = bump_tok(mut c)
         }
@@ -965,6 +980,7 @@ pub fn skip_attrs(mut c: Compiler) {
             }
         }
     }
+    noinl
 }
 
 pub fn skip_requires_clause(mut c: Compiler) {
@@ -1079,7 +1095,7 @@ pub fn collect_all_decls(mut c: Compiler) {
     let ns_s: u32 = 0u32
     let ns_e: u32 = 0u32
     while peek_kind(mut c) != TK_EOF {
-        skip_attrs(mut c)
+        let _ = skip_attrs(mut c)
         let _ = eat_kind(mut c, TK_PUB)
         let _ = eat_kind(mut c, TK_PRIV)
         let k: u8 = peek_kind(mut c)
@@ -1124,8 +1140,8 @@ pub fn collect_all_decls(mut c: Compiler) {
     c.cur_ns_e = 0u32
     let test_idx: u32 = 0u32
     while peek_kind(mut c) != TK_EOF {
-        skip_attrs(mut c)
-        let _ = eat_kind(mut c, TK_PUB)
+        let is_noinl: bool = skip_attrs(mut c)
+        let is_pub: bool = eat_kind(mut c, TK_PUB)
         let _ = eat_kind(mut c, TK_PRIV)
         let k: u8 = peek_kind(mut c)
         if k == TK_NAMESPACE {
@@ -1288,6 +1304,8 @@ pub fn collect_all_decls(mut c: Compiler) {
                 param_start: pstart, param_count: pcnt,
                 ret_ty: rty, ret_elem: relem,
                 is_main: is_m_fn,
+                is_pub: is_pub,
+                is_noinline: is_noinl,
                 idx_id: fidx,
                 layer_idx: -1i32,
                 has_fails: cl.has_fails,
@@ -1456,6 +1474,8 @@ pub fn collect_all_decls(mut c: Compiler) {
                             param_start: pstart, param_count: pcnt,
                             ret_ty: rty, ret_elem: relem,
                             is_main: false,
+                            is_pub: false,
+                            is_noinline: false,
                             idx_id: fidx,
                             layer_idx: layer_idx_u.to_i32(),
                             has_fails: cl.has_fails,

@@ -1,0 +1,161 @@
+namespace c12;
+
+priv fn has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+priv fn check_linux_target(bin: str, tag: str, src_path: str, tgt_flag: str, want_arch: str, want_epoll_ty: str) {
+    let obj_p: str = "/tmp/c12_${tag}.o"
+    let ll_p: str = "/tmp/c12_${tag}.ll"
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${src_path}' ${tgt_flag} -o '${obj_p}' --emit-llvm '${ll_p}' >/dev/null 2>&1")
+    assert rc == 0i32
+
+    let ll: str = std.sys.Fs.read_str(ll_p)
+    assert has_substr(ll, want_epoll_ty)
+    assert has_substr(ll, "epoll_create1")
+    assert has_substr(ll, "__errno_location")
+    assert has_substr(ll, "@sh_sha256_blk")
+    assert !has_substr(ll, "@__error")
+    assert !has_substr(ll, "@kqueue")
+    assert !has_substr(ll, "@kevent")
+    assert !has_substr(ll, "@clock_gettime_nsec_np")
+    assert !has_substr(ll, "@CC_SHA256")
+
+    let finfo: str = std.sys.Process.capture_sh("file '${obj_p}'")
+    assert has_substr(finfo, "ELF 64-bit LSB relocatable")
+    assert has_substr(finfo, want_arch)
+
+    let undef: str = std.sys.Process.capture_sh("nm -u '${obj_p}' 2>/dev/null")
+    assert !has_substr(undef, "__error")
+    assert !has_substr(undef, "kqueue")
+    assert !has_substr(undef, "kevent")
+    assert !has_substr(undef, "clock_gettime_nsec_np")
+    assert !has_substr(undef, "CC_SHA256")
+
+    let _ = std.sys.Fs.remove(obj_p)
+    let _ = std.sys.Fs.remove(ll_p)
+}
+
+priv fn check_wasm_kernel(bin: str, kfile: str, export_sym: str) {
+    let src_p: str = "ferro/bench/kernels/${kfile}"
+    let obj_p: str = "/tmp/c12_${export_sym}.o"
+    let ll_p: str = "/tmp/c12_${export_sym}.ll"
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${src_p}' --target wasm32 -o '${obj_p}' --emit-llvm '${ll_p}' >/dev/null 2>&1")
+    assert rc == 0i32
+
+    let ll: str = std.sys.Fs.read_str(ll_p)
+    assert has_substr(ll, "target triple = \"wasm32-unknown-unknown\"")
+    assert has_substr(ll, "define i64 @${export_sym}(")
+    assert !has_substr(ll, "declare ptr @malloc")
+    assert !has_substr(ll, "declare ptr @fopen")
+    assert !has_substr(ll, "declare i32 @socket")
+    assert !has_substr(ll, "declare i32 @pthread_")
+    assert !has_substr(ll, "declare i32 @clock_gettime")
+    assert !has_substr(ll, "declare i32 @snprintf")
+    assert !has_substr(ll, "declare void @abort")
+    assert !has_substr(ll, "declare i64 @write")
+    assert !has_substr(ll, "declare ptr @CC_SHA256")
+    assert !has_substr(ll, "thread_local")
+
+    let vrc: i32 = std.sys.Process.exec_sh("node -e \"const fs=require('fs'); process.exit(WebAssembly.validate(fs.readFileSync(process.argv[1])) ? 0 : 1)\" '${obj_p}'")
+    assert vrc == 0i32
+
+    let sym_ok: i32 = std.sys.Process.exec_sh("node -e \"const fs=require('fs'); process.exit(fs.readFileSync(process.argv[1]).includes(process.argv[2]) ? 0 : 1)\" '${obj_p}' '${export_sym}'")
+    assert sym_ok == 0i32
+
+    let _ = std.sys.Fs.remove(obj_p)
+    let _ = std.sys.Fs.remove(ll_p)
+}
+
+test "c12_linux_elf64_x86_64_and_aarch64" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let x64_ep: str = "%EpollEv = type <{ i32, i64 }>"
+    let a64_ep: str = "%EpollEv = type { i32, i32, i64 }"
+
+    check_linux_target(bin, "hr_x64", "ferro/examples/helios_raytracer.ferro", "--target linux-x86_64", "x86-64", x64_ep)
+    check_linux_target(bin, "hr_a64", "ferro/examples/helios_raytracer.ferro", "--target=linux-aarch64", "aarch64", a64_ep)
+    check_linux_target(bin, "hs_x64", "ferro/examples/helios_showcase.ferro", "--target x86_64-unknown-linux-gnu", "x86-64", x64_ep)
+    check_linux_target(bin, "hs_a64", "ferro/examples/helios_showcase.ferro", "--target=aarch64-unknown-linux-gnu", "aarch64", a64_ep)
+    check_linux_target(bin, "gw_x64", "blood/examples/llm-gateway", "--target linux-x86_64", "x86-64", x64_ep)
+    check_linux_target(bin, "gw_a64", "blood/examples/llm-gateway", "--target linux-aarch64", "aarch64", a64_ep)
+    check_linux_target(bin, "c06_x64", "ferro/tests/real_app_parity/c06_posix_net_poll.blood", "--target linux-x86_64", "x86-64", x64_ep)
+    check_linux_target(bin, "c06_a64", "ferro/tests/real_app_parity/c06_posix_net_poll.blood", "--target linux-aarch64", "aarch64", a64_ep)
+}
+
+test "c12_wasm32_all_6_kernels_validate" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    check_wasm_kernel(bin, "wasm_csv_count.blood", "one_csv_count")
+    check_wasm_kernel(bin, "wasm_csv_parse.blood", "one_csv_parse")
+    check_wasm_kernel(bin, "wasm_json_ndjson.blood", "one_json_ndjson")
+    check_wasm_kernel(bin, "wasm_blake3_4mb.blood", "one_blake3")
+    check_wasm_kernel(bin, "wasm_sha256_4mb.blood", "one_sha256")
+    check_wasm_kernel(bin, "wasm_regex_teddy.blood", "one_regex_teddy")
+}
+
+test "c12_pure_ir_sha256_nist_vectors" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let src_p: str = "/tmp/c12_sha_vec.ferro"
+    let obj_p: str = "/tmp/c12_sha_vec.o"
+    let ll_p: str = "/tmp/c12_sha_vec.ll"
+    let exe_p: str = "/tmp/c12_sha_vec_exe"
+    let prog: str = "namespace shavec;\npriv fn hex32(d: [u8; 32]) -> str {\n    let lut: str = \"0123456789abcdef\"\n    let out: str = \"\"\n    for i in 0..32u64 {\n        let b: u64 = d[i].to_u64()\n        out.push_byte(lut.byte((b >> 4u64) & 15u64))\n        out.push_byte(lut.byte(b & 15u64))\n    }\n    out\n}\npub fn main() -> u8 {\n    let h0: str = hex32(std.hash.sha256(b\"\"))\n    let h1: str = hex32(std.hash.sha256(b\"abc\"))\n    let h2: str = hex32(std.hash.sha256(b\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"))\n    if h0 != \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\" { return 1u8 }\n    if h1 != \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\" { return 2u8 }\n    if h2 != \"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1\" { return 3u8 }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str(src_p, prog)
+
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${src_p}' --target linux-aarch64 -o '${obj_p}' --emit-llvm '${ll_p}' >/dev/null 2>&1")
+    assert rc == 0i32
+    let ll: str = std.sys.Fs.read_str(ll_p)
+    assert has_substr(ll, "@sh_sha256_blk")
+    assert !has_substr(ll, "CC_SHA256")
+
+    // Execute the exact pure-IR FIPS 180-4 @sh_sha256 natively on macOS arm64 to prove bit-exact NIST output!
+    let rc2: i32 = std.sys.Process.exec_sh("clang --target=arm64-apple-macosx15.0.0 -O3 -Wno-override-module '${ll_p}' -o '${exe_p}' >/dev/null 2>&1 && '${exe_p}'")
+    let _ = std.sys.Fs.remove(src_p)
+    let _ = std.sys.Fs.remove(obj_p)
+    let _ = std.sys.Fs.remove(ll_p)
+    let _ = std.sys.Fs.remove(exe_p)
+    assert rc2 == 0i32
+}
+
+test "c12_unknown_target_rejected" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let out_p: str = "/tmp/c12_bad_tgt.out"
+    let rc1: i32 = std.sys.Process.exec_sh("'${bin}' build ferro/examples/helios_showcase.ferro --target bogus-cpu -o /tmp/c12_bogus.o >'${out_p}' 2>&1")
+    let out1: str = std.sys.Fs.read_str(out_p)
+    let rc2: i32 = std.sys.Process.exec_sh("'${bin}' build ferro/examples/helios_showcase.ferro --target=nope -o /tmp/c12_bogus.o >'${out_p}' 2>&1")
+    let out2: str = std.sys.Fs.read_str(out_p)
+    let _ = std.sys.Fs.remove(out_p)
+    let _ = std.sys.Fs.remove("/tmp/c12_bogus.o")
+    assert rc1 != 0i32
+    assert has_substr(out1, "unknown --target")
+    assert rc2 != 0i32
+    assert has_substr(out2, "unknown --target")
+}

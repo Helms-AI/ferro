@@ -6,18 +6,21 @@ namespace compiler.selfhost;
 @derive(Copy)
 pub struct PlaceRef { pub reg: u32, pub ty: u32, pub elem: u32, pub addr_kind: u8 }
 
+@noinline
 pub fn llvm_ty_str(mut c: Compiler, ty: u32) -> str {
     let s: str = ""
     push_llvm_ty(mut s, mut c, ty)
     s
 }
 
+@noinline
 pub fn llvm_zero_str(mut c: Compiler, ty: u32) -> str {
     let s: str = ""
     push_llvm_zero(mut s, mut c, ty)
     s
 }
 
+@noinline
 pub fn sizeof_str(mut c: Compiler, ty: u32) -> str {
     let s: str = ""
     push_sizeof_expr(mut s, mut c, ty)
@@ -28,6 +31,7 @@ pub fn hex_nibble_byte(n: u8) -> u8 {
     if n < 10u8 { 48u8 + n } else { 65u8 + (n - 10u8) }
 }
 
+@noinline
 pub fn emit_alloca_slot(mut c: Compiler, ty: u32) -> u32 {
     let slot: u32 = fresh_reg(mut c)
     let ts: str = llvm_ty_str(mut c, ty)
@@ -39,6 +43,7 @@ pub fn emit_alloca_slot(mut c: Compiler, ty: u32) -> u32 {
     slot
 }
 
+@noinline
 pub fn push_place_name(mut out: str, p: PlaceRef) {
     if p.addr_kind == 1u8 {
         out.push("%v")
@@ -161,6 +166,7 @@ pub fn emit_coerce(mut c: Compiler, v: Val, target: u32) -> Val {
     v
 }
 
+@noinline
 pub fn emit_int_const(mut c: Compiler, val: u64, ty: u32) -> Val {
     let r: u32 = fresh_reg(mut c)
     let ts: str = llvm_ty_str(mut c, ty)
@@ -197,6 +203,7 @@ pub fn emit_float_lit(mut c: Compiler, s: u32, e: u32, is_neg: bool) -> Val {
     Val { reg: r, ty: TY_F64, elem: TY_VOID }
 }
 
+@noinline
 pub fn emit_bool_const(mut c: Compiler, b: bool) -> Val {
     let r: u32 = fresh_reg(mut c)
     c.fn_body.push("  %v")
@@ -205,6 +212,7 @@ pub fn emit_bool_const(mut c: Compiler, b: bool) -> Val {
     Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
 }
 
+@noinline
 pub fn emit_buf_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     let slot: u32 = emit_alloca_slot(mut c, TY_STR)
     if v.ty == TY_SLICE {
@@ -227,6 +235,7 @@ pub fn emit_buf_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     slot
 }
 
+@noinline
 pub fn emit_val_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     let slot: u32 = emit_alloca_slot(mut c, v.ty)
     let ts: str = llvm_ty_str(mut c, v.ty)
@@ -1519,6 +1528,19 @@ pub fn emit_std_slice_new(mut c: Compiler) -> Val {
     Val { reg: sr, ty: TY_SLICE, elem: el_ty }
 }
 
+pub fn push_fn_sym(mut out: str, mut c: Compiler, fi: FnInfo, allow_main: bool) {
+    if allow_main && fi.is_main {
+        out.push("ferro_user_main")
+    } else if c.target_id == TGT_WASM32 && fi.is_pub && fi.owner_e == fi.owner_s {
+        push_src_span(mut out, c.src, fi.name_s, fi.name_e)
+    } else {
+        out.push("fn_")
+        out.push_u64(fi.idx_id.to_u64())
+        out.push("_")
+        push_src_span(mut out, c.src, fi.name_s, fi.name_e)
+    }
+}
+
 pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p: PlaceRef) -> Val {
     let fi: FnInfo = c.fns[fn_idx]
     let ctok: LexTok = peek_tok(mut c)
@@ -1628,12 +1650,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
     }
     let rts: str = llvm_ty_str(mut c, fi.ret_ty)
     c.fn_body.push("call "); c.fn_body.push(rts); c.fn_body.push(" @")
-    if !has_self && fi.is_main {
-        c.fn_body.push("ferro_user_main")
-    } else {
-        c.fn_body.push("fn_"); c.fn_body.push_u64(fi.idx_id.to_u64()); c.fn_body.push("_")
-        push_src_span(mut c.fn_body, c.src, fi.name_s, fi.name_e)
-    }
+    push_fn_sym(mut c.fn_body, mut c, fi, !has_self)
     c.fn_body.push("(")
     let j: u64 = 0u64
     while j < arg_regs.len() {
@@ -3954,18 +3971,12 @@ pub fn emit_all_fns(mut c: Compiler) {
             }
 
             let rts: str = llvm_ty_str(mut c, fi.ret_ty)
+            let is_ext: bool = fi.is_main || (c.target_id == TGT_WASM32 && fi.is_pub && fi.owner_e == fi.owner_s)
             let fn_hdr: str = "define "
-            if !fi.is_main { fn_hdr.push("internal ") }
+            if !is_ext { fn_hdr.push("internal ") }
             fn_hdr.push(rts)
             fn_hdr.push(" @")
-            if fi.is_main {
-                fn_hdr.push("ferro_user_main")
-            } else {
-                fn_hdr.push("fn_")
-                fn_hdr.push_u64(fi.idx_id.to_u64())
-                fn_hdr.push("_")
-                push_src_span(mut fn_hdr, c.src, fi.name_s, fi.name_e)
-            }
+            push_fn_sym(mut fn_hdr, mut c, fi, true)
             fn_hdr.push("(")
             let pi: u64 = 0u64
             while pi < fi.param_count.to_u64() {
@@ -3993,7 +4004,8 @@ pub fn emit_all_fns(mut c: Compiler) {
                 }
                 pi = pi + 1u64
             }
-            fn_hdr.push(") nounwind {\nentry:\n")
+            if fi.is_noinline { fn_hdr.push(") nounwind noinline {\nentry:\n") }
+            else { fn_hdr.push(") nounwind {\nentry:\n") }
 
             let tail: Val = emit_block(mut c, fi.ret_ty != TY_VOID)
             if !c.terminated {
@@ -4019,8 +4031,9 @@ pub fn emit_all_fns(mut c: Compiler) {
     }
 }
 
-pub fn compile_sources_to_ll(src: str, test_mode: bool, filter: str) -> str {
+pub fn compile_sources_to_ll(src: str, test_mode: bool, filter: str, target_id: u8) -> str {
     let c: Compiler = compiler_new(src)
+    c.target_id = target_id
     collect_all_decls(mut c)
     ast_index_all_decls(mut c)
     emit_all_fns(mut c)
@@ -4030,40 +4043,44 @@ pub fn compile_sources_to_ll(src: str, test_mode: bool, filter: str) -> str {
     }
 
     let out: str = ""
-    emit_llvm_runtime_prelude(mut out)
+    emit_llvm_runtime_prelude(mut out, target_id)
     emit_struct_type_defs(mut out, mut c)
     out.push(c.globals_ir)
     out.push("\n")
     out.push(c.defs_ir)
 
-    // Emit C @main entry point
-    out.push("define i32 @main(i32 %argc, ptr %argv) nounwind {\nentry:\n")
-    out.push("  call void @sh_init_args(i32 %argc, ptr %argv)\n")
-    if test_mode {
-        let i: u64 = 0u64
-        while i < c.tests.len() {
-            let ti: TestInfo = c.tests[i]
-            let tname: str = str_slice(c.src, ti.title_s.to_u64(), ti.title_e.to_u64())
-            if filter.len() == 0u64 || str_contains(tname, filter) {
-                out.push("  call void @__sh_test_")
-                out.push_u64(ti.idx.to_u64())
-                out.push("()\n")
+    // Emit C @main entry point (omitted for freestanding wasm32 library modules without main)
+    if target_id != TGT_WASM32 || test_mode || c.has_main {
+        out.push("define i32 @main(i32 %argc, ptr %argv) nounwind {\nentry:\n")
+        if target_id != TGT_WASM32 {
+            out.push("  call void @sh_init_args(i32 %argc, ptr %argv)\n")
+        }
+        if test_mode {
+            let i: u64 = 0u64
+            while i < c.tests.len() {
+                let ti: TestInfo = c.tests[i]
+                let tname: str = str_slice(c.src, ti.title_s.to_u64(), ti.title_e.to_u64())
+                if filter.len() == 0u64 || str_contains(tname, filter) {
+                    out.push("  call void @__sh_test_")
+                    out.push_u64(ti.idx.to_u64())
+                    out.push("()\n")
+                }
+                i = i + 1u64
             }
-            i = i + 1u64
-        }
-        out.push("  ret i32 0\n}\n")
-    } else if c.has_main {
-        if c.main_ret_ty == TY_VOID {
-            out.push("  call void @ferro_user_main()\n  ret i32 0\n}\n")
-        } else if c.main_ret_ty == TY_U8 || c.main_ret_ty == TY_I8 {
-            out.push("  %rc8 = call i8 @ferro_user_main()\n  %rc = zext i8 %rc8 to i32\n  ret i32 %rc\n}\n")
-        } else if c.main_ret_ty == TY_I32 || c.main_ret_ty == TY_U32 {
-            out.push("  %rc = call i32 @ferro_user_main()\n  ret i32 %rc\n}\n")
+            out.push("  ret i32 0\n}\n")
+        } else if c.has_main {
+            if c.main_ret_ty == TY_VOID {
+                out.push("  call void @ferro_user_main()\n  ret i32 0\n}\n")
+            } else if c.main_ret_ty == TY_U8 || c.main_ret_ty == TY_I8 {
+                out.push("  %rc8 = call i8 @ferro_user_main()\n  %rc = zext i8 %rc8 to i32\n  ret i32 %rc\n}\n")
+            } else if c.main_ret_ty == TY_I32 || c.main_ret_ty == TY_U32 {
+                out.push("  %rc = call i32 @ferro_user_main()\n  ret i32 %rc\n}\n")
+            } else {
+                out.push("  %rc64 = call i64 @ferro_user_main()\n  %rc = trunc i64 %rc64 to i32\n  ret i32 %rc\n}\n")
+            }
         } else {
-            out.push("  %rc64 = call i64 @ferro_user_main()\n  %rc = trunc i64 %rc64 to i32\n  ret i32 %rc\n}\n")
+            out.push("  ret i32 0\n}\n")
         }
-    } else {
-        out.push("  ret i32 0\n}\n")
     }
     out
 }
@@ -4089,7 +4106,7 @@ pub fn cmd_check(target: str) -> u8 {
     0u8
 }
 
-pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str) -> u8 {
+pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let files: u64 = load_blood_project_into(mut src, target, test_mode)
@@ -4097,7 +4114,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         std.sys.Stdio.write_err("ferro build: no .ferro/.blood files found at `${target}`\n")
         return 1u8
     }
-    let ll: str = compile_sources_to_ll(src, test_mode, filter)
+    let ll: str = compile_sources_to_ll(src, test_mode, filter, target_id)
     if ll.len() == 0u64 {
         return 1u8
     }
@@ -4106,7 +4123,15 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         std.sys.Stdio.write_err("ferro build: failed writing LLVM IR to `${ll_path}`\n")
         return 1u8
     }
-    let cmd: str = "clang -O3 -mcpu=native -Wno-override-module '${ll_path}' -o '${out_path}'"
+    let tri: str = if target_id == TGT_LINUX_X64 { "x86_64-unknown-linux-gnu" }
+        else if target_id == TGT_LINUX_ARM64 { "aarch64-unknown-linux-gnu" }
+        else if target_id == TGT_WASM32 { "wasm32-unknown-unknown" }
+        else { "" }
+    let cmd: str = if target_id == TGT_MACOS_ARM64 {
+        "clang -O3 -mcpu=native -Wno-override-module '${ll_path}' -o '${out_path}'"
+    } else {
+        "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
+    }
     let rc: i32 = std.sys.Process.exec_sh(cmd)
     if emit_ll_path.len() == 0u64 {
         let _ = std.sys.Fs.remove(ll_path)
@@ -4117,7 +4142,11 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     }
     let dt_ms: u64 = std.perf.now_ns().wrapping_sub(t0) / 1000000u64
     if !test_mode {
-        std.sys.Stdio.write_out("built native executable ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        if target_id == TGT_MACOS_ARM64 {
+            std.sys.Stdio.write_out("built native executable ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        } else {
+            std.sys.Stdio.write_out("built ${tri} object ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        }
     }
     0u8
 }
@@ -4125,7 +4154,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
 pub fn cmd_run(target: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let bin: str = "/tmp/ferro_sh_run_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", false, "")
+    let rc_b: u8 = cmd_build(target, bin, "", false, "", TGT_MACOS_ARM64)
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
@@ -4142,7 +4171,7 @@ pub fn cmd_test(target: str, filter: str) -> u8 {
     }
     let fc: FileCounts = count_blood_text(src, false)
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", true, filter)
+    let rc_b: u8 = cmd_build(target, bin, "", true, filter, TGT_MACOS_ARM64)
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)

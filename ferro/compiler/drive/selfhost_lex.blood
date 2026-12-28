@@ -102,6 +102,7 @@ pub fn sh_is_hex(b: u8) -> bool {
     sh_is_digit(b) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
 }
 
+@noinline
 pub fn src_eq_lit(src: str, s: u32, e: u32, lit: str) -> bool {
     let n: u64 = (e - s).to_u64()
     if n != lit.len() { return false }
@@ -114,6 +115,7 @@ pub fn src_eq_lit(src: str, s: u32, e: u32, lit: str) -> bool {
     true
 }
 
+@noinline
 pub fn src_spans_eq(src: str, a_s: u32, a_e: u32, b_s: u32, b_e: u32) -> bool {
     let na: u64 = (a_e - a_s).to_u64()
     let nb: u64 = (b_e - b_s).to_u64()
