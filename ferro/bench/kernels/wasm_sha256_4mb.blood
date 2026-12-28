@@ -1,0 +1,21 @@
+// Ferro freestanding WASM32 benchmark kernel: sha256_4mb
+// Golden checksum (blood/bench/wasm/expected.tsv): 4850105615561900680 (fixture 4194304 B)
+namespace bench.kernels.wasm_sha256_4mb;
+
+const P: u64 = 0x100000001b3
+const FNV0: u64 = 0xcbf29ce484222325
+
+@overflow(wrap)
+fn fold_digest(d: [u8; 32]) -> u64 {
+    let h: u64 = FNV0
+    for i in 0..32u64 {
+        let mix_pi: u64 = (P ^ i) * P
+        h = (h ^ d[i].to_u64()) * mix_pi
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn one_sha256(data: [u8]) -> u64 {
+    fold_digest(std.hash.sha256(data))
+}

@@ -1,0 +1,37 @@
+// Ferro conformance & benchmark kernel: sha256_16mb
+// Golden checksum (blood/bench/bvr/sums.tsv): 43103942432057300
+namespace bench.kernels.sha256_16mb;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn load_le64(d: [u8; 32], off: u64) -> u64 {
+    let w: u64 = 0
+    for k in 0..8u64 {
+        w = w | (d[off + k].to_u64() << (k * 8))
+    }
+    w
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 16777216
+    let b: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { b.push_byte((mix(i) & 255).to_u8()) }
+    let d: [u8; 32] = std.hash.sha256(b.view_of())
+    let acc: u64 = 0xcbf29ce484222325
+    acc = fold(acc, load_le64(d, 0))
+    acc = fold(acc, load_le64(d, 8))
+    acc = fold(acc, load_le64(d, 16))
+    acc = fold(acc, load_le64(d, 24))
+    acc
+}
