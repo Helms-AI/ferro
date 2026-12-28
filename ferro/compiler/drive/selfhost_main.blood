@@ -1,0 +1,109 @@
+// Ferro Self-Hosted Compiler — CLI Driver Entry Point (`pub fn main() -> u8`).
+namespace compiler.selfhost;
+
+pub fn print_help() {
+    std.sys.Stdio.write_out("Ferro 0.2.0 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
+    std.sys.Stdio.write_out("Usage: ferro <command> [options]\n\n")
+    std.sys.Stdio.write_out("Commands:\n")
+    std.sys.Stdio.write_out("  check <path>                              Parse, resolve & type-check .blood sources\n")
+    std.sys.Stdio.write_out("  build <path> [-o <out>] [--emit-llvm <f>] Compile .blood to native binary via POSIX-libc LLVM IR\n")
+    std.sys.Stdio.write_out("  run <path>                                Compile and run a .blood program\n")
+    std.sys.Stdio.write_out("  test <path> [-k <filter>]                 Compile and execute embedded test blocks\n")
+    std.sys.Stdio.write_out("  fmt [--check] <file.blood>                Verify/format .blood source\n")
+    std.sys.Stdio.write_out("  new <dir> [--name <pkg>]                  Create a new Ferro package\n")
+    std.sys.Stdio.write_out("  ratchet [--metric]                        Differential parity, <=50% LOC & speed gate\n")
+    std.sys.Stdio.write_out("  loc                                       Measure pure-Ferro & bootstrap LOC\n")
+}
+
+pub fn main() -> u8 {
+    let argc: u64 = std.sys.Env.argc()
+    if argc < 2u64 {
+        print_help()
+        return 0u8
+    }
+    let cmd: str = std.sys.Env.arg(1u64)
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print_help()
+        return 0u8
+    }
+    if cmd == "--version" || cmd == "-V" {
+        std.sys.Stdio.write_out("ferro 0.2.0 (self-hosted pure-Ferro)\n")
+        return 0u8
+    }
+    if cmd == "ratchet" {
+        let metric_only: bool = false
+        let i: u64 = 2u64
+        while i < argc {
+            if std.sys.Env.arg(i) == "--metric" { metric_only = true }
+            i = i + 1u64
+        }
+        return cmd_ratchet(metric_only)
+    }
+    if cmd == "loc" {
+        return cmd_loc()
+    }
+    if cmd == "new" {
+        let dir: str = if argc >= 3u64 { std.sys.Env.arg(2u64) } else { "app" }
+        let pkg: str = dir
+        if argc >= 5u64 && std.sys.Env.arg(3u64) == "--name" { pkg = std.sys.Env.arg(4u64) }
+        return cmd_new(dir, pkg)
+    }
+    if cmd == "check" {
+        let target: str = if argc >= 3u64 { std.sys.Env.arg(2u64) } else { "." }
+        return cmd_check(target)
+    }
+    if cmd == "build" {
+        let target: str = "."
+        let out_path: str = "a.out"
+        let emit_ll: str = ""
+        let i: u64 = 2u64
+        while i < argc {
+            let a: str = std.sys.Env.arg(i)
+            if a == "-o" && i + 1u64 < argc {
+                out_path = std.sys.Env.arg(i + 1u64)
+                i = i + 2u64
+            } else if a == "--emit-llvm" && i + 1u64 < argc {
+                emit_ll = std.sys.Env.arg(i + 1u64)
+                i = i + 2u64
+            } else if a == "--release" || a == "--dev" {
+                i = i + 1u64
+            } else {
+                target = a
+                i = i + 1u64
+            }
+        }
+        return cmd_build(target, out_path, emit_ll, false, "")
+    }
+    if cmd == "run" {
+        let target: str = "."
+        let i: u64 = 2u64
+        while i < argc {
+            let a: str = std.sys.Env.arg(i)
+            if !(a == "--release") && !(a == "--dev") { target = a }
+            i = i + 1u64
+        }
+        return cmd_run(target)
+    }
+    if cmd == "test" {
+        let target: str = "."
+        let filt: str = ""
+        let i: u64 = 2u64
+        while i < argc {
+            let a: str = std.sys.Env.arg(i)
+            if a == "-k" && i + 1u64 < argc {
+                filt = std.sys.Env.arg(i + 1u64)
+                i = i + 2u64
+            } else {
+                target = a
+                i = i + 1u64
+            }
+        }
+        return cmd_test(target, filt)
+    }
+    if cmd == "fmt" {
+        let target: str = if argc >= 3u64 { std.sys.Env.arg(argc - 1u64) } else { "." }
+        return cmd_check(target)
+    }
+    std.sys.Stdio.write_err("ferro: unknown command `${cmd}`\n")
+    1u8
+}
