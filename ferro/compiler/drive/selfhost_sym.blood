@@ -17,6 +17,10 @@ pub const TY_BYTES: u32 = 12u32
 pub const TY_VEC: u32 = 13u32
 pub const TY_SLICE: u32 = 14u32
 pub const TY_PTR: u32 = 15u32
+pub const TY_CHAN: u32 = 16u32
+pub const TY_TASK: u32 = 17u32
+pub const TY_ATOMIC: u32 = 18u32
+pub const TY_CANCEL: u32 = 19u32
 pub const TY_STRUCT_BASE: u32 = 100u32
 pub const TY_ARRAY_BASE: u32 = 1000u32
 pub const TY_OPTION_BASE: u32 = 2000u32
@@ -532,7 +536,7 @@ pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
     else if ty == TY_F64 { out.push("double") }
     else if ty == TY_STR || ty == TY_BYTES || ty == TY_VEC { out.push("%Buf") }
     else if ty == TY_SLICE { out.push("%Slice") }
-    else if ty == TY_PTR { out.push("ptr") }
+    else if ty >= TY_PTR && ty <= TY_CANCEL { out.push("ptr") }
     else if is_fn_ty(ty) { out.push("%Closure") }
     else if is_enum_ty(ty) {
         let ei: u64 = (ty - TY_ENUM_BASE).to_u64()
@@ -589,7 +593,7 @@ pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
 pub fn push_llvm_zero(mut out: str, mut c: Compiler, ty: u32) {
     if ty == TY_F64 { out.push("0.0") }
     else if ty == TY_BOOL { out.push("false") }
-    else if ty == TY_PTR { out.push("null") }
+    else if ty >= TY_PTR && ty <= TY_CANCEL { out.push("null") }
     else if is_enum_ty(ty) {
         let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]
         if en.payload_bytes == 0u32 { out.push("0") } else { out.push("zeroinitializer") }
@@ -601,7 +605,7 @@ pub fn push_llvm_zero(mut out: str, mut c: Compiler, ty: u32) {
 }
 
 pub fn push_sizeof_expr(mut out: str, mut c: Compiler, ty: u32) {
-    if ty == TY_U64 || ty == TY_I64 || ty == TY_F64 || ty == TY_PTR { out.push("8") }
+    if ty == TY_U64 || ty == TY_I64 || ty == TY_F64 || (ty >= TY_PTR && ty <= TY_CANCEL) { out.push("8") }
     else if ty == TY_U32 || ty == TY_I32 { out.push("4") }
     else if ty == TY_U16 || ty == TY_I16 { out.push("2") }
     else if ty == TY_U8 || ty == TY_I8 || ty == TY_BOOL { out.push("1") }
@@ -725,7 +729,7 @@ pub fn parse_type_spec(mut c: Compiler) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "Interest") {
         return TypeSpec { ty: TY_I32, elem: TY_VOID }
     }
-    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") || src_eq_lit(c.src, s, e, "Channel") || src_eq_lit(c.src, s, e, "Task") {
+    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") {
         let inner_el: u32 = TY_U64
         if eat_kind(mut c, TK_LT) {
             let it: TypeSpec = parse_type_spec(mut c)
@@ -733,7 +737,29 @@ pub fn parse_type_spec(mut c: Compiler) -> TypeSpec {
             while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
             let _ = eat_kind(mut c, TK_GT)
         }
-        return TypeSpec { ty: TY_PTR, elem: inner_el }
+        return TypeSpec { ty: TY_ATOMIC, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Channel") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            let _ = eat_kind(mut c, TK_GT)
+        }
+        return TypeSpec { ty: TY_CHAN, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Task") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
+            let _ = eat_kind(mut c, TK_GT)
+        }
+        return TypeSpec { ty: TY_TASK, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "CancelToken") {
+        return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
     }
     // Optional generic args on user types
     if eat_kind(mut c, TK_LT) {

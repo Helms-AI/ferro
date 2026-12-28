@@ -333,4 +333,5 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("  %p3 = getelementptr inbounds i64, ptr %out, i64 3\n  store i64 %f3, ptr %p3, align 8\n")
     out.push("  %res = load [32 x i8], ptr %out, align 8\n  ret [32 x i8] %res\n}\n\n")
     emit_llvm_sys_runtime(mut out)
+    emit_llvm_sync_runtime(mut out)
 }
