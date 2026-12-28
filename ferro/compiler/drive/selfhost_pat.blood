@@ -1077,3 +1077,179 @@ pub fn emit_cli_parse_env_as(mut c: Compiler) -> Val {
     Val { reg: lr, ty: target_ty, elem: TY_VOID }
 }
 
+// ---- Structured Concurrency Lowering: scope { ... } and fork { ... } ----
+
+pub fn emit_scope_expr(mut c: Compiler) -> Val {
+    let old_cn: u32 = fresh_reg(mut c)
+    let new_cn: u32 = fresh_reg(mut c)
+    let sv_slot: u32 = emit_alloca_slot(mut c, TY_CANCEL)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(old_cn.to_u64())
+    c.fn_body.push(" = load ptr, ptr @__sh_cur_cancel, align 8\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(old_cn.to_u64())
+    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(sv_slot.to_u64()); c.fn_body.push(", align 8\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(new_cn.to_u64())
+    c.fn_body.push(" = call ptr @sh_cancel_new(ptr %v"); c.fn_body.push_u64(old_cn.to_u64()); c.fn_body.push(")\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(new_cn.to_u64())
+    c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
+
+    let bv: Val = emit_block(mut c, true)
+
+    if !c.terminated {
+        let rest_cn: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(rest_cn.to_u64())
+        c.fn_body.push(" = load ptr, ptr %loc_"); c.fn_body.push_u64(sv_slot.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(rest_cn.to_u64())
+        c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
+    }
+    bv
+}
+
+pub fn emit_fork_expr(mut c: Compiler) -> Val {
+    let cid: u32 = c.next_clo
+    c.next_clo = c.next_clo + 1u32
+
+    // Pack current outer locals into heap env struct
+    let cap_n: u64 = c.locals.len()
+    let env_ts: str = "{ "
+    if cap_n == 0u64 {
+        env_ts.push("i8")
+    } else {
+        let i: u64 = 0u64
+        while i < cap_n {
+            if i > 0u64 { env_ts.push(", ") }
+            let lc: LocalInfo = c.locals[i]
+            if lc.is_ref { env_ts.push("ptr") } else { push_llvm_ty(mut env_ts, mut c, lc.ty) }
+            i = i + 1u64
+        }
+    }
+    env_ts.push(" }")
+
+    let sz_r: u32 = fresh_reg(mut c)
+    let env_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(sz_r.to_u64())
+    c.fn_body.push(" = ptrtoint ptr getelementptr ("); c.fn_body.push(env_ts)
+    c.fn_body.push(", ptr null, i32 1) to i64\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(env_r.to_u64())
+    c.fn_body.push(" = call ptr @malloc(i64 %v"); c.fn_body.push_u64(sz_r.to_u64()); c.fn_body.push(")\n")
+
+    let ci: u64 = 0u64
+    while ci < cap_n {
+        let lc: LocalInfo = c.locals[ci]
+        let ep: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(ep.to_u64())
+        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(env_ts)
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
+        c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(ci); c.fn_body.push("\n")
+        if lc.is_ref {
+            c.fn_body.push("  store ptr %p_"); c.fn_body.push_u64(lc.slot.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+        } else {
+            let lts: str = llvm_ty_str(mut c, lc.ty)
+            let lv: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(" = load "); c.fn_body.push(lts)
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(lc.slot.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  store "); c.fn_body.push(lts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+        }
+        ci = ci + 1u64
+    }
+
+    // Save outer function emitter state
+    let sv_allocas: str = ""
+    sv_allocas.push(c.fn_allocas)
+    let sv_body: str = ""
+    sv_body.push(c.fn_body)
+    let sv_reg: u32 = c.next_reg
+    let sv_lbl: u32 = c.next_lbl
+    let sv_rty: u32 = c.cur_ret_ty
+    let sv_rel: u32 = c.cur_ret_elem
+    let sv_term: bool = c.terminated
+    let sv_bdepth: u32 = c.block_depth
+    let sv_def_len: u64 = c.defers.len()
+
+    c.fn_allocas.clear()
+    c.fn_body.clear()
+    c.next_reg = 1u32
+    c.next_lbl = 1u32
+    c.cur_ret_ty = TY_VOID
+    c.cur_ret_elem = TY_VOID
+    c.terminated = false
+    c.block_depth = 0u32
+
+    // Restore @__sh_cur_cancel & @__sh_layer_ctx from %task_p (%TaskObj)
+    c.fn_body.push("  %t_env_p = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 1\n")
+    c.fn_body.push("  %env_p = load ptr, ptr %t_env_p, align 8\n")
+    c.fn_body.push("  %t_cn_p = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 2\n")
+    c.fn_body.push("  %t_cn = load ptr, ptr %t_cn_p, align 8\n")
+    c.fn_body.push("  store ptr %t_cn, ptr @__sh_cur_cancel, align 8\n")
+    c.fn_body.push("  %t_lctx = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 4\n")
+    c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 @__sh_layer_ctx, ptr align 8 %t_lctx, i64 128, i1 false)\n")
+
+    let fork_locs_start: u64 = c.locals.len()
+    let ui: u64 = 0u64
+    while ui < cap_n {
+        let lc: LocalInfo = c.locals[ui]
+        let ep: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(ep.to_u64())
+        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(env_ts)
+        c.fn_body.push(", ptr %env_p, i32 0, i32 "); c.fn_body.push_u64(ui); c.fn_body.push("\n")
+        let lts: str = llvm_ty_str(mut c, lc.ty)
+        let lv: u32 = fresh_reg(mut c)
+        let aslot: u32 = emit_alloca_slot(mut c, lc.ty)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(lv.to_u64())
+        c.fn_body.push(" = load "); c.fn_body.push(lts)
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  store "); c.fn_body.push(lts)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(lv.to_u64())
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(aslot.to_u64()); c.fn_body.push(", align 8\n")
+        c.locals.push(LocalInfo { name_s: lc.name_s, name_e: lc.name_e, slot: aslot, ty: lc.ty, elem: lc.elem, is_ref: false })
+        ui = ui + 1u64
+    }
+
+    let body_v: Val = emit_block(mut c, true)
+    let res_ty: u32 = body_v.ty
+    if !c.terminated && res_ty != TY_VOID {
+        let rts: str = llvm_ty_str(mut c, res_ty)
+        c.fn_body.push("  %t_rp = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 5\n")
+        c.fn_body.push("  store "); c.fn_body.push(rts)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(body_v.reg.to_u64())
+        c.fn_body.push(", ptr %t_rp, align 8\n")
+    }
+    if !c.terminated {
+        c.fn_body.push("  ret ptr null\n")
+    }
+
+    c.defs_ir.push("define internal ptr @__sh_fork_")
+    c.defs_ir.push_u64(cid.to_u64())
+    c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+    c.defs_ir.push(c.fn_allocas)
+    c.defs_ir.push("  br label %bb_start\nbb_start:\n")
+    c.defs_ir.push(c.fn_body)
+    c.defs_ir.push("}\n\n")
+
+    // Restore outer emitter state
+    while c.locals.len() > fork_locs_start { let _ = c.locals.pop() }
+    while c.defers.len() > sv_def_len { let _ = c.defers.pop() }
+    c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
+    c.fn_body.clear(); c.fn_body.push(sv_body)
+    c.next_reg = sv_reg
+    c.next_lbl = sv_lbl
+    c.cur_ret_ty = sv_rty
+    c.cur_ret_elem = sv_rel
+    c.terminated = sv_term
+    c.block_depth = sv_bdepth
+
+    let cur_cn: u32 = fresh_reg(mut c)
+    let t_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(cur_cn.to_u64())
+    c.fn_body.push(" = load ptr, ptr @__sh_cur_cancel, align 8\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(t_r.to_u64())
+    c.fn_body.push(" = call ptr @sh_task_spawn(ptr @__sh_fork_"); c.fn_body.push_u64(cid.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(cur_cn.to_u64()); c.fn_body.push(")\n")
+    Val { reg: t_r, ty: TY_TASK, elem: res_ty }
+}
+
+
