@@ -1,0 +1,537 @@
+// Ferro clean-room pkg/http — Bounded WorkerPool, HTTP/1.1 Server Reactor &
+// Shared-Poller PipeLane Streaming Splice. Pure Ferro (.blood), zero C.
+namespace http
+
+pub const SRV_TOK_LISTEN: u64 = 0x7fff_fff0u64
+pub const SRV_TOK_WAKE: u64 = 0x7fff_fff1u64
+pub const SRV_UP_BIT: u64 = 0x4000_0000u64
+pub const SRV_SLOT_MASK: u64 = 0x3fff_ffffu64
+
+pub struct WorkerJob {
+    pub slot: u64 = 0u64,
+    pub meta: RequestMeta = RequestMeta {},
+    pub req: Request = Request {},
+}
+
+pub struct WorkerResult {
+    pub slot: u64 = 0u64,
+    pub outcome: Outcome = Outcome.Reply(Response {}),
+}
+
+pub struct WorkerPool {
+    pub workers: u64 = 4u64,
+    pub max_in_flight: u64 = 128u64,
+    pub jobs: std.sync.Channel<WorkerJob>,
+    pub results: std.sync.Channel<WorkerResult>,
+    pub wake_w: std.sync.Atomic<u64>,
+}
+
+// Fallback default layers so packages not defining Exchange/WorkerHandler still link cleanly;
+// user layers registered later override via reverse lookup in selfhost_sym.
+priv layer Exchange.Default: Exchange {
+    fn routes(mut b: RouterBuilder) fails { RouteConflict } {
+        let _ = b.entries.len()
+    }
+    fn handle(meta: RequestMeta, mut _req: Request, _body: CompletedBody) -> Outcome {
+        Outcome.Reply(Response.status(meta.match_status))
+    }
+}
+
+priv layer WorkerHandler.Default: WorkerHandler {
+    fn handle(meta: RequestMeta, mut _req: Request, _body: CompletedBody) -> Outcome {
+        Outcome.Reply(Response.status(meta.match_status))
+    }
+}
+
+pub layer WorkerLane.FromPool(pool: WorkerPool): WorkerLane {
+    fn submit(job: WorkerJob) {
+        pool.jobs.send(job)
+    }
+    fn poll_result() -> Option<WorkerResult> {
+        pool.results.try_recv()
+    }
+    fn attach_waker(wfd: i32) {
+        pool.wake_w.store(wfd.to_u64() + 1u64, std.sync.Ordering.Release)
+    }
+}
+
+pub layer PipeLane.Live(cfg: PipeConfig): PipeLane {
+    fn max_in_flight() -> u64 {
+        cfg.max_in_flight
+    }
+}
+
+pub fn WorkerPool.max_workers() -> u64 { 16u64 }
+
+pub fn WorkerPool.new(cfg: WorkerConfig) -> WorkerPool fails { WorkerLimitExceeded } {
+    if cfg.workers > 16u64 {
+        fail WorkerLimitExceeded { requested: cfg.workers, limit: 16u64 }
+    }
+    let cap: u64 = cfg.offload.max_in_flight + 64u64
+    let jobs: std.sync.Channel<WorkerJob> = std.sync.Channel.new<WorkerJob>(cap)
+    let results: std.sync.Channel<WorkerResult> = std.sync.Channel.new<WorkerResult>(cap)
+    let wake_w: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    WorkerPool {
+        workers: cfg.workers,
+        max_in_flight: cfg.offload.max_in_flight,
+        jobs: jobs,
+        results: results,
+        wake_w: wake_w,
+    }
+}
+
+pub fn WorkerPool.run(p: WorkerPool) {
+    let wcnt: u64 = if p.workers > 0u64 { p.workers } else { 1u64 }
+    std.tasks.for_n_unordered(wcnt, wcnt) { _wid =>
+        loop {
+            let job: WorkerJob = p.jobs.recv() catch { _ => break }
+            let req_m: Request = job.req
+            let out: Outcome = WorkerHandler.handle(job.meta, mut req_m, CompletedBody {})
+            p.results.send(WorkerResult { slot: job.slot, outcome: out })
+            let wf: u64 = p.wake_w.load(std.sync.Ordering.Acquire)
+            if wf > 0u64 {
+                std.sys.Net.pipe_wake((wf - 1u64).to_i32())
+            }
+        }
+    }
+}
+
+pub fn WorkerPool.close(p: WorkerPool) {
+    p.jobs.close()
+}
+
+pub fn WorkerPool.release(p: WorkerPool) {
+    p.jobs.close()
+    std.sync.Channel.release<WorkerJob>(move p.jobs)
+    std.sync.Channel.release<WorkerResult>(move p.results)
+}
+
+pub struct ServerHandle {
+    pub wake_w: i32 = -1i32,
+    pub stop: std.sync.Atomic<bool>,
+}
+
+pub fn ServerHandle.shutdown(h: ServerHandle) {
+    h.stop.store(true, std.sync.Ordering.Release)
+    std.sys.Net.pipe_wake(h.wake_w)
+}
+
+pub fn ServerHandle.release(h: ServerHandle) {
+    let _ = h.wake_w
+}
+
+pub struct BoundServer {
+    pub fd: i32 = -1i32,
+    pub listen_port: u16 = 0u16,
+    pub max_conns: u64 = 1024u64,
+    pub wake_r: i32 = -1i32,
+    pub wake_w: i32 = -1i32,
+    pub stop: std.sync.Atomic<bool>,
+}
+
+pub fn BoundServer.port(s: BoundServer) -> u16 { s.listen_port }
+
+pub fn BoundServer.bind(cfg: ServerConfig) -> (BoundServer, ServerHandle) fails { std.sys.IoError } {
+    let fd: i32 = std.sys.Net.listen(
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(cfg.addr), cfg.port),
+        std.sys.ListenOptions { backlog: 4096u64 },
+    )?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let p: u16 = std.sys.Net.local_port(fd)?
+    let pp: u64 = std.sys.Net.pipe_open()
+    let wake_r: i32 = (pp >> 32u64).to_i32()
+    let wake_w: i32 = (pp & 0xffff_ffffu64).to_i32()
+    let stop: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let srv: BoundServer = BoundServer {
+        fd: fd,
+        listen_port: p,
+        max_conns: cfg.max_conns,
+        wake_r: wake_r,
+        wake_w: wake_w,
+        stop: stop,
+    }
+    let h: ServerHandle = ServerHandle { wake_w: wake_w, stop: stop }
+    (srv, h)
+}
+
+pub struct SrvConn {
+    pub active: bool = false,
+    // 1=ReadReq, 2=InWorker, 3=WriteReply, 4=PipeDialWrite, 5=PipeSplice
+    pub phase: u8 = 0u8,
+    pub c_fd: i32 = -1i32,
+    pub u_fd: i32 = -1i32,
+    pub c_rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub c_tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub c_sent: u64 = 0u64,
+    pub c_want_w: bool = false,
+    pub u_tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub u_sent: u64 = 0u64,
+    pub u_eof: bool = false,
+}
+
+pub fn status_reason(code: u16) -> str {
+    if code == 200u16 { return "OK" }
+    if code == 400u16 { return "Bad Request" }
+    if code == 404u16 { return "Not Found" }
+    if code == 405u16 { return "Method Not Allowed" }
+    if code == 502u16 { return "Bad Gateway" }
+    "Error"
+}
+
+pub fn format_reply_bytes(resp: Response) -> std.bytes.Bytes {
+    let reason: str = status_reason(resp.status)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + resp.body.len())
+    out.push_str("HTTP/1.1 ${resp.status} ${reason}\r\nContent-Length: ${resp.body.len()}\r\nConnection: close\r\n\r\n")
+    if resp.body.len() > 0u64 {
+        out.push_str(resp.body)
+    }
+    out
+}
+
+pub fn srv_close_slot(slot: u64, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    if !conns[slot].active { return }
+    if conns[slot].u_fd >= 0i32 {
+        let ufd: i32 = conns[slot].u_fd
+        let _ = try std.sys.Poll.deregister_fd(mut poller, ufd)
+        std.sys.Net.close_quiet(ufd)
+        conns[slot].u_fd = -1i32
+    }
+    if conns[slot].c_fd >= 0i32 {
+        let cfd: i32 = conns[slot].c_fd
+        let _ = try std.sys.Poll.deregister_fd(mut poller, cfd)
+        std.sys.Net.close_quiet(cfd)
+        conns[slot].c_fd = -1i32
+    }
+    conns[slot].active = false
+    conns[slot].phase = 0u8
+    conns[slot].c_rx.clear()
+    conns[slot].c_tx.clear()
+    conns[slot].c_sent = 0u64
+    conns[slot].c_want_w = false
+    conns[slot].u_tx.clear()
+    conns[slot].u_sent = 0u64
+    conns[slot].u_eof = false
+    free_slots.push(slot)
+}
+
+pub fn srv_flush_client(slot: u64, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    if !conns[slot].active || conns[slot].c_fd < 0i32 { return }
+    let cfd: i32 = conns[slot].c_fd
+    let failed: bool = false
+    while conns[slot].c_sent < conns[slot].c_tx.len() {
+        match (try std.sys.Net.send_from(cfd, conns[slot].c_tx, conns[slot].c_sent)) {
+            .Ok(n) => { conns[slot].c_sent += n },
+            .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => break,
+            .Err(_) => { failed = true; break },
+        }
+    }
+    if failed {
+        srv_close_slot(slot, mut conns, mut free_slots, mut poller)
+        return
+    }
+    let done_buf: bool = conns[slot].c_sent >= conns[slot].c_tx.len()
+    if done_buf {
+        conns[slot].c_tx.clear()
+        conns[slot].c_sent = 0u64
+        if conns[slot].phase == 3u8 || conns[slot].u_eof {
+            srv_close_slot(slot, mut conns, mut free_slots, mut poller)
+            return
+        }
+    }
+    let need_w: bool = !done_buf
+    if need_w != conns[slot].c_want_w {
+        conns[slot].c_want_w = need_w
+        let rd: std.sys.Interest = std.sys.Interest.of(.Readable)
+        let intr: std.sys.Interest = if need_w { rd.with(.Writable) } else { rd }
+        let _ = try std.sys.Poll.modify_fd(mut poller, cfd, std.sys.Token { raw: slot }, intr)
+    }
+}
+
+pub fn srv_start_reply(slot: u64, resp: Response, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    conns[slot].c_tx = format_reply_bytes(resp)
+    conns[slot].c_sent = 0u64
+    conns[slot].phase = 3u8
+    srv_flush_client(slot, mut conns, mut free_slots, mut poller)
+}
+
+pub fn srv_start_pipe(slot: u64, upstream: ClientRequest, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    let u: Url = parse_url(upstream.url) catch {
+        _ => {
+            srv_start_reply(slot, Response.status(502u16), mut conns, mut free_slots, mut poller)
+            return
+        },
+    }
+    let ip: u32 = resolve_ipv4_bits(u.host) catch {
+        _ => {
+            srv_start_reply(slot, Response.status(502u16), mut conns, mut free_slots, mut poller)
+            return
+        },
+    }
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), u.port)
+    let started = std.sys.Net.connect_start(addr) catch {
+        _ => {
+            srv_start_reply(slot, Response.status(502u16), mut conns, mut free_slots, mut poller)
+            return
+        },
+    }
+    let is_conn: bool = started is std.os.TcpConnectStart.Connected
+    let ufd: i32 = match move started {
+        std.os.TcpConnectStart.Connected { fd } => fd,
+        std.os.TcpConnectStart.InProgress { fd } => fd,
+    }
+    conns[slot].u_fd = ufd
+    conns[slot].u_tx = std.bytes.of_str(build_wire_request(upstream, u))
+    conns[slot].u_sent = 0u64
+    conns[slot].u_eof = false
+    let utok: std.sys.Token = std.sys.Token { raw: SRV_UP_BIT | slot }
+
+    if is_conn {
+        let werr: bool = false
+        while conns[slot].u_sent < conns[slot].u_tx.len() {
+            match (try std.sys.Net.send_from(ufd, conns[slot].u_tx, conns[slot].u_sent)) {
+                .Ok(n) => { conns[slot].u_sent += n },
+                .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => break,
+                .Err(_) => { werr = true; break },
+            }
+        }
+        if werr {
+            srv_close_slot(slot, mut conns, mut free_slots, mut poller)
+            return
+        }
+        if conns[slot].u_sent >= conns[slot].u_tx.len() {
+            conns[slot].u_tx.clear()
+            conns[slot].u_sent = 0u64
+            conns[slot].phase = 5u8
+            let _ = try std.sys.Poll.register_fd(mut poller, ufd, utok, std.sys.Interest.of(.Readable))
+            return
+        }
+    }
+    conns[slot].phase = 4u8
+    let _ = try std.sys.Poll.register_fd(mut poller, ufd, utok, std.sys.Interest.of(.Writable))
+}
+
+pub fn srv_apply_outcome(slot: u64, out: Outcome, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    if !conns[slot].active { return }
+    match out {
+        Outcome.Reply(resp) => srv_start_reply(slot, resp, mut conns, mut free_slots, mut poller),
+        Outcome.Pipe { upstream } => srv_start_pipe(slot, upstream, mut conns, mut free_slots, mut poller),
+    }
+}
+
+pub fn srv_drain_workers(mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+    loop {
+        if WorkerLane.poll_result() is .Some(wres) {
+            if wres.slot < conns.len() && conns[wres.slot].active && conns[wres.slot].phase == 2u8 {
+                srv_apply_outcome(wres.slot, wres.outcome, mut conns, mut free_slots, mut poller)
+            }
+        } else {
+            break
+        }
+    }
+}
+
+pub fn srv_match_route(entries: Vec<RouteEntry>, m: Method, path: str) -> (RequestMeta, bool) {
+    let path_hit: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e: RouteEntry = entries[i]
+        if e.path == path {
+            if e.method == m {
+                return (RequestMeta { route_id: e.route_id, match_status: 200u16 }, e.is_worker)
+            }
+            path_hit = true
+        }
+        i += 1u64
+    }
+    let st: u16 = if path_hit { 405u16 } else { 404u16 }
+    (RequestMeta { route_id: 0u32, match_status: st }, false)
+}
+
+pub fn BoundServer.run(s: BoundServer) fails { std.sys.IoError, RouteConflict } {
+    let rb: RouterBuilder = RouterBuilder {}
+    Exchange.routes(mut rb)?
+
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    let conns: Vec<SrvConn> = []
+    let free_slots: Vec<u64> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+
+    std.sys.Poll.register_fd(mut poller, s.fd, std.sys.Token { raw: SRV_TOK_LISTEN }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poller, s.wake_r, std.sys.Token { raw: SRV_TOK_WAKE }, std.sys.Interest.of(.Readable))?
+    WorkerLane.attach_waker(s.wake_w)
+
+    while !s.stop.load(std.sync.Ordering.Acquire) {
+        srv_drain_workers(mut conns, mut free_slots, mut poller)
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(20_000_000u64))?
+        if s.stop.load(std.sync.Ordering.Acquire) { break }
+
+        let ei: u64 = 0u64
+        while ei < events.len() {
+            let ev: std.sys.PollEvent = events[ei]
+            let tok: u64 = ev.token.raw
+            ei += 1u64
+
+            if tok == SRV_TOK_WAKE {
+                std.sys.Net.pipe_drain(s.wake_r)
+                if s.stop.load(std.sync.Ordering.Acquire) { break }
+                srv_drain_workers(mut conns, mut free_slots, mut poller)
+                continue
+            }
+
+            if tok == SRV_TOK_LISTEN {
+                loop {
+                    let cfd: i32 = match (try std.sys.Net.accept_nonblocking(s.fd)) {
+                        .Ok(f) => f,
+                        .Err(_) => break,
+                    }
+                    let slot: u64 = free_slots.pop() catch { _ => conns.len() }
+                    if slot >= conns.len() {
+                        conns.push(SrvConn { active: true, phase: 1u8, c_fd: cfd })
+                    } else {
+                        conns[slot].active = true
+                        conns[slot].phase = 1u8
+                        conns[slot].c_fd = cfd
+                        conns[slot].u_fd = -1i32
+                        conns[slot].c_rx.clear()
+                        conns[slot].c_tx.clear()
+                        conns[slot].c_sent = 0u64
+                        conns[slot].c_want_w = false
+                        conns[slot].u_tx.clear()
+                        conns[slot].u_sent = 0u64
+                        conns[slot].u_eof = false
+                    }
+                    let _ = try std.sys.Poll.register_fd(mut poller, cfd, std.sys.Token { raw: slot }, std.sys.Interest.of(.Readable))
+                }
+                continue
+            }
+
+            // Upstream socket readiness (PipeLane shared poller!)
+            if (tok & SRV_UP_BIT) != 0u64 {
+                let slot: u64 = tok & SRV_SLOT_MASK
+                if slot >= conns.len() || !conns[slot].active || conns[slot].u_fd < 0i32 { continue }
+                let ufd: i32 = conns[slot].u_fd
+
+                if conns[slot].phase == 4u8 {
+                    if (try std.sys.Net.connect_finish(ufd)) is .Err(_) {
+                        srv_start_reply(slot, Response.status(502u16), mut conns, mut free_slots, mut poller)
+                        continue
+                    }
+                    let werr: bool = false
+                    while conns[slot].u_sent < conns[slot].u_tx.len() {
+                        match (try std.sys.Net.send_from(ufd, conns[slot].u_tx, conns[slot].u_sent)) {
+                            .Ok(n) => { conns[slot].u_sent += n },
+                            .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => break,
+                            .Err(_) => { werr = true; break },
+                        }
+                    }
+                    if werr {
+                        srv_close_slot(slot, mut conns, mut free_slots, mut poller)
+                        continue
+                    }
+                    if conns[slot].u_sent >= conns[slot].u_tx.len() {
+                        conns[slot].u_tx.clear()
+                        conns[slot].u_sent = 0u64
+                        conns[slot].phase = 5u8
+                        let _ = try std.sys.Poll.modify_fd(mut poller, ufd, std.sys.Token { raw: tok }, std.sys.Interest.of(.Readable))
+                    }
+                    continue
+                }
+
+                if conns[slot].phase == 5u8 {
+                    let u_done: bool = false
+                    loop {
+                        match (try std.sys.Net.recv_upto(ufd, mut conns[slot].c_tx, 16384u64)) {
+                            .Ok(n) => { if n == 0u64 { u_done = true; break } },
+                            .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => break,
+                            .Err(_) => { u_done = true; break },
+                        }
+                        if conns[slot].c_tx.len() > conns[slot].c_sent + 65536u64 { break }
+                    }
+                    if u_done {
+                        conns[slot].u_eof = true
+                        let _ = try std.sys.Poll.deregister_fd(mut poller, ufd)
+                        std.sys.Net.close_quiet(ufd)
+                        conns[slot].u_fd = -1i32
+                    }
+                    srv_flush_client(slot, mut conns, mut free_slots, mut poller)
+                }
+                continue
+            }
+
+            // Client socket readiness
+            let slot: u64 = tok
+            if slot >= conns.len() || !conns[slot].active || conns[slot].c_fd < 0i32 { continue }
+            let cfd: i32 = conns[slot].c_fd
+
+            if conns[slot].phase == 1u8 {
+                let c_closed: bool = false
+                loop {
+                    match (try std.sys.Net.recv_upto(cfd, mut conns[slot].c_rx, 16384u64)) {
+                        .Ok(n) => { if n == 0u64 { c_closed = true; break } },
+                        .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => break,
+                        .Err(_) => { c_closed = true; break },
+                    }
+                }
+                let scan: u64 = 0u64
+                match next_request(conns[slot].c_rx.view_of(), mut scan, 1_048_576u64) {
+                    Parsed.Whole { req: wire } => {
+                        let raw_b: std.bytes.Bytes = conns[slot].c_rx
+                        conns[slot].c_rx = std.bytes.Bytes.new()
+                        let req: Request = Request.from_wire(wire, move raw_b)
+                        let (meta, is_worker): (RequestMeta, bool) = srv_match_route(rb.entries, req.wire.method, req.wire.path)
+                        if is_worker {
+                            conns[slot].phase = 2u8
+                            WorkerLane.submit(WorkerJob { slot: slot, meta: meta, req: req })
+                        } else {
+                            let out: Outcome = Exchange.handle(meta, mut req, CompletedBody {})
+                            srv_apply_outcome(slot, out, mut conns, mut free_slots, mut poller)
+                        }
+                    },
+                    Parsed.Bad => {
+                        srv_start_reply(slot, Response.status(400u16), mut conns, mut free_slots, mut poller)
+                    },
+                    Parsed.Incomplete => {
+                        if c_closed {
+                            srv_close_slot(slot, mut conns, mut free_slots, mut poller)
+                        }
+                    },
+                }
+                continue
+            }
+
+            if conns[slot].phase == 3u8 {
+                srv_flush_client(slot, mut conns, mut free_slots, mut poller)
+                continue
+            }
+
+            if conns[slot].phase == 5u8 {
+                if ev.writable && conns[slot].c_sent < conns[slot].c_tx.len() {
+                    srv_flush_client(slot, mut conns, mut free_slots, mut poller)
+                    if !conns[slot].active { continue }
+                }
+                if ev.readable {
+                    scratch.clear()
+                    match (try std.sys.Net.recv_upto(cfd, mut scratch, 1024u64)) {
+                        .Ok(n) => { if n == 0u64 { srv_close_slot(slot, mut conns, mut free_slots, mut poller) } },
+                        .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => (),
+                        .Err(_) => srv_close_slot(slot, mut conns, mut free_slots, mut poller),
+                    }
+                }
+            }
+        }
+    }
+
+    // Clean shutdown: close all active client & upstream descriptors + listener + wakeup pipe
+    let ci: u64 = 0u64
+    while ci < conns.len() {
+        if conns[ci].active {
+            srv_close_slot(ci, mut conns, mut free_slots, mut poller)
+        }
+        ci += 1u64
+    }
+    let _ = try std.sys.Poll.close(mut poller)
+    std.sys.Net.close_quiet(s.fd)
+    std.sys.Net.close_quiet(s.wake_r)
+    std.sys.Net.close_quiet(s.wake_w)
+}
