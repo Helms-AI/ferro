@@ -406,7 +406,7 @@ fn consume_operand(
     diags: &mut Vec<Diagnostic>,
 ) {
     match op {
-        Operand::Copy(p) => check_read_place(func, state, p, span, emit, diags),
+        Operand::Copy(p) | Operand::MutAddr(p) => check_read_place(func, state, p, span, emit, diags),
         Operand::Move(p) => {
             check_read_place(func, state, p, span, emit, diags);
             let class = func.locals[p.local.0 as usize].class;
@@ -514,7 +514,7 @@ fn compute_last_uses(func: &MirFn) -> HashMap<LocalId, (usize, usize)> {
 }
 
 fn record_op_use(op: &Operand, pos: (usize, usize), map: &mut HashMap<LocalId, (usize, usize)>) {
-    if let Operand::Copy(p) | Operand::Move(p) = op {
+    if let Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) = op {
         let entry = map.entry(p.local).or_insert(pos);
         if pos > *entry {
             *entry = pos;

@@ -265,15 +265,17 @@ entry:
             }
             TargetKind::NativeHost => {
                 self.out.push_str(
-                    r#"declare ptr @calloc(i64, i64)
+                    r#"declare ptr @malloc(i64)
+declare ptr @calloc(i64, i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)
 declare i64 @write(i32, ptr, i64)
+declare i64 @clock_gettime_nsec_np(i32)
 declare void @abort() #2
 declare double @llvm.sqrt.f64(double) #1
 
-; Stack-scoped bump Arena TLS slab (16 MiB reusable zero-heap-charge region)
+; Stack-scoped bump Arena TLS slab (32 MiB demand-paged virtual region — zero upfront page faults)
 @__ferro_arena_buf = internal global ptr null, align 8
 @__ferro_arena_off = internal global i64 0, align 8
 @__ferro_arena_mark_stack = internal global [64 x i64] zeroinitializer, align 8
@@ -299,7 +301,7 @@ entry:
   %is_null = icmp eq ptr %buf0, null
   br i1 %is_null, label %init, label %push
 init:
-  %nb = call ptr @calloc(i64 1, i64 67108864)
+  %nb = call ptr @malloc(i64 33554432)
   store ptr %nb, ptr @__ferro_arena_buf, align 8
   br label %push
 push:
@@ -330,7 +332,7 @@ entry:
   %off_al = add i64 %off0, 7
   %off = and i64 %off_al, -8
   %next = add i64 %off, %bytes
-  %over = icmp ugt i64 %next, 67108864
+  %over = icmp ugt i64 %next, 33554432
   br i1 %over, label %fallback, label %bump
 bump:
   store i64 %next, ptr @__ferro_arena_off, align 8
@@ -352,6 +354,13 @@ entry:
   %unused = call i64 @write(i32 1, ptr %p, i64 %len)
   ret void
 }
+
+define internal i64 @__ferro_now_ns() #0 {
+entry:
+  ; CLOCK_UPTIME_RAW = 8 on macOS Darwin
+  %t = call i64 @clock_gettime_nsec_np(i32 8)
+  ret i64 %t
+}
 "#,
                 );
             }
@@ -366,6 +375,52 @@ declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64) #1
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64) #1
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64) #1
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
+
+define internal { ptr, i64, i64 } @__ferro_u64_to_str(i64 %val) #0 {
+entry:
+  %buf = call ptr @__ferro_alloc_bytes(i64 24)
+  %is_z = icmp eq i64 %val, 0
+  br i1 %is_z, label %zero, label %loop_init
+zero:
+  store i8 48, ptr %buf, align 1
+  %z0 = insertvalue { ptr, i64, i64 } poison, ptr %buf, 0
+  %z1 = insertvalue { ptr, i64, i64 } %z0, i64 1, 1
+  %z2 = insertvalue { ptr, i64, i64 } %z1, i64 24, 2
+  ret { ptr, i64, i64 } %z2
+loop_init:
+  %tmp = alloca [24 x i8], align 1
+  br label %loop
+loop:
+  %cur = phi i64 [ %val, %loop_init ], [ %q, %loop ]
+  %cnt = phi i64 [ 0, %loop_init ], [ %cnt1, %loop ]
+  %rem = urem i64 %cur, 10
+  %q = udiv i64 %cur, 10
+  %r8 = trunc i64 %rem to i8
+  %ch = add i8 %r8, 48
+  %tp = getelementptr inbounds [24 x i8], ptr %tmp, i64 0, i64 %cnt
+  store i8 %ch, ptr %tp, align 1
+  %cnt1 = add i64 %cnt, 1
+  %more = icmp ugt i64 %q, 0
+  br i1 %more, label %loop, label %rev_hdr
+rev_hdr:
+  %ri = phi i64 [ 0, %loop ], [ %ri1, %rev_body ]
+  %rcmp = icmp ult i64 %ri, %cnt1
+  br i1 %rcmp, label %rev_body, label %done
+rev_body:
+  %src_idx = sub i64 %cnt1, 1
+  %src_pos = sub i64 %src_idx, %ri
+  %sp = getelementptr inbounds [24 x i8], ptr %tmp, i64 0, i64 %src_pos
+  %b = load i8, ptr %sp, align 1
+  %dp = getelementptr inbounds i8, ptr %buf, i64 %ri
+  store i8 %b, ptr %dp, align 1
+  %ri1 = add i64 %ri, 1
+  br label %rev_hdr
+done:
+  %s0 = insertvalue { ptr, i64, i64 } poison, ptr %buf, 0
+  %s1 = insertvalue { ptr, i64, i64 } %s0, i64 %cnt1, 1
+  %s2 = insertvalue { ptr, i64, i64 } %s1, i64 24, 2
+  ret { ptr, i64, i64 } %s2
+}
 "#,
         );
     }
@@ -375,24 +430,20 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
         entries.sort_by_key(|(_, (id, _))| id.clone());
         for (text, (id, len)) in entries {
             let escaped = escape_llvm_bytes(text.as_bytes());
-            let total = *len + 1;
-            let _ = writeln!(
-                self.out,
-                "{id} = private unnamed_addr constant [{total} x i8] c\"{escaped}\\00\", align 1"
-            );
+            let _ = writeln!(self.out, "{id} = private unnamed_addr constant [{} x i8] c\"{escaped}\\00\", align 1", *len + 1);
         }
+        self.out.push('\n');
+    }
+
+    fn ir(&mut self, args: std::fmt::Arguments<'_>) {
+        let _ = self.out.write_fmt(args);
         self.out.push('\n');
     }
 
     fn emit_function(&mut self, func: &MirFn) {
         self.reg_counter = 0;
         let ret_layout = layout_of(self.typed, func.ret_ty, self.width);
-        let ret_llvm = if func.ret_ty == TypeTable::UNIT {
-            "void".to_owned()
-        } else {
-            ret_layout.llvm_ty.clone()
-        };
-
+        let ret_llvm = if func.ret_ty == TypeTable::UNIT { "void".to_owned() } else { ret_layout.llvm_ty.clone() };
         let is_wasm_export = self.target == TargetKind::Wasm32Freestanding && func.is_export;
 
         // Build parameter signature (flattening `[T]`/`[u8]` slices to `(ptr, i32)` on WASM `@export`!)
@@ -400,166 +451,104 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
         let mut wasm_slice_params: HashMap<u32, (String, String)> = HashMap::new();
         for i in 0..func.param_count {
             let loc = &func.locals[i];
-            let rty = self.typed.types.shallow_resolve(loc.ty);
-            if is_wasm_export && matches!(self.typed.types.get(rty), Ty::Slice { .. }) {
-                let p_ptr = format!("%arg{i}_ptr");
-                let p_len = format!("%arg{i}_len");
+            let is_slice = matches!(self.typed.types.get(self.typed.types.shallow_resolve(loc.ty)), Ty::Slice { .. });
+            if is_wasm_export && is_slice {
+                let (p_ptr, p_len) = (format!("%arg{i}_ptr"), format!("%arg{i}_len"));
                 param_sig_parts.push(format!("ptr {p_ptr}"));
                 param_sig_parts.push(format!("i32 {p_len}"));
                 wasm_slice_params.insert(loc.id.0, (p_ptr, p_len));
+            } else if loc.is_mut_ref && !is_slice {
+                param_sig_parts.push(format!("ptr %arg{i}"));
             } else {
-                let pl = layout_of(self.typed, loc.ty, self.width);
-                param_sig_parts.push(format!("{} %arg{i}", pl.llvm_ty));
+                param_sig_parts.push(format!("{} %arg{i}", layout_of(self.typed, loc.ty, self.width).llvm_ty));
             }
         }
 
-        let linkage = if func.is_export
-            || func.symbol == "ferro_user_main"
-            || func.is_test
-        {
-            ""
-        } else {
-            "internal fastcc "
-        };
+        let linkage = if func.is_export || func.symbol == "ferro_user_main" || func.is_test { "" } else { "internal fastcc " };
+        self.ir(format_args!("define {linkage}{ret_llvm} @{}({}) #0 {{\nentry_alloca:", func.symbol, param_sig_parts.join(", ")));
 
-        let _ = writeln!(
-            self.out,
-            "define {linkage}{ret_llvm} @{}({}) #0 {{",
-            func.symbol,
-            param_sig_parts.join(", ")
-        );
-        let _ = writeln!(self.out, "entry_alloca:");
-
-        // Allocate stack slots for all locals so SSA `sroa`/`mem2reg` promotes cleanly inside `libLLVM`!
         for loc in &func.locals {
+            let is_slice = matches!(self.typed.types.get(self.typed.types.shallow_resolve(loc.ty)), Ty::Slice { .. });
+            if loc.is_mut_ref && !is_slice {
+                self.ir(format_args!("  %loc_{} = alloca ptr, align {}", loc.id.0, self.width.ptr_bytes()));
+                continue;
+            }
             let ll = layout_of(self.typed, loc.ty, self.width);
             if ll.size > 0 && ll.llvm_ty != "void" {
-                let _ = writeln!(
-                    self.out,
-                    "  %loc_{} = alloca {}, align {}",
-                    loc.id.0,
-                    ll.llvm_ty,
-                    ll.align.max(1)
-                );
+                self.ir(format_args!("  %loc_{} = alloca {}, align {}", loc.id.0, ll.llvm_ty, ll.align.max(1)));
             }
         }
 
-        // Store incoming parameters into their stack slots
         for i in 0..func.param_count {
             let loc = &func.locals[i];
+            let is_slice = matches!(self.typed.types.get(self.typed.types.shallow_resolve(loc.ty)), Ty::Slice { .. });
             let ll = layout_of(self.typed, loc.ty, self.width);
             if let Some((p_ptr, p_len)) = wasm_slice_params.get(&loc.id.0) {
-                let s0 = self.fresh_reg();
-                let s1 = self.fresh_reg();
-                let _ = writeln!(
-                    self.out,
-                    "  {s0} = insertvalue {{ ptr, i32 }} poison, ptr {p_ptr}, 0"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  {s1} = insertvalue {{ ptr, i32 }} {s0}, i32 {p_len}, 1"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  store {{ ptr, i32 }} {s1}, ptr %loc_{}, align 4",
+                let (s0, s1) = (self.fresh_reg(), self.fresh_reg());
+                self.ir(format_args!(
+                    "  {s0} = insertvalue {{ ptr, i32 }} poison, ptr {p_ptr}, 0\n  {s1} = insertvalue {{ ptr, i32 }} {s0}, i32 {p_len}, 1\n  store {{ ptr, i32 }} {s1}, ptr %loc_{}, align 4",
                     loc.id.0
-                );
+                ));
+            } else if loc.is_mut_ref && !is_slice {
+                self.ir(format_args!("  store ptr %arg{i}, ptr %loc_{}, align {}", loc.id.0, self.width.ptr_bytes()));
             } else if ll.size > 0 && ll.llvm_ty != "void" {
-                let _ = writeln!(
-                    self.out,
-                    "  store {} %arg{i}, ptr %loc_{}, align {}",
-                    ll.llvm_ty,
-                    loc.id.0,
-                    ll.align.max(1)
-                );
+                self.ir(format_args!("  store {} %arg{i}, ptr %loc_{}, align {}", ll.llvm_ty, loc.id.0, ll.align.max(1)));
             }
         }
 
         if !func.blocks.is_empty() {
-            let _ = writeln!(self.out, "  br label %bb_0");
+            self.ir(format_args!("  br label %bb_0"));
         } else if ret_llvm == "void" {
-            let _ = writeln!(self.out, "  ret void");
+            self.ir(format_args!("  ret void"));
         }
 
         for bb in &func.blocks {
-            let _ = writeln!(self.out, "bb_{}:", bb.id.0);
+            self.ir(format_args!("bb_{}:", bb.id.0));
             for stmt in &bb.stmts {
                 self.emit_stmt(func, stmt);
             }
             self.emit_terminator(func, &bb.term, &ret_llvm);
         }
-
-        let _ = writeln!(self.out, "}}\n");
+        self.ir(format_args!("}}\n"));
     }
 
     fn emit_stmt(&mut self, func: &MirFn, stmt: &MirStmt) {
         match stmt {
             MirStmt::Assign { dst, rvalue, .. } => {
                 let dst_ty = self.place_ty(func, dst);
-                let dst_layout = layout_of(self.typed, dst_ty, self.width);
-                if dst_layout.size == 0 || dst_layout.llvm_ty == "void" {
+                let dl = layout_of(self.typed, dst_ty, self.width);
+                if dl.size == 0 || dl.llvm_ty == "void" {
                     return;
                 }
-                let val_reg = self.emit_rvalue(func, rvalue, dst_ty);
-                let dst_ptr = self.emit_place_addr(func, dst);
-                let _ = writeln!(
-                    self.out,
-                    "  store {} {val_reg}, ptr {dst_ptr}, align {}",
-                    dst_layout.llvm_ty,
-                    dst_layout.align.max(1)
-                );
+                if self.target == TargetKind::NativeHost && dl.size > 16 {
+                    if let MirRvalue::Use(Operand::Copy(src) | Operand::Move(src)) = rvalue {
+                        let (sp, dp, al) = (self.emit_place_addr(func, src), self.emit_place_addr(func, dst), dl.align.max(1));
+                        self.ir(format_args!("  call void @llvm.memcpy.p0.p0.i64(ptr align {al} {dp}, ptr align {al} {sp}, i64 {}, i1 false)", dl.size));
+                        return;
+                    }
+                }
+                let (val_reg, dst_ptr) = (self.emit_rvalue(func, rvalue, dst_ty), self.emit_place_addr(func, dst));
+                self.ir(format_args!("  store {} {val_reg}, ptr {dst_ptr}, align {}", dl.llvm_ty, dl.align.max(1)));
             }
-            MirStmt::BoundsCheck {
-                index,
-                len,
-                proven_safe,
-                ..
-            } => {
-                // Deterministic Prover elision: zero runtime instructions when `proven_safe`!
+            MirStmt::BoundsCheck { index, len, proven_safe, .. } => {
                 if *proven_safe {
                     return;
                 }
-                let idx_v = self.emit_operand(func, index, TypeTable::U64);
-                let len_v = self.emit_operand(func, len, TypeTable::U64);
-                let oob = self.fresh_reg();
-                let trap_lbl = self.fresh_label("oob_trap");
-                let ok_lbl = self.fresh_label("oob_ok");
-                let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx_v}, {len_v}");
-                let _ = writeln!(
-                    self.out,
-                    "  br i1 {oob}, label %{trap_lbl}, label %{ok_lbl}"
-                );
-                let _ = writeln!(self.out, "{trap_lbl}:");
-                let _ = writeln!(self.out, "  call void @__ferro_trap()");
-                let _ = writeln!(self.out, "  unreachable");
-                let _ = writeln!(self.out, "{ok_lbl}:");
+                let (idx_v, len_v) = (self.emit_operand(func, index, TypeTable::U64), self.emit_operand(func, len, TypeTable::U64));
+                let (oob, trap_lbl, ok_lbl) = (self.fresh_reg(), self.fresh_label("oob_trap"), self.fresh_label("oob_ok"));
+                self.ir(format_args!(
+                    "  {oob} = icmp uge i64 {idx_v}, {len_v}\n  br i1 {oob}, label %{trap_lbl}, label %{ok_lbl}\n{trap_lbl}:\n  call void @__ferro_trap()\n  unreachable\n{ok_lbl}:"
+                ));
             }
-            MirStmt::ArenaEnter { .. } => {
-                if self.target == TargetKind::NativeHost {
-                    let _ = writeln!(self.out, "  call void @__ferro_arena_enter()");
-                }
-            }
-            MirStmt::ArenaLeave { .. } => {
-                if self.target == TargetKind::NativeHost {
-                    let _ = writeln!(self.out, "  call void @__ferro_arena_leave()");
-                }
-            }
+            MirStmt::ArenaEnter { .. } if self.target == TargetKind::NativeHost => self.ir(format_args!("  call void @__ferro_arena_enter()")),
+            MirStmt::ArenaLeave { .. } if self.target == TargetKind::NativeHost => self.ir(format_args!("  call void @__ferro_arena_leave()")),
             MirStmt::Assert { cond, .. } => {
                 let c = self.emit_operand(func, cond, TypeTable::BOOL);
-                let fail_lbl = self.fresh_label("assert_fail");
-                let ok_lbl = self.fresh_label("assert_ok");
-                let _ = writeln!(self.out, "  br i1 {c}, label %{ok_lbl}, label %{fail_lbl}");
-                let _ = writeln!(self.out, "{fail_lbl}:");
-                let _ = writeln!(self.out, "  call void @__ferro_trap()");
-                let _ = writeln!(self.out, "  unreachable");
-                let _ = writeln!(self.out, "{ok_lbl}:");
+                let (fail_lbl, ok_lbl) = (self.fresh_label("assert_fail"), self.fresh_label("assert_ok"));
+                self.ir(format_args!("  br i1 {c}, label %{ok_lbl}, label %{fail_lbl}\n{fail_lbl}:\n  call void @__ferro_trap()\n  unreachable\n{ok_lbl}:"));
             }
-            MirStmt::Call {
-                dst, callee, args, ..
-            } => {
-                self.emit_call_stmt(func, dst.as_ref(), callee, args);
-            }
-            MirStmt::ForkCellAlloc { .. } | MirStmt::ForkCellJoinDrop { .. } | MirStmt::Drop { .. } => {}
+            MirStmt::Call { dst, callee, args, .. } => self.emit_call_stmt(func, dst.as_ref(), callee, args),
+            _ => {}
         }
     }
 
@@ -572,6 +561,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
     ) {
         match callee {
             MirCallee::Intrinsic(name) => {
+                if name == "perf_now_ns" {
+                    if let Some(d) = dst {
+                        let r = self.fresh_reg();
+                        let _ = writeln!(self.out, "  {r} = call i64 @__ferro_now_ns()");
+                        let dp = self.emit_place_addr(func, d);
+                        let _ = writeln!(self.out, "  store i64 {r}, ptr {dp}, align 8");
+                    }
+                    return;
+                }
                 if name == "stdio_write_out" && !args.is_empty() {
                     let s_val = self.emit_operand(func, &args[0], TypeTable::STR);
                     let p_reg = self.fresh_reg();
@@ -595,6 +593,31 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                         let cur = self.emit_operand(func, &args[0], TypeTable::STR);
                         let rhs = self.emit_operand(func, &args[1], TypeTable::STR);
                         let joined = self.emit_str_concat_ir(&cur, &rhs);
+                        let dst_ptr = self.emit_place_addr(func, dst_place);
+                        let _ = writeln!(
+                            self.out,
+                            "  store {{ ptr, i64, i64 }} {joined}, ptr {dst_ptr}, align 8"
+                        );
+                    }
+                    return;
+                }
+                if name == "str_push_u64" && args.len() == 2 {
+                    if let Operand::Copy(dst_place) = &args[0] {
+                        let cur = self.emit_operand(func, &args[0], TypeTable::STR);
+                        let num_ty = self.infer_operand_ty(func, &args[1]);
+                        let mut nv = self.emit_operand(func, &args[1], num_ty);
+                        let nl = layout_of(self.typed, num_ty, self.width);
+                        if nl.llvm_ty != "i64" && nl.llvm_ty.starts_with('i') {
+                            let ext = self.fresh_reg();
+                            let _ = writeln!(self.out, "  {ext} = zext {} {nv} to i64", nl.llvm_ty);
+                            nv = ext;
+                        }
+                        let num_str = self.fresh_reg();
+                        let _ = writeln!(
+                            self.out,
+                            "  {num_str} = call {{ ptr, i64, i64 }} @__ferro_u64_to_str(i64 {nv})"
+                        );
+                        let joined = self.emit_str_concat_ir(&cur, &num_str);
                         let dst_ptr = self.emit_place_addr(func, dst_place);
                         let _ = writeln!(
                             self.out,
@@ -673,10 +696,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
     ) {
         let mut rendered_args = Vec::with_capacity(args.len());
         for a in args {
-            let aty = self.infer_operand_ty(func, a);
-            let al = layout_of(self.typed, aty, self.width);
-            let av = self.emit_operand(func, a, aty);
-            rendered_args.push(format!("{} {av}", al.llvm_ty));
+            if let Operand::MutAddr(place) = a {
+                let addr = self.emit_place_addr(func, place);
+                rendered_args.push(format!("ptr {addr}"));
+            } else {
+                let aty = self.infer_operand_ty(func, a);
+                let al = layout_of(self.typed, aty, self.width);
+                let av = self.emit_operand(func, a, aty);
+                rendered_args.push(format!("{} {av}", al.llvm_ty));
+            }
         }
 
         if let Some(d) = dst {
@@ -1341,58 +1369,30 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
 
     fn emit_terminator(&mut self, func: &MirFn, term: &Terminator, ret_llvm: &str) {
         match term {
-            Terminator::Goto(target) => {
-                let _ = writeln!(self.out, "  br label %bb_{}", target.0);
-            }
-            Terminator::Branch {
-                cond,
-                then_bb,
-                else_bb,
-                ..
-            } => {
+            Terminator::Goto(target) => self.ir(format_args!("  br label %bb_{}", target.0)),
+            Terminator::Branch { cond, then_bb, else_bb, .. } => {
                 let c = self.emit_operand(func, cond, TypeTable::BOOL);
-                let _ = writeln!(
-                    self.out,
-                    "  br i1 {c}, label %bb_{}, label %bb_{}",
-                    then_bb.0, else_bb.0
-                );
+                self.ir(format_args!("  br i1 {c}, label %bb_{}, label %bb_{}", then_bb.0, else_bb.0));
             }
-            Terminator::SwitchInt {
-                discr,
-                targets,
-                otherwise,
-                ..
-            } => {
+            Terminator::SwitchInt { discr, targets, otherwise, .. } => {
                 let dv = self.emit_operand(func, discr, TypeTable::U32);
-                let _ = writeln!(
-                    self.out,
-                    "  switch i32 {dv}, label %bb_{} [",
-                    otherwise.0
-                );
+                self.ir(format_args!("  switch i32 {dv}, label %bb_{} [", otherwise.0));
                 for &(val, bb) in targets {
-                    let _ = writeln!(self.out, "    i32 {val}, label %bb_{}", bb.0);
+                    self.ir(format_args!("    i32 {val}, label %bb_{}", bb.0));
                 }
-                let _ = writeln!(self.out, "  ]");
+                self.ir(format_args!("  ]"));
+            }
+            Terminator::Return { value, .. } if ret_llvm == "void" => {
+                let _ = value;
+                self.ir(format_args!("  ret void"));
             }
             Terminator::Return { value, .. } => {
-                if ret_llvm == "void" {
-                    let _ = writeln!(self.out, "  ret void");
-                } else {
-                    let v = self.emit_operand(func, value, func.ret_ty);
-                    let _ = writeln!(self.out, "  ret {ret_llvm} {v}");
-                }
+                let v = self.emit_operand(func, value, func.ret_ty);
+                self.ir(format_args!("  ret {ret_llvm} {v}"));
             }
-            Terminator::Fail { .. } => {
-                let _ = writeln!(self.out, "  call void @__ferro_trap()");
-                let _ = writeln!(self.out, "  unreachable");
-            }
-            Terminator::Unreachable => {
-                if ret_llvm == "void" {
-                    let _ = writeln!(self.out, "  ret void");
-                } else {
-                    let _ = writeln!(self.out, "  ret {ret_llvm} {}", zero_value(ret_llvm));
-                }
-            }
+            Terminator::Fail { .. } => self.ir(format_args!("  call void @__ferro_trap()\n  unreachable")),
+            Terminator::Unreachable if ret_llvm == "void" => self.ir(format_args!("  ret void")),
+            Terminator::Unreachable => self.ir(format_args!("  ret {ret_llvm} {}", zero_value(ret_llvm))),
         }
     }
 
@@ -1403,25 +1403,11 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
             Operand::ConstInt(v, _) => v.to_string(),
             Operand::ConstFloat(v, _) => format!("{v:.17e}"),
             Operand::ConstStr(s) => {
-                let (gid, len) = self.str_pool.get(s).cloned().unwrap_or_else(|| {
-                    ("@.str.0".to_owned(), 0)
-                });
-                // Immortal `.rodata` 24B `str`: `{ ptr: @.str.N, len: len, cap: 0 }`!
-                let s0 = self.fresh_reg();
-                let s1 = self.fresh_reg();
-                let s2 = self.fresh_reg();
-                let _ = writeln!(
-                    self.out,
-                    "  {s0} = insertvalue {{ ptr, i64, i64 }} poison, ptr {gid}, 0"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  {s1} = insertvalue {{ ptr, i64, i64 }} {s0}, i64 {len}, 1"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  {s2} = insertvalue {{ ptr, i64, i64 }} {s1}, i64 0, 2"
-                );
+                let (gid, len) = self.str_pool.get(s).cloned().unwrap_or_else(|| ("@.str.0".to_owned(), 0));
+                let (s0, s1, s2) = (self.fresh_reg(), self.fresh_reg(), self.fresh_reg());
+                self.ir(format_args!(
+                    "  {s0} = insertvalue {{ ptr, i64, i64 }} poison, ptr {gid}, 0\n  {s1} = insertvalue {{ ptr, i64, i64 }} {s0}, i64 {len}, 1\n  {s2} = insertvalue {{ ptr, i64, i64 }} {s1}, i64 0, 2"
+                ));
                 s2
             }
             Operand::ConstBytes(bytes) => {
@@ -1429,48 +1415,41 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                 let mut cur = "poison".to_owned();
                 for (i, &b) in bytes.iter().enumerate() {
                     let next = self.fresh_reg();
-                    let _ = writeln!(
-                        self.out,
-                        "  {next} = insertvalue {} {cur}, i8 {b}, {i}",
-                        el.llvm_ty
-                    );
+                    self.ir(format_args!("  {next} = insertvalue {} {cur}, i8 {b}, {i}", el.llvm_ty));
                     cur = next;
                 }
                 cur
             }
+            Operand::MutAddr(place) => self.emit_place_addr(func, place),
             Operand::Copy(place) | Operand::Move(place) => {
-                let pty = self.place_ty(func, place);
-                let pl = layout_of(self.typed, pty, self.width);
-                let addr = self.emit_place_addr(func, place);
-                let r = self.fresh_reg();
-                let _ = writeln!(
-                    self.out,
-                    "  {r} = load {}, ptr {addr}, align {}",
-                    pl.llvm_ty,
-                    pl.align.max(1)
-                );
+                let pl = layout_of(self.typed, self.place_ty(func, place), self.width);
+                let (addr, r) = (self.emit_place_addr(func, place), self.fresh_reg());
+                self.ir(format_args!("  {r} = load {}, ptr {addr}, align {}", pl.llvm_ty, pl.align.max(1)));
                 r
             }
         }
     }
 
     fn emit_place_addr(&mut self, func: &MirFn, place: &Place) -> String {
-        let mut cur_ptr = format!("%loc_{}", place.local.0);
-        let mut cur_ty = func.locals[place.local.0 as usize].ty;
+        let base_loc = &func.locals[place.local.0 as usize];
+        let is_indirect_mut = base_loc.is_mut_ref
+            && !matches!(self.typed.types.get(self.typed.types.shallow_resolve(base_loc.ty)), Ty::Slice { .. });
+        let mut cur_ptr = if is_indirect_mut {
+            let p = self.fresh_reg();
+            self.ir(format_args!("  {p} = load ptr, ptr %loc_{}, align {}", place.local.0, self.width.ptr_bytes()));
+            p
+        } else {
+            format!("%loc_{}", place.local.0)
+        };
+        let mut cur_ty = base_loc.ty;
 
         for proj in &place.proj {
             match proj {
                 Projection::Field(fidx, _) => {
-                    let cl = layout_of(self.typed, cur_ty, self.width);
-                    let next_ptr = self.fresh_reg();
-                    let _ = writeln!(
-                        self.out,
-                        "  {next_ptr} = getelementptr inbounds {}, ptr {cur_ptr}, i32 0, i32 {fidx}",
-                        cl.llvm_ty
-                    );
+                    let (cl, next_ptr) = (layout_of(self.typed, cur_ty, self.width), self.fresh_reg());
+                    self.ir(format_args!("  {next_ptr} = getelementptr inbounds {}, ptr {cur_ptr}, i32 0, i32 {fidx}", cl.llvm_ty));
                     cur_ptr = next_ptr;
-                    let r = self.typed.types.shallow_resolve(cur_ty);
-                    if let Ty::Nominal { def, .. } = self.typed.types.get(r) {
+                    if let Ty::Nominal { def, .. } = self.typed.types.get(self.typed.types.shallow_resolve(cur_ty)) {
                         if let Some(fs) = self.typed.struct_fields.get(def) {
                             if let Some(&(_, fty)) = fs.get(*fidx as usize) {
                                 cur_ty = fty;
@@ -1480,67 +1459,34 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                 }
                 Projection::Index(idx_loc) => {
                     let idx_v = self.fresh_reg();
-                    let _ = writeln!(
-                        self.out,
-                        "  {idx_v} = load i64, ptr %loc_{}, align 8",
-                        idx_loc.0
-                    );
-                    let r = self.typed.types.shallow_resolve(cur_ty);
-                    match self.typed.types.get(r).clone() {
+                    self.ir(format_args!("  {idx_v} = load i64, ptr %loc_{}, align 8", idx_loc.0));
+                    match self.typed.types.get(self.typed.types.shallow_resolve(cur_ty)).clone() {
                         Ty::Array { elem, .. } => {
-                            let cl = layout_of(self.typed, cur_ty, self.width);
-                            let ep = self.fresh_reg();
-                            let _ = writeln!(
-                                self.out,
-                                "  {ep} = getelementptr inbounds {}, ptr {cur_ptr}, i64 0, i64 {idx_v}",
-                                cl.llvm_ty
-                            );
+                            let (cl, ep) = (layout_of(self.typed, cur_ty, self.width), self.fresh_reg());
+                            self.ir(format_args!("  {ep} = getelementptr inbounds {}, ptr {cur_ptr}, i64 0, i64 {idx_v}", cl.llvm_ty));
                             cur_ptr = ep;
                             cur_ty = elem;
                         }
                         Ty::Slice { elem, .. } => {
                             let el = layout_of(self.typed, elem, self.width);
-                            let data_ptr = self.fresh_reg();
-                            let ep = self.fresh_reg();
-                            let _ = writeln!(
-                                self.out,
-                                "  {data_ptr} = load ptr, ptr {cur_ptr}, align {}",
-                                self.width.ptr_bytes()
-                            );
-                            let idx_used = if self.width == PtrWidth::B32 {
+                            let (data_ptr, ep) = (self.fresh_reg(), self.fresh_reg());
+                            self.ir(format_args!("  {data_ptr} = load ptr, ptr {cur_ptr}, align {}", self.width.ptr_bytes()));
+                            let (idx_ty, idx_used) = if self.width == PtrWidth::B32 {
                                 let t32 = self.fresh_reg();
-                                let _ = writeln!(self.out, "  {t32} = trunc i64 {idx_v} to i32");
-                                t32
+                                self.ir(format_args!("  {t32} = trunc i64 {idx_v} to i32"));
+                                ("i32", t32)
                             } else {
-                                idx_v
+                                ("i64", idx_v)
                             };
-                            let idx_ty = if self.width == PtrWidth::B32 {
-                                "i32"
-                            } else {
-                                "i64"
-                            };
-                            let _ = writeln!(
-                                self.out,
-                                "  {ep} = getelementptr inbounds {}, ptr {data_ptr}, {idx_ty} {idx_used}",
-                                el.llvm_ty
-                            );
+                            self.ir(format_args!("  {ep} = getelementptr inbounds {}, ptr {data_ptr}, {idx_ty} {idx_used}", el.llvm_ty));
                             cur_ptr = ep;
                             cur_ty = elem;
                         }
                         Ty::Nominal { args, .. } => {
                             let elem = args.first().copied().unwrap_or(TypeTable::U8);
                             let el = layout_of(self.typed, elem, self.width);
-                            let data_ptr = self.fresh_reg();
-                            let ep = self.fresh_reg();
-                            let _ = writeln!(
-                                self.out,
-                                "  {data_ptr} = load ptr, ptr {cur_ptr}, align 8"
-                            );
-                            let _ = writeln!(
-                                self.out,
-                                "  {ep} = getelementptr inbounds {}, ptr {data_ptr}, i64 {idx_v}",
-                                el.llvm_ty
-                            );
+                            let (data_ptr, ep) = (self.fresh_reg(), self.fresh_reg());
+                            self.ir(format_args!("  {data_ptr} = load ptr, ptr {cur_ptr}, align 8\n  {ep} = getelementptr inbounds {}, ptr {data_ptr}, i64 {idx_v}", el.llvm_ty));
                             cur_ptr = ep;
                             cur_ty = elem;
                         }
@@ -1549,11 +1495,7 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                 }
                 Projection::Deref => {
                     let p = self.fresh_reg();
-                    let _ = writeln!(
-                        self.out,
-                        "  {p} = load ptr, ptr {cur_ptr}, align {}",
-                        self.width.ptr_bytes()
-                    );
+                    self.ir(format_args!("  {p} = load ptr, ptr {cur_ptr}, align {}", self.width.ptr_bytes()));
                     cur_ptr = p;
                 }
             }
@@ -1587,7 +1529,7 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
 
     fn infer_operand_ty(&self, func: &MirFn, op: &Operand) -> TyId {
         match op {
-            Operand::Copy(p) | Operand::Move(p) => self.place_ty(func, p),
+            Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) => self.place_ty(func, p),
             Operand::ConstInt(_, ty) | Operand::ConstFloat(_, ty) => *ty,
             Operand::ConstBool(_) => TypeTable::BOOL,
             Operand::ConstStr(_) => TypeTable::STR,

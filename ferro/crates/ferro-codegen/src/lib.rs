@@ -75,13 +75,18 @@ pub fn emit_native_executable(
     let ir = emitter.emit_module(&unit.mir, test_runner_mode);
 
     let llvm = LibLlvm::global()?;
-    let obj_bytes = llvm.compile_ir_to_object(
-        &ir,
-        target.triple(),
-        target.cpu(),
-        target.features(),
-        opt,
-    )?;
+    let generic_cpu = std::env::var("FERRO_CPU").ok().as_deref() == Some("generic");
+    let cpu = if generic_cpu || llvm.host_cpu_name().is_empty() {
+        target.cpu()
+    } else {
+        llvm.host_cpu_name()
+    };
+    let features = if generic_cpu {
+        target.features()
+    } else {
+        llvm.host_cpu_features()
+    };
+    let obj_bytes = llvm.compile_ir_to_object(&ir, target.triple(), cpu, features, opt)?;
 
     if let Some(parent) = out_bin.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;

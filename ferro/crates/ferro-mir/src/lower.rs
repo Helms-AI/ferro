@@ -184,6 +184,33 @@ impl<'a> MirLowerer<'a> {
         sig: &FnSig,
         body: ExprId,
     ) -> MirFn {
+        self.lower_fn_core(def_id, symbol, is_export, is_test, wrap_overflow, sig, body, HashMap::new())
+    }
+
+    fn lower_fn_with_evidence(
+        &self,
+        def_id: Option<DefId>,
+        symbol: String,
+        wrap_overflow: bool,
+        sig: &FnSig,
+        body: ExprId,
+        evidence: HashMap<String, String>,
+    ) -> MirFn {
+        self.lower_fn_core(def_id, symbol, false, false, wrap_overflow, sig, body, evidence)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_fn_core(
+        &self,
+        def_id: Option<DefId>,
+        symbol: String,
+        is_export: bool,
+        is_test: bool,
+        wrap_overflow: bool,
+        sig: &FnSig,
+        body: ExprId,
+        evidence: HashMap<String, String>,
+    ) -> MirFn {
         let ret_ty = def_id
             .and_then(|d| self.typed.fn_sigs.get(&d).map(|s| s.ret))
             .unwrap_or(TypeTable::UNIT);
@@ -208,7 +235,7 @@ impl<'a> MirLowerer<'a> {
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             next_arena_id: 1,
-            evidence: HashMap::new(),
+            evidence,
         };
         builder.cur_bb = builder.func.new_block();
 
@@ -275,73 +302,6 @@ impl<'a> MirLowerer<'a> {
             };
         }
 
-        func
-    }
-
-    fn lower_fn_with_evidence(
-        &self,
-        def_id: Option<DefId>,
-        symbol: String,
-        wrap_overflow: bool,
-        sig: &FnSig,
-        body: ExprId,
-        evidence: HashMap<String, String>,
-    ) -> MirFn {
-        let ret_ty = def_id
-            .and_then(|d| self.typed.fn_sigs.get(&d).map(|s| s.ret))
-            .unwrap_or(TypeTable::UNIT);
-        let mut func = MirFn {
-            def_id,
-            symbol,
-            is_export: false,
-            is_test: false,
-            wrap_overflow,
-            param_count: sig.params.len(),
-            ret_ty,
-            locals: Vec::new(),
-            blocks: Vec::new(),
-            span: sig.span,
-        };
-        let mut builder = FnBuilder {
-            lowerer: self,
-            func: &mut func,
-            cur_bb: BlockId(0),
-            scopes: vec![HashMap::new()],
-            loops: Vec::new(),
-            next_arena_id: 1,
-            evidence,
-        };
-        builder.cur_bb = builder.func.new_block();
-        if let Some(d) = def_id {
-            if let Some(csig) = self.typed.fn_sigs.get(&d) {
-                for &(mode, pname, pty) in &csig.params {
-                    let lid = builder.func.new_local(
-                        Some(pname),
-                        pty,
-                        self.classify_ty(pty),
-                        true,
-                        mode == PassMode::Mut,
-                        sig.span,
-                    );
-                    builder.bind(pname, lid);
-                }
-            }
-        }
-        let ret_op = builder.lower_expr(body);
-        if matches!(
-            builder.func.blocks[builder.cur_bb.0 as usize].term,
-            Terminator::Unreachable
-        ) {
-            let final_val = if ret_ty == TypeTable::UNIT {
-                Operand::Unit
-            } else {
-                ret_op
-            };
-            builder.func.blocks[builder.cur_bb.0 as usize].term = Terminator::Return {
-                value: final_val,
-                span: self.arena.exprs[body].span,
-            };
-        }
         func
     }
 
@@ -535,21 +495,42 @@ struct FnBuilder<'a, 'b> {
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
     fn expr_ty(&self, id: ExprId) -> TyId {
-        self.lowerer
-            .typed
-            .expr_types
-            .get(&id)
-            .copied()
-            .unwrap_or(TypeTable::U64)
+        self.lowerer.typed.expr_types.get(&id).copied().unwrap_or(TypeTable::U64)
     }
 
     fn temp_local(&mut self, ty: TyId, span: Span) -> LocalId {
-        let cls = self.lowerer.classify_ty(ty);
-        self.func.new_local(None, ty, cls, false, false, span)
+        self.func.new_local(None, ty, self.lowerer.classify_ty(ty), false, false, span)
     }
 
     fn push_stmt(&mut self, stmt: MirStmt) {
         self.func.blocks[self.cur_bb.0 as usize].stmts.push(stmt);
+    }
+
+    fn assign_place(&mut self, dst: Place, rvalue: MirRvalue, span: Span) {
+        self.push_stmt(MirStmt::Assign { dst, rvalue, span });
+    }
+
+    fn assign_local(&mut self, dst: LocalId, rvalue: MirRvalue, span: Span) {
+        self.assign_place(Place::local(dst), rvalue, span);
+    }
+
+    fn eval_to_temp(&mut self, ty: TyId, span: Span, rvalue: MirRvalue) -> Operand {
+        let dst = self.temp_local(ty, span);
+        self.assign_local(dst, rvalue, span);
+        Operand::Copy(Place::local(dst))
+    }
+
+    fn bind_new_local(&mut self, name: Sym, ty: TyId, rvalue: MirRvalue, span: Span) -> LocalId {
+        let lid = self.func.new_local(Some(name), ty, self.lowerer.classify_ty(ty), false, false, span);
+        self.assign_local(lid, rvalue, span);
+        self.bind(name, lid);
+        lid
+    }
+
+    fn goto_if_open(&mut self, target: BlockId) {
+        if matches!(self.func.blocks[self.cur_bb.0 as usize].term, Terminator::Unreachable) {
+            self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(target);
+        }
     }
 
     fn push_scope(&mut self) {
@@ -567,20 +548,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     }
 
     fn lookup(&self, sym: Sym) -> Option<LocalId> {
-        for s in self.scopes.iter().rev() {
-            if let Some(&id) = s.get(&sym) {
-                return Some(id);
-            }
-        }
-        None
+        self.scopes.iter().rev().find_map(|s| s.get(&sym).copied())
     }
 
     fn operand_for_local(&self, id: LocalId) -> Operand {
-        if self.func.locals[id.0 as usize].class == OwnershipClass::Copy {
-            Operand::Copy(Place::local(id))
-        } else {
-            Operand::Copy(Place::local(id))
-        }
+        Operand::Copy(Place::local(id))
     }
 
     fn lower_expr(&mut self, expr_id: ExprId) -> Operand {
@@ -598,40 +570,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             ExprKind::ByteStr(b) => Operand::ConstBytes(b.clone()),
             ExprKind::InterpStr(segs) => {
                 let dst = self.temp_local(TypeTable::STR, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::Use(Operand::ConstStr(String::new())),
-                    span,
-                });
+                self.assign_local(dst, MirRvalue::Use(Operand::ConstStr(String::new())), span);
                 for seg in segs {
-                    match seg {
-                        StringSegment::Literal(lit) => {
-                            self.push_stmt(MirStmt::Call {
-                                dst: None,
-                                callee: MirCallee::Intrinsic("str_push_str".to_owned()),
-                                args: vec![
-                                    Operand::Copy(Place::local(dst)),
-                                    Operand::ConstStr(lit.clone()),
-                                ],
-                                span,
-                            });
-                        }
+                    let (intr, arg) = match seg {
+                        StringSegment::Literal(lit) => ("str_push_str", Operand::ConstStr(lit.clone())),
                         StringSegment::Expr(sub) => {
-                            let sub_op = self.lower_expr(*sub);
-                            let sub_ty = self.expr_ty(*sub);
-                            let intr = if sub_ty == TypeTable::STR {
-                                "str_push_str"
-                            } else {
-                                "str_push_u64"
-                            };
-                            self.push_stmt(MirStmt::Call {
-                                dst: None,
-                                callee: MirCallee::Intrinsic(intr.to_owned()),
-                                args: vec![Operand::Copy(Place::local(dst)), sub_op],
-                                span,
-                            });
+                            let op = self.lower_expr(*sub);
+                            let intr = if self.expr_ty(*sub) == TypeTable::STR { "str_push_str" } else { "str_push_u64" };
+                            (intr, op)
                         }
-                    }
+                    };
+                    self.push_stmt(MirStmt::Call {
+                        dst: None,
+                        callee: MirCallee::Intrinsic(intr.to_owned()),
+                        args: vec![Operand::Copy(Place::local(dst)), arg],
+                        span,
+                    });
                 }
                 Operand::Copy(Place::local(dst))
             }
@@ -641,14 +595,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         return self.operand_for_local(lid);
                     }
                 }
-                // Check package/namespace `const` items
-                let seg_strs: Vec<&str> = segments
-                    .iter()
-                    .map(|&s| self.lowerer.interner.resolve(s))
-                    .collect();
+                let last = self.lowerer.interner.resolve(*segments.last().unwrap());
                 for (_, item) in self.lowerer.arena.items.iter() {
                     if let ItemKind::Const { name, value, .. } = &item.kind {
-                        if self.lowerer.interner.resolve(*name) == *seg_strs.last().unwrap() {
+                        if self.lowerer.interner.resolve(*name) == last {
                             return self.lower_expr(*value);
                         }
                     }
@@ -656,47 +606,49 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 Operand::Unit
             }
             ExprKind::Unary { op, expr: sub } => {
-                let sub_op = self.lower_expr(*sub);
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::Unary {
-                        op: *op,
-                        operand: sub_op,
-                    },
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                let operand = self.lower_expr(*sub);
+                self.eval_to_temp(ty, span, MirRvalue::Unary { op: *op, operand })
+            }
+            ExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => {
+                // Short-circuit `&&` and `||` CFG lowering so guarded indexing (`i + 1 < n && a[i + 1]`) never evaluates RHS out-of-bounds!
+                let l_val = self.lower_expr(*lhs);
+                let res_loc = self.temp_local(TypeTable::BOOL, span);
+                let rhs_bb = self.func.new_block();
+                let short_bb = self.func.new_block();
+                let join_bb = self.func.new_block();
+                let (then_bb, else_bb, short_val) = if *op == BinOp::And {
+                    (rhs_bb, short_bb, false)
+                } else {
+                    (short_bb, rhs_bb, true)
+                };
+                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Branch { cond: l_val, then_bb, else_bb, span };
+                self.cur_bb = short_bb;
+                self.assign_local(res_loc, MirRvalue::Use(Operand::ConstBool(short_val)), span);
+                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(join_bb);
+
+                self.cur_bb = rhs_bb;
+                let r_val = self.lower_expr(*rhs);
+                self.assign_local(res_loc, MirRvalue::Use(r_val), span);
+                self.goto_if_open(join_bb);
+                self.cur_bb = join_bb;
+                Operand::Copy(Place::local(res_loc))
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let l = self.lower_expr(*lhs);
-                let r = self.lower_expr(*rhs);
-                let dst = self.temp_local(ty, span);
+                let (l, r) = (self.lower_expr(*lhs), self.lower_expr(*rhs));
                 let checked = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                     && self.lowerer.typed.types.get(ty).is_int()
                     && !self.func.wrap_overflow;
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::Binary {
-                        op: *op,
-                        lhs: l,
-                        rhs: r,
-                        checked,
-                        proven_no_overflow: !checked,
-                    },
+                self.eval_to_temp(
+                    ty,
                     span,
-                });
-                Operand::Copy(Place::local(dst))
+                    MirRvalue::Binary { op: *op, lhs: l, rhs: r, checked, proven_no_overflow: !checked },
+                )
             }
             ExprKind::Assign { op, target, value } => {
                 let val_op = self.lower_expr(*value);
                 if let Some(place) = self.try_lower_place(*target) {
                     if *op == AssignOp::Assign {
-                        self.push_stmt(MirStmt::Assign {
-                            dst: place,
-                            rvalue: MirRvalue::Use(val_op),
-                            span,
-                        });
+                        self.assign_place(place, MirRvalue::Use(val_op), span);
                     } else {
                         let bin = match op {
                             AssignOp::AddAssign => BinOp::Add,
@@ -715,37 +667,26 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         let checked = matches!(bin, BinOp::Add | BinOp::Sub | BinOp::Mul)
                             && self.lowerer.typed.types.get(t_ty).is_int()
                             && !self.func.wrap_overflow;
-                        let tmp = self.temp_local(t_ty, span);
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(tmp),
-                            rvalue: MirRvalue::Binary {
+                        let tmp = self.eval_to_temp(
+                            t_ty,
+                            span,
+                            MirRvalue::Binary {
                                 op: bin,
                                 lhs: Operand::Copy(place.clone()),
                                 rhs: val_op,
                                 checked,
                                 proven_no_overflow: !checked,
                             },
-                            span,
-                        });
-                        self.push_stmt(MirStmt::Assign {
-                            dst: place,
-                            rvalue: MirRvalue::Use(Operand::Copy(Place::local(tmp))),
-                            span,
-                        });
+                        );
+                        self.assign_place(place, MirRvalue::Use(tmp), span);
                     }
                 }
                 Operand::Unit
             }
-            ExprKind::StructLit {
-                path,
-                fields,
-                spread,
-                ..
-            } => {
+            ExprKind::StructLit { path, fields, spread, .. } => {
                 let sname = join_syms(self.lowerer.interner, path);
+                let _ = spread.map(|s| self.lower_expr(s));
                 let mut ops = Vec::with_capacity(fields.len());
-                let spread_op = spread.map(|s| self.lower_expr(s));
-                let _ = spread_op;
                 for &(fname, v_opt) in fields {
                     if let Some(vid) = v_opt {
                         ops.push(self.lower_expr(vid));
@@ -757,67 +698,30 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     Ty::Nominal { def, .. } => Some(*def),
                     _ => None,
                 };
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::AggregateStruct {
-                        def,
-                        name: sname,
-                        fields: ops,
-                    },
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                self.eval_to_temp(ty, span, MirRvalue::AggregateStruct { def, name: sname, fields: ops })
             }
-            ExprKind::LeadingDotVariant {
-                variant,
-                args,
-                named,
-            } => {
+            ExprKind::LeadingDotVariant { variant, args, named } => {
                 let vname = self.lowerer.interner.resolve(*variant).to_owned();
-                let mut fops = Vec::new();
-                for a in args {
-                    fops.push(self.lower_expr(a.expr));
-                }
+                let mut fops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
                 for &(_, e_opt) in named {
                     if let Some(e) = e_opt {
                         fops.push(self.lower_expr(e));
                     }
                 }
                 let (def, ename, discr) = self.resolve_variant_discriminant(ty, &vname);
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::AggregateEnum {
-                        def,
-                        enum_name: ename,
-                        variant: vname,
-                        discriminant: discr,
-                        fields: fops,
-                    },
+                self.eval_to_temp(
+                    ty,
                     span,
-                });
-                Operand::Copy(Place::local(dst))
+                    MirRvalue::AggregateEnum { def, enum_name: ename, variant: vname, discriminant: discr, fields: fops },
+                )
             }
             ExprKind::Tuple(elems) => {
                 let ops = elems.iter().map(|&e| self.lower_expr(e)).collect();
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::AggregateTuple(ops),
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                self.eval_to_temp(ty, span, MirRvalue::AggregateTuple(ops))
             }
             ExprKind::ArrayLit(elems) => {
                 let ops = elems.iter().map(|&e| self.lower_expr(e)).collect();
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::AggregateArray(ops),
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                self.eval_to_temp(ty, span, MirRvalue::AggregateArray(ops))
             }
             ExprKind::ArrayRepeat { elem, count } => {
                 let e = self.lower_expr(*elem);
@@ -825,198 +729,101 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     ExprKind::Int { value, .. } => value as usize,
                     _ => 1,
                 };
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::AggregateArray(vec![e; n.min(64)]),
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                self.eval_to_temp(ty, span, MirRvalue::AggregateArray(vec![e; n.min(64)]))
             }
             ExprKind::Field { base, field } => {
                 let fname = self.lowerer.interner.resolve(*field).to_owned();
                 let b_place = self.lower_to_place(*base);
-                let dst = self.temp_local(ty, span);
                 if fname == "len" {
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(dst),
-                        rvalue: MirRvalue::Len(b_place),
-                        span,
-                    });
+                    self.eval_to_temp(ty, span, MirRvalue::Len(b_place))
                 } else {
-                    let bty = self.expr_ty(*base);
-                    let fidx = self.field_index(bty, &fname);
+                    let fidx = self.field_index(self.expr_ty(*base), &fname);
                     let mut p = b_place;
                     p.proj.push(Projection::Field(fidx, fname));
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(dst),
-                        rvalue: MirRvalue::Use(Operand::Copy(p)),
-                        span,
-                    });
+                    self.eval_to_temp(ty, span, MirRvalue::Use(Operand::Copy(p)))
                 }
-                Operand::Copy(Place::local(dst))
             }
             ExprKind::Index { base, index } => {
                 let b_place = self.lower_to_place(*base);
                 let idx_op = self.lower_expr(*index);
                 let idx_loc = self.materialize_in_local(idx_op, TypeTable::U64, span);
-                let len_loc = self.temp_local(TypeTable::U64, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(len_loc),
-                    rvalue: MirRvalue::Len(b_place.clone()),
-                    span,
-                });
+                let len_op = self.eval_to_temp(TypeTable::U64, span, MirRvalue::Len(b_place.clone()));
                 self.push_stmt(MirStmt::BoundsCheck {
                     index: Operand::Copy(Place::local(idx_loc)),
-                    len: Operand::Copy(Place::local(len_loc)),
+                    len: len_op,
                     proven_safe: false,
                     span,
                 });
                 let mut elem_place = b_place;
                 elem_place.proj.push(Projection::Index(idx_loc));
-                let dst = self.temp_local(ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::Use(Operand::Copy(elem_place)),
-                    span,
-                });
-                Operand::Copy(Place::local(dst))
+                self.eval_to_temp(ty, span, MirRvalue::Use(Operand::Copy(elem_place)))
             }
             ExprKind::Call { callee, args, .. } => self.lower_call(expr_id, *callee, args, ty, span),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-                ..
-            } => self.lower_method_call(expr_id, *receiver, *method, args, ty, span),
+            ExprKind::MethodCall { receiver, method, args, .. } => {
+                self.lower_method_call(expr_id, *receiver, *method, args, ty, span)
+            }
             ExprKind::Block { stmts, tail } => {
                 self.push_scope();
                 for &sid in stmts {
                     self.lower_stmt(sid);
                 }
-                let out = if let Some(t) = tail {
-                    self.lower_expr(*t)
-                } else {
-                    Operand::Unit
-                };
+                let out = tail.map(|t| self.lower_expr(t)).unwrap_or(Operand::Unit);
                 self.pop_scope();
                 out
             }
-            ExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
+            ExprKind::If { cond, then_branch, else_branch } => {
                 let cond_op = self.lower_expr(*cond);
-                let then_bb = self.func.new_block();
-                let else_bb = self.func.new_block();
-                let join_bb = self.func.new_block();
-                let res_loc = if ty != TypeTable::UNIT {
-                    Some(self.temp_local(ty, span))
-                } else {
-                    None
-                };
+                let (then_bb, else_bb, join_bb) = (self.func.new_block(), self.func.new_block(), self.func.new_block());
+                let res_loc = (ty != TypeTable::UNIT).then(|| self.temp_local(ty, span));
 
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Branch {
-                    cond: cond_op,
-                    then_bb,
-                    else_bb,
-                    span,
-                };
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::Branch { cond: cond_op, then_bb, else_bb, span };
 
                 self.cur_bb = then_bb;
                 let tv = self.lower_expr(*then_branch);
                 if let Some(rl) = res_loc {
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(rl),
-                        rvalue: MirRvalue::Use(tv),
-                        span,
-                    });
+                    self.assign_local(rl, MirRvalue::Use(tv), span);
                 }
-                if matches!(
-                    self.func.blocks[self.cur_bb.0 as usize].term,
-                    Terminator::Unreachable
-                ) {
-                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(join_bb);
-                }
+                self.goto_if_open(join_bb);
 
                 self.cur_bb = else_bb;
                 if let Some(eb) = else_branch {
                     let ev = self.lower_expr(*eb);
                     if let Some(rl) = res_loc {
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(rl),
-                            rvalue: MirRvalue::Use(ev),
-                            span,
-                        });
+                        self.assign_local(rl, MirRvalue::Use(ev), span);
                     }
                 }
-                if matches!(
-                    self.func.blocks[self.cur_bb.0 as usize].term,
-                    Terminator::Unreachable
-                ) {
-                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(join_bb);
-                }
+                self.goto_if_open(join_bb);
 
                 self.cur_bb = join_bb;
-                res_loc
-                    .map(|r| Operand::Copy(Place::local(r)))
-                    .unwrap_or(Operand::Unit)
+                res_loc.map(|r| Operand::Copy(Place::local(r))).unwrap_or(Operand::Unit)
             }
             ExprKind::While { cond, body } => {
-                let header_bb = self.func.new_block();
-                let body_bb = self.func.new_block();
-                let exit_bb = self.func.new_block();
-
+                let (header_bb, body_bb, exit_bb) = (self.func.new_block(), self.func.new_block(), self.func.new_block());
                 self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
                 self.cur_bb = header_bb;
                 let c = self.lower_expr(*cond);
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Branch {
-                    cond: c,
-                    then_bb: body_bb,
-                    else_bb: exit_bb,
-                    span,
-                };
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::Branch { cond: c, then_bb: body_bb, else_bb: exit_bb, span };
 
-                self.loops.push(LoopCtx {
-                    header_bb,
-                    exit_bb,
-                    state_locals: Vec::new(),
-                    result_local: None,
-                });
+                self.loops.push(LoopCtx { header_bb, exit_bb, state_locals: Vec::new(), result_local: None });
                 self.cur_bb = body_bb;
                 let _ = self.lower_expr(*body);
-                if matches!(
-                    self.func.blocks[self.cur_bb.0 as usize].term,
-                    Terminator::Unreachable
-                ) {
-                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
-                }
+                self.goto_if_open(header_bb);
                 self.loops.pop();
                 self.cur_bb = exit_bb;
                 Operand::Unit
             }
-            ExprKind::For {
-                var, iter, body, ..
-            } => {
-                // Lower `for i in start..end` or `for x in slice` into explicit CFG loop with visible `<` bound for the SPFA prover!
+            ExprKind::For { var, iter, body, .. } => {
                 let (start_op, end_loc, slice_place) = match &self.lowerer.arena.exprs[*iter].kind {
-                    ExprKind::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } => {
-                        let s = start
-                            .map(|st| self.lower_expr(st))
-                            .unwrap_or(Operand::ConstInt(0, TypeTable::U64));
-                        let e_raw = end
-                            .map(|en| self.lower_expr(en))
-                            .unwrap_or(Operand::ConstInt(0, TypeTable::U64));
+                    ExprKind::Range { start, end, inclusive } => {
+                        let s = start.map(|st| self.lower_expr(st)).unwrap_or(Operand::ConstInt(0, TypeTable::U64));
+                        let e_raw = end.map(|en| self.lower_expr(en)).unwrap_or(Operand::ConstInt(0, TypeTable::U64));
                         let e_loc = if *inclusive {
                             let tmp = self.temp_local(TypeTable::U64, span);
-                            self.push_stmt(MirStmt::Assign {
-                                dst: Place::local(tmp),
-                                rvalue: MirRvalue::Binary {
+                            self.assign_local(
+                                tmp,
+                                MirRvalue::Binary {
                                     op: BinOp::Add,
                                     lhs: e_raw,
                                     rhs: Operand::ConstInt(1, TypeTable::U64),
@@ -1024,7 +831,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                                     proven_no_overflow: true,
                                 },
                                 span,
-                            });
+                            );
                             tmp
                         } else {
                             self.materialize_in_local(e_raw, TypeTable::U64, span)
@@ -1034,106 +841,63 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     _ => {
                         let sp = self.lower_to_place(*iter);
                         let len_loc = self.temp_local(TypeTable::U64, span);
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(len_loc),
-                            rvalue: MirRvalue::Len(sp.clone()),
-                            span,
-                        });
+                        self.assign_local(len_loc, MirRvalue::Len(sp.clone()), span);
                         (Operand::ConstInt(0, TypeTable::U64), len_loc, Some(sp))
                     }
                 };
 
                 let idx_loc = self.temp_local(TypeTable::U64, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(idx_loc),
-                    rvalue: MirRvalue::Use(start_op),
-                    span,
-                });
+                self.assign_local(idx_loc, MirRvalue::Use(start_op), span);
 
-                let header_bb = self.func.new_block();
-                let body_bb = self.func.new_block();
-                let exit_bb = self.func.new_block();
-
+                let (header_bb, body_bb, exit_bb) = (self.func.new_block(), self.func.new_block(), self.func.new_block());
                 self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
                 self.cur_bb = header_bb;
-                let cond_loc = self.temp_local(TypeTable::BOOL, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(cond_loc),
-                    rvalue: MirRvalue::Binary {
+                let cond_op = self.eval_to_temp(
+                    TypeTable::BOOL,
+                    span,
+                    MirRvalue::Binary {
                         op: BinOp::Lt,
                         lhs: Operand::Copy(Place::local(idx_loc)),
                         rhs: Operand::Copy(Place::local(end_loc)),
                         checked: false,
                         proven_no_overflow: true,
                     },
-                    span,
-                });
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Branch {
-                    cond: Operand::Copy(Place::local(cond_loc)),
-                    then_bb: body_bb,
-                    else_bb: exit_bb,
-                    span,
-                };
+                );
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::Branch { cond: cond_op, then_bb: body_bb, else_bb: exit_bb, span };
 
                 self.cur_bb = body_bb;
                 self.push_scope();
-                if let Some(sp) = slice_place {
+                if let Some(mut ep) = slice_place {
                     let elem_ty = match self.lowerer.typed.types.get(self.expr_ty(*iter)) {
                         Ty::Slice { elem, .. } | Ty::Array { elem, .. } => *elem,
                         Ty::Nominal { args, .. } if !args.is_empty() => args[0],
                         _ => TypeTable::U64,
                     };
-                    let vloc = self.func.new_local(
-                        Some(*var),
-                        elem_ty,
-                        self.lowerer.classify_ty(elem_ty),
-                        false,
-                        false,
-                        span,
-                    );
-                    let mut ep = sp;
                     ep.proj.push(Projection::Index(idx_loc));
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(vloc),
-                        rvalue: MirRvalue::Use(Operand::Copy(ep)),
-                        span,
-                    });
-                    self.bind(*var, vloc);
+                    self.bind_new_local(*var, elem_ty, MirRvalue::Use(Operand::Copy(ep)), span);
                 } else {
                     self.bind(*var, idx_loc);
                 }
 
-                self.loops.push(LoopCtx {
-                    header_bb,
-                    exit_bb,
-                    state_locals: Vec::new(),
-                    result_local: None,
-                });
+                self.loops.push(LoopCtx { header_bb, exit_bb, state_locals: Vec::new(), result_local: None });
                 let _ = self.lower_expr(*body);
                 self.loops.pop();
                 self.pop_scope();
 
-                if matches!(
-                    self.func.blocks[self.cur_bb.0 as usize].term,
-                    Terminator::Unreachable
-                ) {
-                    let next_idx = self.temp_local(TypeTable::U64, span);
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(next_idx),
-                        rvalue: MirRvalue::Binary {
+                if matches!(self.func.blocks[self.cur_bb.0 as usize].term, Terminator::Unreachable) {
+                    let next_op = self.eval_to_temp(
+                        TypeTable::U64,
+                        span,
+                        MirRvalue::Binary {
                             op: BinOp::Add,
                             lhs: Operand::Copy(Place::local(idx_loc)),
                             rhs: Operand::ConstInt(1, TypeTable::U64),
                             checked: !self.func.wrap_overflow,
                             proven_no_overflow: self.func.wrap_overflow,
                         },
-                        span,
-                    });
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(idx_loc),
-                        rvalue: MirRvalue::Use(Operand::Copy(Place::local(next_idx))),
-                        span,
-                    });
+                    );
+                    self.assign_local(idx_loc, MirRvalue::Use(next_op), span);
                     self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
                 }
 
@@ -1146,66 +910,26 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 for b in bindings {
                     let init_op = self.lower_expr(b.init);
                     let bty = self.expr_ty(b.init);
-                    let lid = self.func.new_local(
-                        Some(b.name),
-                        bty,
-                        self.lowerer.classify_ty(bty),
-                        false,
-                        false,
-                        span,
-                    );
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(lid),
-                        rvalue: MirRvalue::Use(init_op),
-                        span,
-                    });
-                    self.bind(b.name, lid);
-                    state_locals.push(lid);
+                    state_locals.push(self.bind_new_local(b.name, bty, MirRvalue::Use(init_op), span));
                 }
-                let res_loc = if ty != TypeTable::UNIT {
-                    Some(self.temp_local(ty, span))
-                } else {
-                    None
-                };
-                let header_bb = self.func.new_block();
-                let exit_bb = self.func.new_block();
+                let res_loc = (ty != TypeTable::UNIT).then(|| self.temp_local(ty, span));
+                let (header_bb, exit_bb) = (self.func.new_block(), self.func.new_block());
                 self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
                 self.cur_bb = header_bb;
-                self.loops.push(LoopCtx {
-                    header_bb,
-                    exit_bb,
-                    state_locals,
-                    result_local: res_loc,
-                });
+                self.loops.push(LoopCtx { header_bb, exit_bb, state_locals, result_local: res_loc });
                 let _ = self.lower_expr(*body);
                 self.loops.pop();
-                if matches!(
-                    self.func.blocks[self.cur_bb.0 as usize].term,
-                    Terminator::Unreachable
-                ) {
-                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(header_bb);
-                }
+                self.goto_if_open(header_bb);
                 self.pop_scope();
                 self.cur_bb = exit_bb;
-                res_loc
-                    .map(|r| Operand::Copy(Place::local(r)))
-                    .unwrap_or(Operand::Unit)
+                res_loc.map(|r| Operand::Copy(Place::local(r))).unwrap_or(Operand::Unit)
             }
             ExprKind::Match { scrutinee, arms } => {
                 let scr_place = self.lower_to_place(*scrutinee);
-                let tag_loc = self.temp_local(TypeTable::U32, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(tag_loc),
-                    rvalue: MirRvalue::EnumTag(scr_place.clone()),
-                    span,
-                });
+                let tag_op = self.eval_to_temp(TypeTable::U32, span, MirRvalue::EnumTag(scr_place.clone()));
                 let scr_ty = self.expr_ty(*scrutinee);
                 let join_bb = self.func.new_block();
-                let res_loc = if ty != TypeTable::UNIT {
-                    Some(self.temp_local(ty, span))
-                } else {
-                    None
-                };
+                let res_loc = (ty != TypeTable::UNIT).then(|| self.temp_local(ty, span));
 
                 let mut targets = Vec::new();
                 let mut otherwise_bb = None;
@@ -1221,22 +945,13 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             targets.push((i128::from(discr), abb));
                         }
                         PatKind::LitInt(v) => targets.push((*v, abb)),
-                        _ => {
-                            if otherwise_bb.is_none() {
-                                otherwise_bb = Some(abb);
-                            }
-                        }
+                        _ if otherwise_bb.is_none() => otherwise_bb = Some(abb),
+                        _ => {}
                     }
                 }
-                let fallback = otherwise_bb
-                    .or_else(|| arm_blocks.last().map(|&(b, _)| b))
-                    .unwrap_or(join_bb);
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::SwitchInt {
-                    discr: Operand::Copy(Place::local(tag_loc)),
-                    targets,
-                    otherwise: fallback,
-                    span,
-                };
+                let fallback = otherwise_bb.or_else(|| arm_blocks.last().map(|&(b, _)| b)).unwrap_or(join_bb);
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::SwitchInt { discr: tag_op, targets, otherwise: fallback, span };
 
                 for (abb, arm) in arm_blocks {
                     self.cur_bb = abb;
@@ -1244,33 +959,21 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     self.bind_arm_pattern(arm.pat, &scr_place, scr_ty, span);
                     let av = self.lower_expr(arm.body);
                     if let Some(rl) = res_loc {
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(rl),
-                            rvalue: MirRvalue::Use(av),
-                            span: arm.span,
-                        });
+                        self.assign_local(rl, MirRvalue::Use(av), arm.span);
                     }
-                    if matches!(
-                        self.func.blocks[self.cur_bb.0 as usize].term,
-                        Terminator::Unreachable
-                    ) {
-                        self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(join_bb);
-                    }
+                    self.goto_if_open(join_bb);
                     self.pop_scope();
                 }
 
                 self.cur_bb = join_bb;
-                res_loc
-                    .map(|r| Operand::Copy(Place::local(r)))
-                    .unwrap_or(Operand::Unit)
+                res_loc.map(|r| Operand::Copy(Place::local(r))).unwrap_or(Operand::Unit)
             }
             ExprKind::Provide { bindings, body } => {
                 let prev_ev = self.evidence.clone();
                 for b in bindings {
                     let lname = join_syms(self.lowerer.interner, &b.layer);
                     if let Some(svc_path) = &b.service {
-                        self.evidence
-                            .insert(join_syms(self.lowerer.interner, svc_path), lname);
+                        self.evidence.insert(join_syms(self.lowerer.interner, svc_path), lname);
                     } else if let Some(ldef) = self.lowerer.typed.layers.get(&lname) {
                         for svc in &ldef.services {
                             self.evidence.insert(svc.clone(), lname.clone());
@@ -1278,17 +981,14 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     }
                 }
                 let uses_arena = bindings.iter().any(|b| {
-                    let l = join_syms(self.lowerer.interner, &b.layer);
-                    l == "Arena" || l == "std.mem.Arena"
+                    matches!(join_syms(self.lowerer.interner, &b.layer).as_str(), "Arena" | "std.mem.Arena")
                 });
-                let region = if uses_arena {
+                let region = uses_arena.then(|| {
                     let r = self.next_arena_id;
                     self.next_arena_id += 1;
                     self.push_stmt(MirStmt::ArenaEnter { region: r, span });
-                    Some(r)
-                } else {
-                    None
-                };
+                    r
+                });
                 let out = self.lower_expr(*body);
                 if let Some(r) = region {
                     self.push_stmt(MirStmt::ArenaLeave { region: r, span });
@@ -1297,31 +997,19 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 out
             }
             ExprKind::Return(val) => {
-                let op = val
-                    .map(|v| self.lower_expr(v))
-                    .unwrap_or(Operand::Unit);
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Return {
-                    value: op,
-                    span,
-                };
-                let dead = self.func.new_block();
-                self.cur_bb = dead;
+                let value = val.map(|v| self.lower_expr(v)).unwrap_or(Operand::Unit);
+                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Return { value, span };
+                self.cur_bb = self.func.new_block();
                 Operand::Unit
             }
             ExprKind::Break(val) => {
                 let v = val.map(|e| self.lower_expr(e));
                 if let Some(lctx) = self.loops.last().cloned() {
                     if let (Some(rl), Some(op)) = (lctx.result_local, v) {
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(rl),
-                            rvalue: MirRvalue::Use(op),
-                            span,
-                        });
+                        self.assign_local(rl, MirRvalue::Use(op), span);
                     }
-                    self.func.blocks[self.cur_bb.0 as usize].term =
-                        Terminator::Goto(lctx.exit_bb);
-                    let dead = self.func.new_block();
-                    self.cur_bb = dead;
+                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(lctx.exit_bb);
+                    self.cur_bb = self.func.new_block();
                 }
                 Operand::Unit
             }
@@ -1329,31 +1017,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let next_vals: Vec<Operand> = args.iter().map(|&a| self.lower_expr(a)).collect();
                 if let Some(lctx) = self.loops.last().cloned() {
                     for (loc, op) in lctx.state_locals.iter().zip(next_vals) {
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(*loc),
-                            rvalue: MirRvalue::Use(op),
-                            span,
-                        });
+                        self.assign_local(*loc, MirRvalue::Use(op), span);
                     }
-                    self.func.blocks[self.cur_bb.0 as usize].term =
-                        Terminator::Goto(lctx.header_bb);
-                    let dead = self.func.new_block();
-                    self.cur_bb = dead;
+                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(lctx.header_bb);
+                    self.cur_bb = self.func.new_block();
                 }
                 Operand::Unit
             }
             ExprKind::Fail(err) => {
-                let e = self.lower_expr(*err);
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Fail {
-                    error: e,
-                    span,
-                };
-                let dead = self.func.new_block();
-                self.cur_bb = dead;
+                let error = self.lower_expr(*err);
+                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Fail { error, span };
+                self.cur_bb = self.func.new_block();
                 Operand::Unit
             }
-            ExprKind::TryPropagate(inner) => self.lower_expr(*inner),
-            ExprKind::Catch { expr: inner, .. } => self.lower_expr(*inner),
+            ExprKind::TryPropagate(inner) | ExprKind::Catch { expr: inner, .. } => self.lower_expr(*inner),
             _ => Operand::Unit,
         }
     }
@@ -1365,29 +1042,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let val = self.lower_expr(*init);
                 let ty = self.expr_ty(*init);
                 if let PatKind::Bind { name, .. } = self.lowerer.arena.pats[*pat].kind {
-                    let lid = self.func.new_local(
-                        Some(name),
-                        ty,
-                        self.lowerer.classify_ty(ty),
-                        false,
-                        false,
-                        stmt.span,
-                    );
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(lid),
-                        rvalue: MirRvalue::Use(val),
-                        span: stmt.span,
-                    });
-                    self.bind(name, lid);
+                    self.bind_new_local(name, ty, MirRvalue::Use(val), stmt.span);
                 }
             }
             StmtKind::Assert { cond, .. } => {
                 let c = self.lower_expr(*cond);
-                self.push_stmt(MirStmt::Assert {
-                    cond: c,
-                    msg: "AssertionFailed",
-                    span: stmt.span,
-                });
+                self.push_stmt(MirStmt::Assert { cond: c, msg: "AssertionFailed", span: stmt.span });
             }
             StmtKind::Defer { expr, .. } | StmtKind::Expr(expr) => {
                 let _ = self.lower_expr(*expr);
@@ -1408,6 +1068,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             let op = if a.mode == PassMode::Move {
                 if let Some(p) = self.try_lower_place(a.expr) {
                     Operand::Move(p)
+                } else {
+                    self.lower_expr(a.expr)
+                }
+            } else if a.mode == PassMode::Mut {
+                let aty = self.lowerer.typed.types.shallow_resolve(self.expr_ty(a.expr));
+                if !matches!(self.lowerer.typed.types.get(aty), Ty::Slice { .. }) {
+                    if let Some(p) = self.try_lower_place(a.expr) {
+                        Operand::MutAddr(p)
+                    } else {
+                        self.lower_expr(a.expr)
+                    }
                 } else {
                     self.lower_expr(a.expr)
                 }
@@ -1549,6 +1220,16 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                         len: len_op,
                         fill: fill_op,
                     },
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
+            }
+            if recv_path == "std.perf" && mname == "now_ns" {
+                let dst = self.temp_local(TypeTable::U64, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    callee: MirCallee::Intrinsic("perf_now_ns".to_owned()),
+                    args: Vec::new(),
                     span,
                 });
                 return Operand::Copy(Place::local(dst));

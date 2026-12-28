@@ -1,170 +1,33 @@
 use ferro_core::diag::{Diagnostic, FileId, Span};
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Kw {
-    Namespace,
-    Pub,
-    Priv,
-    Fn,
-    Struct,
-    Enum,
-    Linear,
-    Type,
-    Where,
-    Trait,
-    Impl,
-    For,
-    Service,
-    Default,
-    Layer,
-    Bundle,
-    Shareable,
-    Extern,
-    Const,
-    Let,
-    Mut,
-    Move,
-    View,
-    If,
-    Else,
-    Is,
-    Match,
-    While,
-    Loop,
-    In,
-    Return,
-    Break,
-    Continue,
-    Needs,
-    Fails,
-    Fail,
-    Try,
-    Catch,
-    Provide,
-    Requires,
-    Ensures,
-    From,
-    Defer,
-    Errdefer,
-    Assert,
-    Test,
-    True,
-    False,
-    SelfValue,
-    SelfType,
+macro_rules! define_keywords {
+    ($($variant:ident => $str:literal),+ $(,)?) => {
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        pub enum Kw { $($variant),+ }
+        impl Kw {
+            pub fn from_ident(s: &str) -> Option<Self> {
+                Some(match s { $($str => Self::$variant,)+ _ => return None })
+            }
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $str),+ }
+            }
+        }
+    };
 }
 
-impl Kw {
-    pub fn from_ident(s: &str) -> Option<Self> {
-        Some(match s {
-            "namespace" => Self::Namespace,
-            "pub" => Self::Pub,
-            "priv" => Self::Priv,
-            "fn" => Self::Fn,
-            "struct" => Self::Struct,
-            "enum" => Self::Enum,
-            "linear" => Self::Linear,
-            "type" => Self::Type,
-            "where" => Self::Where,
-            "trait" => Self::Trait,
-            "impl" => Self::Impl,
-            "for" => Self::For,
-            "service" => Self::Service,
-            "default" => Self::Default,
-            "layer" => Self::Layer,
-            "bundle" => Self::Bundle,
-            "shareable" => Self::Shareable,
-            "extern" => Self::Extern,
-            "const" => Self::Const,
-            "let" => Self::Let,
-            "mut" => Self::Mut,
-            "move" => Self::Move,
-            "view" => Self::View,
-            "if" => Self::If,
-            "else" => Self::Else,
-            "is" => Self::Is,
-            "match" => Self::Match,
-            "while" => Self::While,
-            "loop" => Self::Loop,
-            "in" => Self::In,
-            "return" => Self::Return,
-            "break" => Self::Break,
-            "continue" => Self::Continue,
-            "needs" => Self::Needs,
-            "fails" => Self::Fails,
-            "fail" => Self::Fail,
-            "try" => Self::Try,
-            "catch" => Self::Catch,
-            "provide" => Self::Provide,
-            "requires" => Self::Requires,
-            "ensures" => Self::Ensures,
-            "from" => Self::From,
-            "defer" => Self::Defer,
-            "errdefer" => Self::Errdefer,
-            "assert" => Self::Assert,
-            "test" => Self::Test,
-            "true" => Self::True,
-            "false" => Self::False,
-            "self" => Self::SelfValue,
-            "Self" => Self::SelfType,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Namespace => "namespace",
-            Self::Pub => "pub",
-            Self::Priv => "priv",
-            Self::Fn => "fn",
-            Self::Struct => "struct",
-            Self::Enum => "enum",
-            Self::Linear => "linear",
-            Self::Type => "type",
-            Self::Where => "where",
-            Self::Trait => "trait",
-            Self::Impl => "impl",
-            Self::For => "for",
-            Self::Service => "service",
-            Self::Default => "default",
-            Self::Layer => "layer",
-            Self::Bundle => "bundle",
-            Self::Shareable => "shareable",
-            Self::Extern => "extern",
-            Self::Const => "const",
-            Self::Let => "let",
-            Self::Mut => "mut",
-            Self::Move => "move",
-            Self::View => "view",
-            Self::If => "if",
-            Self::Else => "else",
-            Self::Is => "is",
-            Self::Match => "match",
-            Self::While => "while",
-            Self::Loop => "loop",
-            Self::In => "in",
-            Self::Return => "return",
-            Self::Break => "break",
-            Self::Continue => "continue",
-            Self::Needs => "needs",
-            Self::Fails => "fails",
-            Self::Fail => "fail",
-            Self::Try => "try",
-            Self::Catch => "catch",
-            Self::Provide => "provide",
-            Self::Requires => "requires",
-            Self::Ensures => "ensures",
-            Self::From => "from",
-            Self::Defer => "defer",
-            Self::Errdefer => "errdefer",
-            Self::Assert => "assert",
-            Self::Test => "test",
-            Self::True => "true",
-            Self::False => "false",
-            Self::SelfValue => "self",
-            Self::SelfType => "Self",
-        }
-    }
+define_keywords! {
+    Namespace => "namespace", Pub => "pub", Priv => "priv", Fn => "fn",
+    Struct => "struct", Enum => "enum", Linear => "linear", Type => "type",
+    Where => "where", Trait => "trait", Impl => "impl", For => "for",
+    Service => "service", Default => "default", Layer => "layer", Bundle => "bundle",
+    Shareable => "shareable", Extern => "extern", Const => "const", Let => "let",
+    Mut => "mut", Move => "move", View => "view", If => "if", Else => "else",
+    Is => "is", Match => "match", While => "while", Loop => "loop", In => "in",
+    Return => "return", Break => "break", Continue => "continue", Needs => "needs",
+    Fails => "fails", Fail => "fail", Try => "try", Catch => "catch",
+    Provide => "provide", Requires => "requires", Ensures => "ensures", From => "from",
+    Defer => "defer", Errdefer => "errdefer", Assert => "assert", Test => "test",
+    True => "true", False => "false", SelfValue => "self", SelfType => "Self",
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -255,6 +118,19 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut had_newline = false;
     let mut had_space = false;
 
+    macro_rules! push_tok {
+        ($kind:expr, $s:expr, $e:expr) => {{
+            out.push(Token {
+                kind: $kind,
+                span: Span::new(file, $s as u32, $e as u32),
+                had_newline_before: had_newline,
+                had_space_before: had_space,
+            });
+            had_newline = false;
+            had_space = false;
+        }};
+    }
+
     while i < len {
         // SWAR 8-byte ASCII space fast skip (`0x2020_2020_2020_2020`)
         while i + 8 <= len {
@@ -302,15 +178,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                     i += 1;
                 }
                 if is_doc {
-                    let doc = src[text_start..i].trim().to_owned();
-                    out.push(Token {
-                        kind: TokenKind::DocComment(doc),
-                        span: Span::new(file, start as u32, i as u32),
-                        had_newline_before: had_newline,
-                        had_space_before: had_space,
-                    });
-                    had_newline = false;
-                    had_space = false;
+                    push_tok!(TokenKind::DocComment(src[text_start..i].trim().to_owned()), start, i);
                 }
                 continue;
             }
@@ -323,14 +191,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
             while i < len && is_ident_continue(bytes[i]) {
                 i += 1;
             }
-            out.push(Token {
-                kind: TokenKind::Ident(src[id_start..i].to_owned()),
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            push_tok!(TokenKind::Ident(src[id_start..i].to_owned()), start, i);
             continue;
         }
 
@@ -362,14 +223,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                     ));
                 };
                 i = j;
-                out.push(Token {
-                    kind: TokenKind::Str(src[content_start..content_end].to_owned()),
-                    span: Span::new(file, start as u32, i as u32),
-                    had_newline_before: had_newline,
-                    had_space_before: had_space,
-                });
-                had_newline = false;
-                had_space = false;
+                push_tok!(TokenKind::Str(src[content_start..content_end].to_owned()), start, i);
                 continue;
             }
         }
@@ -388,8 +242,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
                 if c == b'\\' {
                     i += 1;
-                    let esc = lex_escape_byte(file, bytes, &mut i, start)?;
-                    buf.push(esc);
+                    buf.push(lex_escape_byte(file, bytes, &mut i, start)?);
                 } else {
                     buf.push(c);
                     i += 1;
@@ -402,14 +255,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                     Span::new(file, start as u32, i as u32),
                 ));
             }
-            out.push(Token {
-                kind: TokenKind::ByteStr(buf),
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            push_tok!(TokenKind::ByteStr(buf), start, i);
             continue;
         }
 
@@ -417,14 +263,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
         if b == b'"' {
             let is_block = i + 2 < len && bytes[i + 1] == b'"' && bytes[i + 2] == b'"';
             let kind = lex_string(file, src, &mut i, is_block)?;
-            out.push(Token {
-                kind,
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            push_tok!(kind, start, i);
             continue;
         }
 
@@ -461,14 +300,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                 ));
             }
             i += 1;
-            out.push(Token {
-                kind: TokenKind::Char(ch),
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            push_tok!(TokenKind::Char(ch), start, i);
             continue;
         }
 
@@ -479,32 +311,17 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
                 i += 1;
             }
             let word = &src[start..i];
-            let kind = match Kw::from_ident(word) {
-                Some(kw) => TokenKind::Kw(kw),
-                None => TokenKind::Ident(word.to_owned()),
-            };
-            out.push(Token {
-                kind,
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            let kind = Kw::from_ident(word)
+                .map(TokenKind::Kw)
+                .unwrap_or_else(|| TokenKind::Ident(word.to_owned()));
+            push_tok!(kind, start, i);
             continue;
         }
 
         // Numeric literals (dec, 0x hex, 0b bin, floats, optional type suffix)
         if b.is_ascii_digit() {
             let kind = lex_number(file, src, &mut i)?;
-            out.push(Token {
-                kind,
-                span: Span::new(file, start as u32, i as u32),
-                had_newline_before: had_newline,
-                had_space_before: had_space,
-            });
-            had_newline = false;
-            had_space = false;
+            push_tok!(kind, start, i);
             continue;
         }
 
@@ -567,22 +384,11 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
             }
         };
         i += step;
-        out.push(Token {
-            kind,
-            span: Span::new(file, start as u32, i as u32),
-            had_newline_before: had_newline,
-            had_space_before: had_space,
-        });
-        had_newline = false;
-        had_space = false;
+        push_tok!(kind, start, i);
     }
 
-    out.push(Token {
-        kind: TokenKind::Eof,
-        span: Span::new(file, len as u32, len as u32),
-        had_newline_before: had_newline,
-        had_space_before: had_space,
-    });
+    push_tok!(TokenKind::Eof, len, len);
+    let _ = (had_newline, had_space);
     Ok(out)
 }
 

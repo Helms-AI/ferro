@@ -92,6 +92,8 @@ struct ProofDomain {
     cond_defs: HashMap<LocalId, (Operand, BinOp, Operand)>,
     /// Tracks `container_local -> canonical_len_local` (invalidated on mutation of `container_local`).
     len_of_local: HashMap<LocalId, LocalId>,
+    /// Tracks statically known exact/bounded container lengths (`std.slice.new(4096, ...)` -> `[4096, 4096]`).
+    known_container_len: HashMap<LocalId, Interval>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
@@ -161,8 +163,14 @@ pub fn prove_and_elide_checks(func: &mut MirFn, types: &TypeTable) -> ProofStats
                 MirStmt::Assign { dst, rvalue, .. } if dst.proj.is_empty() => {
                     let dloc = dst.local;
                     dom.len_of_local.remove(&dloc);
+                    dom.known_container_len.remove(&dloc);
                     let dst_ty = func.locals[dloc.0 as usize].ty;
                     match rvalue {
+                        MirRvalue::ArenaSliceAlloc { len, .. } => {
+                            if let Some(liv) = operand_interval(&dom, len) {
+                                dom.known_container_len.insert(dloc, liv);
+                            }
+                        }
                         MirRvalue::Use(op) => {
                             if let Some(iv) = operand_interval(&dom, op) {
                                 dom.intervals.insert(dloc, iv);
@@ -173,9 +181,13 @@ pub fn prove_and_elide_checks(func: &mut MirFn, types: &TypeTable) -> ProofStats
                             }
                         }
                         MirRvalue::Len(place) => {
-                            // Live `buf<T>` / `Vec<T>` / slice length is guaranteed in `[0, CAP_LIMIT - 1]`!
+                            let known_iv = if place.proj.is_empty() {
+                                dom.known_container_len.get(&place.local).copied()
+                            } else {
+                                None
+                            };
                             dom.intervals
-                                .insert(dloc, Interval::new(0, CAP_LIMIT - 1));
+                                .insert(dloc, known_iv.unwrap_or(Interval::new(0, CAP_LIMIT - 1)));
                             if place.proj.is_empty() {
                                 if let Some(&prev_len) = dom.len_of_local.get(&place.local) {
                                     dom.diffs.add_leq(dloc, prev_len, 0);

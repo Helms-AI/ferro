@@ -45,6 +45,7 @@ pub struct TypedProgram {
     pub types: TypeTable,
     pub expr_types: HashMap<ExprId, TyId>,
     pub fn_sigs: HashMap<DefId, CheckedFnSig>,
+    pub const_types: HashMap<DefId, TyId>,
     pub struct_fields: HashMap<DefId, Vec<(String, TyId)>>,
     pub enum_variants: HashMap<DefId, Vec<(String, Vec<(Option<String>, TyId)>)>>,
     pub services: HashMap<String, ServiceDef>,
@@ -90,6 +91,7 @@ impl<'a> TypeChecker<'a> {
                 types: TypeTable::new(),
                 expr_types: HashMap::new(),
                 fn_sigs: HashMap::new(),
+                const_types: HashMap::new(),
                 struct_fields: HashMap::new(),
                 enum_variants: HashMap::new(),
                 services: HashMap::new(),
@@ -228,6 +230,12 @@ impl<'a> TypeChecker<'a> {
                         .derive_plans
                         .insert(def_id, expand_derives(&schema, &def.derives));
                 }
+            }
+            ItemKind::Const { name, ty, .. } => {
+                let cname = self.interner.resolve(*name).to_owned();
+                let def_id = DefId::from_canonical_name(&self.pkg_name, &self.cur_ns, &cname);
+                let cty = self.lower_type(*ty);
+                self.prog.const_types.insert(def_id, cty);
             }
             ItemKind::Fn(decl) => {
                 for g in &decl.sig.generics {
@@ -650,6 +658,9 @@ impl<'a> TypeChecker<'a> {
                     &seg_strs,
                     span,
                 ) {
+                    if let Some(&cty) = self.prog.const_types.get(&def_id) {
+                        return self.record_expr(expr_id, cty);
+                    }
                     if let Some(sig) = self.prog.fn_sigs.get(&def_id).cloned() {
                         let ps = sig.params.iter().map(|&(m, _, t)| (m, t)).collect();
                         let fty = self.prog.types.intern(Ty::Fn {
@@ -853,9 +864,9 @@ impl<'a> TypeChecker<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
-                ..
-            } => self.check_method_call(expr_id, *receiver, *method, args, span),
+            } => self.check_method_call(expr_id, *receiver, *method, type_args, args, span),
             ExprKind::Unary { op, expr: sub } => {
                 let st = self.check_expr(*sub, expected);
                 if *op == UnaryOp::Not {
@@ -1139,6 +1150,7 @@ impl<'a> TypeChecker<'a> {
                 let it = self.check_expr(*init, exp);
                 if let Some(e) = exp {
                     self.expect_unify(e, it, self.arena.stmts[sid].span);
+                    self.record_expr(*init, e);
                 }
                 let bind_ty = exp.unwrap_or(it);
                 self.bind_pattern(*pat, bind_ty);
@@ -1243,6 +1255,7 @@ impl<'a> TypeChecker<'a> {
         call_id: ExprId,
         receiver: ExprId,
         method: Sym,
+        type_args: &[TypeId],
         args: &[CallArg],
         span: Span,
     ) -> TyId {
@@ -1251,6 +1264,20 @@ impl<'a> TypeChecker<'a> {
         // Check static Service operation dispatch (`Scorer.score(...)`, `std.sys.Stdio.write_out(...)`)
         if let ExprKind::Path { segments, .. } = &self.arena.exprs[receiver].kind {
             let svc_name = join_syms(self.interner, segments);
+            if svc_name == "std.slice" && mname == "new" && args.len() == 2 {
+                let elem = type_args
+                    .first()
+                    .map(|&t| self.lower_type(t))
+                    .unwrap_or_else(|| self.prog.types.fresh_var());
+                let lt = self.check_expr(args[0].expr, Some(TypeTable::U64));
+                self.expect_unify(TypeTable::U64, lt, self.arena.exprs[args[0].expr].span);
+                let ft = self.check_expr(args[1].expr, Some(elem));
+                self.expect_unify(elem, ft, self.arena.exprs[args[1].expr].span);
+                return self.prog.types.intern(Ty::Slice { is_mut: false, elem });
+            }
+            if svc_name == "std.perf" && mname == "now_ns" {
+                return TypeTable::U64;
+            }
             if let Some(svc) = self.prog.services.get(&svc_name).cloned() {
                 self.require_service(&svc_name, span);
                 if let Some(layer_name) = self.lookup_provided_layer(&svc_name) {

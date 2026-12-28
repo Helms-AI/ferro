@@ -109,6 +109,8 @@ pub struct LibLlvm {
         *mut *mut c_char,
         *mut *mut c_void,
     ) -> c_int,
+    host_cpu: String,
+    host_features: String,
 }
 
 unsafe impl Send for LibLlvm {}
@@ -205,6 +207,15 @@ impl LibLlvm {
             ParseIrFn::Consumes(unsafe { load_sym(handle, "LLVMParseIRInContext") }?)
         };
 
+        let dispose_message: unsafe extern "C" fn(*mut c_char) =
+            unsafe { load_sym(handle, "LLVMDisposeMessage") }?;
+        let get_host_cpu: unsafe extern "C" fn() -> *mut c_char =
+            unsafe { load_sym(handle, "LLVMGetHostCPUName") }?;
+        let get_host_feat: unsafe extern "C" fn() -> *mut c_char =
+            unsafe { load_sym(handle, "LLVMGetHostCPUFeatures") }?;
+        let host_cpu = unsafe { take_llvm_msg(dispose_message, get_host_cpu(), "") };
+        let host_features = unsafe { take_llvm_msg(dispose_message, get_host_feat(), "") };
+
         Ok(Self {
             parse_ir,
             context_create: unsafe { load_sym(handle, "LLVMContextCreate") }?,
@@ -216,7 +227,7 @@ impl LibLlvm {
             get_buf_start: unsafe { load_sym(handle, "LLVMGetBufferStart") }?,
             get_buf_size: unsafe { load_sym(handle, "LLVMGetBufferSize") }?,
             dispose_module: unsafe { load_sym(handle, "LLVMDisposeModule") }?,
-            dispose_message: unsafe { load_sym(handle, "LLVMDisposeMessage") }?,
+            dispose_message,
             verify_module: unsafe { load_sym(handle, "LLVMVerifyModule") }?,
             set_target: unsafe { load_sym(handle, "LLVMSetTarget") }?,
             get_target_from_triple: unsafe { load_sym(handle, "LLVMGetTargetFromTriple") }?,
@@ -244,7 +255,17 @@ impl LibLlvm {
             emit_to_mem_buf: unsafe {
                 load_sym(handle, "LLVMTargetMachineEmitToMemoryBuffer")
             }?,
+            host_cpu,
+            host_features,
         })
+    }
+
+    pub fn host_cpu_name(&self) -> &str {
+        &self.host_cpu
+    }
+
+    pub fn host_cpu_features(&self) -> &str {
+        &self.host_features
     }
 
     /// Compiles textual LLVM IR directly in-memory to target object bytes (`.o` Mach-O / ELF / WasmObj).

@@ -54,6 +54,7 @@ impl Place {
 pub enum Operand {
     Copy(Place),
     Move(Place),
+    MutAddr(Place),
     ConstInt(i128, TyId),
     ConstFloat(f64, TyId),
     ConstBool(bool),
