@@ -1,0 +1,8 @@
+namespace ns_a
+
+pub fn run(x: u64) -> u64 {
+    let acc: u64 = x
+    acc += 7u64
+    acc -= 2u64
+    acc
+}

@@ -1,0 +1,26 @@
+namespace c03
+
+priv fn apply_fn(x: u64, f: fn(u64) -> u64) -> u64 {
+    f(x)
+}
+
+priv fn run_with_defer(mut log: Vec<u64>, early: bool) -> u64 {
+    defer { log.push(1u64) }
+    defer { log.push(2u64) }
+    if early {
+        log.push(10u64)
+        return 42u64
+    }
+    log.push(20u64)
+    99u64
+}
+
+test "c03_closures_and_lifo_defer" {
+    let factor: u64 = 5u64
+    let v: u64 = apply_fn(8u64) { n => n * factor }
+    assert v == 40u64
+    let log: Vec<u64> = []
+    let r: u64 = run_with_defer(mut log, true)
+    assert r == 42u64
+    assert log.len() == 3u64 && log[0] == 10u64 && log[1] == 2u64 && log[2] == 1u64
+}

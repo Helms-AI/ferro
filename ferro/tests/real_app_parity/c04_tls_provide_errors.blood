@@ -1,0 +1,42 @@
+namespace c04
+
+priv struct BadInput { msg: str }
+priv struct Overflow { max: u64 }
+
+priv service Scaler {
+    fn scale(x: u64) -> u64 fails { BadInput, Overflow }
+}
+
+priv layer Scaler.Mul(k: u64): Scaler {
+    fn scale(x: u64) -> u64 fails { BadInput, Overflow } {
+        if x == 0u64 { fail BadInput { msg: "zero" } }
+        if x > 1000u64 { fail Overflow { max: 1000u64 } }
+        x * k
+    }
+}
+
+priv fn compute(x: u64) -> u64 needs { Scaler } fails { BadInput, Overflow } {
+    Scaler.scale(x)?
+}
+
+test "c04_tls_errors_and_parameterized_provide" {
+    provide { Scaler.Mul(7u64) } {
+        let ok_v: u64 = compute(6u64) catch { _ => 0u64 }
+        assert ok_v == 42u64
+        let bad_msg: str = try {
+            let _ = compute(0u64)?
+            "ok"
+        } catch {
+            BadInput { msg } => msg,
+            Overflow { .. } => "ovf",
+        }
+        assert bad_msg == "zero"
+        let ovf_max: u64 = try {
+            compute(5000u64)?
+        } catch {
+            BadInput { .. } => 0u64,
+            Overflow { max } => max,
+        }
+        assert ovf_max == 1000u64
+    }
+}

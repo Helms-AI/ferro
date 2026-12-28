@@ -1,0 +1,11 @@
+namespace ns_b
+
+pub fn run(x: u64) -> u64 {
+    let i: u64 = 0u64
+    let sum: u64 = 0u64
+    loop {
+        if i >= x { break sum }
+        sum += i
+        i += 1u64
+    }
+}
