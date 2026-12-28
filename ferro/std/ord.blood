@@ -1,0 +1,31 @@
+// Ferro total ordering combinators, equality, and FNV-1a hashing (<= 27 prod LOC).
+namespace std.ord;
+
+@derive(Copy)
+pub struct Ordering { pub tag: u8 }
+
+pub fn less() -> Ordering { Ordering { tag: 0u8 } }
+pub fn equal() -> Ordering { Ordering { tag: 1u8 } }
+pub fn greater() -> Ordering { Ordering { tag: 2u8 } }
+
+pub fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { less() } else if a > b { greater() } else { equal() }
+}
+
+pub fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { less() } else if a > b { greater() } else { equal() }
+}
+
+pub fn then(o: Ordering, other: Ordering) -> Ordering { if o.tag == 1u8 { other } else { o } }
+pub fn reverse(o: Ordering) -> Ordering { Ordering { tag: 2u8 - o.tag } }
+pub fn eq(a: Ordering, b: Ordering) -> bool { a.tag == b.tag }
+
+@overflow(wrap)
+pub fn hash(v: Ordering) -> u64 { (14695981039346656037u64 ^ v.tag.to_u64()) * 1099511628211u64 }
+
+test "ord_combinators" {
+    assert eq(cmp_u64(1, 2), less()) && eq(cmp_u64(5, 5), equal()) && eq(cmp_u64(9, 3), greater())
+    assert eq(cmp_i64(-5, 2), less()) && eq(reverse(less()), greater()) && eq(reverse(equal()), equal())
+    assert eq(then(equal(), greater()), greater()) && eq(then(less(), greater()), less())
+    assert hash(less()) != hash(equal()) && hash(equal()) != hash(greater())
+}

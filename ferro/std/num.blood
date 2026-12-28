@@ -1,0 +1,180 @@
+// Ferro numeric limits, checked/saturating arithmetic, integer math, float canonical hashing & parsing (<= 493 prod LOC).
+namespace std.num;
+
+pub const U8_MAX: u8 = 255u8
+pub const U16_MAX: u16 = 65535u16
+pub const U32_MAX: u32 = 4294967295u32
+pub const U64_MAX: u64 = 18446744073709551615u64
+pub const I64_MAX: i64 = 9223372036854775807i64
+pub const FNV_BASIS: u64 = 14695981039346656037u64
+pub const FNV_PRIME: u64 = 1099511628211u64
+
+@derive(Copy)
+pub struct DivByZero {}
+
+pub fn checked_add_u64(a: u64, b: u64) -> u64 fails { Overflow } {
+    if a > U64_MAX - b { fail Overflow {} }
+    a + b
+}
+
+pub fn checked_sub_u64(a: u64, b: u64) -> u64 fails { Overflow } {
+    if a < b { fail Overflow {} }
+    a - b
+}
+
+pub fn checked_mul_u64(a: u64, b: u64) -> u64 fails { Overflow } {
+    if b != 0u64 && a > U64_MAX / b { fail Overflow {} }
+    a * b
+}
+
+pub fn checked_div_u64(a: u64, b: u64) -> u64 fails { DivByZero } {
+    if b == 0u64 { fail DivByZero {} }
+    a / b
+}
+
+pub fn checked_rem_u64(a: u64, b: u64) -> u64 fails { DivByZero } {
+    if b == 0u64 { fail DivByZero {} }
+    a % b
+}
+
+pub fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if a > U64_MAX - b { U64_MAX } else { a + b }
+}
+
+pub fn saturating_sub_u64(a: u64, b: u64) -> u64 {
+    if a < b { 0u64 } else { a - b }
+}
+
+pub fn saturating_mul_u64(a: u64, b: u64) -> u64 {
+    if b != 0u64 && a > U64_MAX / b { U64_MAX } else { a * b }
+}
+
+pub fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+pub fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 requires lo <= hi {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+pub fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 requires lo <= hi {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn abs_i64(x: i64) -> i64 { if x < 0i64 { 0i64 - x } else { x } }
+
+pub fn div_ceil_u64(a: u64, b: u64) -> u64 requires b > 0u64 {
+    let q: u64 = a / b
+    if a % b == 0u64 { q } else { q + 1u64 }
+}
+
+pub fn is_power_of_two(x: u64) -> bool { x != 0u64 && (x & (x - 1u64)) == 0u64 }
+
+@overflow(wrap)
+pub fn next_power_of_two(x0: u64) -> u64 {
+    if x0 <= 1u64 { return 1u64 }
+    let x: u64 = x0 - 1u64
+    x = x | (x >> 1); x = x | (x >> 2); x = x | (x >> 4)
+    x = x | (x >> 8); x = x | (x >> 16); x = x | (x >> 32)
+    x + 1u64
+}
+
+pub fn isqrt_u64(n: u64) -> u64 {
+    if n < 2u64 { return n }
+    let x: u64 = n
+    let y: u64 = (x + 1u64) >> 1
+    while y < x {
+        x = y
+        y = (x + n / x) >> 1
+    }
+    x
+}
+
+pub fn gcd_u64(a0: u64, b0: u64) -> u64 {
+    let a: u64 = a0
+    let b: u64 = b0
+    while b != 0u64 {
+        let r: u64 = a % b
+        a = b
+        b = r
+    }
+    a
+}
+
+pub fn lcm_u64(a: u64, b: u64) -> u64 {
+    if a == 0u64 || b == 0u64 { 0u64 } else { (a / gcd_u64(a, b)) * b }
+}
+
+pub fn non_zero_u64(v: u64) -> u64 fails { Malformed } {
+    if v == 0u64 { fail Malformed {} }
+    v
+}
+
+pub fn non_max_u64(v: u64) -> u64 fails { Malformed } {
+    if v == U64_MAX { fail Malformed {} }
+    v
+}
+
+pub fn canonical_f64_bits(b: u64) -> u64 {
+    let sign: u64 = 0x8000000000000000u64
+    let inf: u64 = 0x7ff0000000000000u64
+    let qnan: u64 = 0x7ff8000000000000u64
+    let mag: u64 = b & (sign - 1u64)
+    if mag > inf { qnan } else if b == sign { 0u64 } else { b }
+}
+
+pub fn hash_f64(v: f64) -> u64 {
+    let bits: u64 = canonical_f64_bits(v.to_bits())
+    bits ^ (bits >> 32)
+}
+
+pub fn parse_decimal_u64(s: str) -> u64 fails { Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail Malformed {} }
+    let acc: u64 = 0
+    for i in 0..n {
+        let ch: u8 = s.byte(i)
+        if ch < 48u8 || ch > 57u8 { fail Malformed {} }
+        let d: u64 = (ch - 48u8).to_u64()
+        if acc > (U64_MAX - d) / 10u64 { fail Malformed {} }
+        acc = acc * 10u64 + d
+    }
+    acc
+}
+
+test "num_checked_and_saturating" {
+    let ok_add: u64 = try { checked_add_u64(10, 20)? } catch { _ => 0 }
+    let ov_add: u64 = try { checked_add_u64(U64_MAX, 1)? } catch { _ => 77 }
+    let ov_sub: u64 = try { checked_sub_u64(3, 5)? } catch { _ => 88 }
+    let ov_mul: u64 = try { checked_mul_u64(U64_MAX, 2)? } catch { _ => 99 }
+    let dz: u64 = try { checked_div_u64(10, 0)? } catch { _ => 55 }
+    let rm: u64 = try { checked_rem_u64(17, 5)? } catch { _ => 0 }
+    assert ok_add == 30 && ov_add == 77 && ov_sub == 88 && ov_mul == 99 && dz == 55 && rm == 2
+    assert saturating_add_u64(U64_MAX - 2, 9) == U64_MAX
+    assert saturating_sub_u64(5, 9) == 0 && saturating_mul_u64(U64_MAX, 3) == U64_MAX
+}
+
+test "num_integer_math_and_clamps" {
+    assert isqrt_u64(0) == 0 && isqrt_u64(1) == 1 && isqrt_u64(15) == 3 && isqrt_u64(16) == 4
+    assert isqrt_u64(1000000000000) == 1000000
+    assert gcd_u64(48, 18) == 6 && lcm_u64(12, 18) == 36
+    assert is_power_of_two(64) && !is_power_of_two(0) && !is_power_of_two(63)
+    assert next_power_of_two(1) == 1 && next_power_of_two(17) == 32 && div_ceil_u64(10, 3) == 4
+    assert clamp_u64(15, 0, 10) == 10 && clamp_i64(-20, -10, 10) == -10 && abs_i64(-42) == 42
+}
+
+test "num_float_hash_nonzero_and_parse" {
+    let pz: f64 = 0.0
+    let nz: f64 = std.f64.from_bits(0x8000000000000000u64)
+    assert hash_f64(pz) == hash_f64(nz)
+    let nan1: f64 = std.f64.from_bits(0x7ff8000000000001u64)
+    let nan2: f64 = std.f64.from_bits(0xfff8000000001234u64)
+    assert hash_f64(nan1) == hash_f64(nan2)
+    let p_ok: u64 = try { parse_decimal_u64("123456789")? } catch { _ => 0 }
+    let p_bad: u64 = try { parse_decimal_u64("12x4")? } catch { _ => 999 }
+    let nz_bad: u64 = try { non_zero_u64(0)? } catch { _ => 11 }
+    let nm_bad: u64 = try { non_max_u64(U64_MAX)? } catch { _ => 22 }
+    assert p_ok == 123456789 && p_bad == 999 && nz_bad == 11 && nm_bad == 22
+}

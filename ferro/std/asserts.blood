@@ -1,0 +1,45 @@
+// Ferro test assertion service & structured failure message framing (<= 44 prod LOC).
+namespace std.asserts;
+
+pub service Asserts {
+    fn check(site: u64, ok: bool)
+}
+
+pub layer RecordAsserts: Asserts {
+    fn check(site: u64, ok: bool) {
+        let _s: u64 = site
+        assert ok
+    }
+}
+
+pub fn fail_msg_tag(label: str) -> str {
+    let body: str = if label.len() == 0u64 { "assertion failed" } else { label }
+    "\x1eBLOOD_FAIL_MSG_V1\x1f${body}\x1e"
+}
+
+pub fn assert_msg_tag(ok: bool, label: str) -> str {
+    if ok { "" } else { fail_msg_tag(label) }
+}
+
+pub fn assert_eq_u64(got: u64, want: u64) needs { Asserts } {
+    Asserts.check(1u64, got == want)
+}
+
+pub fn assert_eq_str(got: str, want: str) needs { Asserts } {
+    Asserts.check(2u64, got == want)
+}
+
+pub fn expect_at(got: str, content: str, site: u64) needs { Asserts } {
+    Asserts.check(site, got == content)
+}
+
+test "asserts_service_and_framing" {
+    provide { RecordAsserts } {
+        assert_eq_u64(123u64, 123u64)
+        assert_eq_str("ferro", "ferro")
+        expect_at("ok", "ok", 42u64)
+    }
+    assert assert_msg_tag(true, "unused") == ""
+    let framed: str = assert_msg_tag(false, "boom")
+    assert framed.len() > 20u64
+}

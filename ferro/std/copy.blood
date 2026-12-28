@@ -1,0 +1,5 @@
+// Ferro core bitwise copy & ambient Unsafe marker surface (<= 4 prod LOC).
+namespace std.copy;
+pub service Unsafe {}
+pub fn bitwise_copy_u64(x: u64) -> u64 { x }
+test "copy_marker" { assert bitwise_copy_u64(0xdeadbeef) == 0xdeadbeef }
