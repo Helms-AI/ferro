@@ -6,7 +6,7 @@ pub fn print_help() {
     std.sys.Stdio.write_out("Usage: ferro <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  check <path>                              Parse, resolve & type-check .ferro/.blood sources\n")
-    std.sys.Stdio.write_out("  build <path> [-o <out>] [--emit-llvm <f>] Compile .ferro/.blood to native binary via POSIX-libc LLVM IR\n")
+    std.sys.Stdio.write_out("  build <path> [-o <out>] [--target <t>] [--emit-llvm <f>] Compile .ferro/.blood to native/cross target\n")
     std.sys.Stdio.write_out("  run <path>                                Compile and run a .ferro/.blood program\n")
     std.sys.Stdio.write_out("  test <path> [-k <filter>]                 Compile and execute embedded test blocks\n")
     std.sys.Stdio.write_out("  fmt [--check] <file.ferro>                Verify/format .ferro/.blood source\n")
@@ -14,6 +14,14 @@ pub fn print_help() {
     std.sys.Stdio.write_out("  ratchet [--metric]                        Differential parity, <=50% LOC & speed gate\n")
     std.sys.Stdio.write_out("  real-app-ratchet [--metric]               24-check unmodified easyracer + llm-gateway parity gate\n")
     std.sys.Stdio.write_out("  loc                                       Measure pure-Ferro & bootstrap LOC\n")
+}
+
+pub fn parse_target_arg(t: str) -> i32 {
+    if t == "macos-arm64" || t == "aarch64-apple-darwin" || t == "arm64-apple-darwin" { return TGT_MACOS_ARM64.to_i32() }
+    if t == "linux-x86_64" || t == "x86_64-unknown-linux-gnu" { return TGT_LINUX_X64.to_i32() }
+    if t == "linux-aarch64" || t == "aarch64-unknown-linux-gnu" { return TGT_LINUX_ARM64.to_i32() }
+    if t == "wasm32" || t == "wasm32-unknown-unknown" { return TGT_WASM32.to_i32() }
+    -1i32
 }
 
 pub fn main() -> u8 {
@@ -66,6 +74,7 @@ pub fn main() -> u8 {
         let target: str = "."
         let out_path: str = "a.out"
         let emit_ll: str = ""
+        let tgt_id: u8 = TGT_MACOS_ARM64
         let i: u64 = 2u64
         while i < argc {
             let a: str = std.sys.Env.raw_arg(i)
@@ -75,6 +84,24 @@ pub fn main() -> u8 {
             } else if a == "--emit-llvm" && i + 1u64 < argc {
                 emit_ll = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
+            } else if a == "--target" && i + 1u64 < argc {
+                let ts: str = std.sys.Env.raw_arg(i + 1u64)
+                let tid: i32 = parse_target_arg(ts)
+                if tid < 0i32 {
+                    std.sys.Stdio.write_err("ferro build: unknown --target `${ts}`\n")
+                    return 1u8
+                }
+                tgt_id = tid.to_u8()
+                i = i + 2u64
+            } else if a.starts_with("--target=") {
+                let ts: str = str_slice(a, 9u64, a.len())
+                let tid: i32 = parse_target_arg(ts)
+                if tid < 0i32 {
+                    std.sys.Stdio.write_err("ferro build: unknown --target `${ts}`\n")
+                    return 1u8
+                }
+                tgt_id = tid.to_u8()
+                i = i + 1u64
             } else if a == "--release" || a == "--dev" {
                 i = i + 1u64
             } else {
@@ -82,7 +109,7 @@ pub fn main() -> u8 {
                 i = i + 1u64
             }
         }
-        return cmd_build(target, out_path, emit_ll, false, "")
+        return cmd_build(target, out_path, emit_ll, false, "", tgt_id)
     }
     if cmd == "run" {
         let target: str = "."
