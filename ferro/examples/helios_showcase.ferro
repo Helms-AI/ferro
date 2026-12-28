@@ -1,0 +1,674 @@
+// ============================================================================
+// HELIOS — Advanced Pure-Blood Systems, Telemetry & Physics Showcase
+// ============================================================================
+// Demonstrates Blood's signature superpowers in one zero-GC native program:
+//   1. Typed Capabilities (`service` / `layer` / `provide` / `needs`) — zero vtables
+//   2. Algebraic Error Rows (`fails` / `?` / `try` / `catch`) — zero unwind overhead
+//   3. Stack-Scoped Bump `Arena` (`provide { Arena }`) + 12-variant AST `enum` fold
+//   4. Zero-Copy 1,000,000-Row Telemetry Analytics + SIMD `validate_utf8` + SWAR hash
+//   5. Hardware-Speed Cryptographic Attestation (`blake3` + `sha256` on 16 MiB)
+//   6. Double-Precision Symplectic N-Body Physics (2,000,000 steps) & 2D Particle Grid
+//   7. Compiler-Proven Pure Unit Tests (`TestTier::Pure` -> 0 ms repeat cache hits)
+//
+// Run:
+//   ferro check ferro/examples/helios_showcase.blood
+//   ferro test  ferro/examples/helios_showcase.blood
+//   ferro run --release ferro/examples/helios_showcase.blood
+// ============================================================================
+namespace examples.helios_showcase;
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325u64
+const FNV_PRIME: u64 = 0x100000001b3u64
+
+@overflow(wrap)
+priv fn mix64(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    x = (x ^ (x >> 27u64)) * 0x94d049bb133111ebu64
+    x ^ (x >> 31u64)
+}
+
+@overflow(wrap)
+priv fn fold64(acc: u64, x: u64) -> u64 {
+    (acc ^ x) * FNV_PRIME
+}
+
+@overflow(wrap)
+priv fn lcg_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+// ============================================================================
+// STAGE 1: Typed Capabilities (`service`/`layer`) & Algebraic Error Rows (`fails`)
+// ============================================================================
+// Zero heap vtables: `provide { ExchangeRisk }` monomorphizes `RiskPolicy`
+// statically into direct inlined instructions. `fails { FrameErr }` compiles to
+// an inline discriminant flag with zero C++ exceptions or stack unwinding.
+
+pub service RiskPolicy {
+    fn score_order(acc: u64, price_ticks: u64, qty: u64) -> u64
+    fn max_notional() -> u64
+}
+
+pub layer ExchangeRisk: RiskPolicy {
+    let salt: u64 = 0x9e3779b97f4a7c15u64
+    let cap: u64 = 50000000u64
+    fn score_order(acc: u64, price_ticks: u64, qty: u64) -> u64 {
+        risk_mix(acc, price_ticks, qty, salt)
+    }
+    fn max_notional() -> u64 { cap }
+}
+
+@overflow(wrap)
+priv fn risk_mix(acc: u64, price: u64, qty: u64, salt: u64) -> u64 {
+    let t: u64 = (acc ^ (price * salt + qty)) + 0x517cc1b727220a95u64
+    (t ^ (t >> 27u64)) * 0x94d049bb133111ebu64
+}
+
+@derive(Copy)
+pub enum FrameErr {
+    BadChecksum { seq: u32 },
+    StaleEpoch { delta: u32 },
+    LimitBreach { notional: u64 },
+}
+
+@overflow(wrap)
+priv fn validate_frame_depth(depth: u32, acc: u64, cap: u64, seq: u32, reject: bool) -> u64 fails { FrameErr } {
+    if depth == 0u32 {
+        let price: u64 = 1000u64 + (acc & 4095u64)
+        let qty: u64 = 1u64 + ((acc >> 12u64) & 511u64)
+        if reject {
+            let kind: u32 = seq % 3u32
+            if kind == 0u32 { fail FrameErr.BadChecksum { seq: seq } }
+            else if kind == 1u32 { fail FrameErr.StaleEpoch { delta: (seq & 63u32) + 1u32 } }
+            else { fail FrameErr.LimitBreach { notional: price * qty + cap } }
+        }
+        let notional: u64 = price * qty
+        if notional > cap {
+            fail FrameErr.LimitBreach { notional: notional }
+        }
+        (acc ^ (notional * 0x9e3779b97f4a7c15u64)) * FNV_PRIME
+    } else {
+        let d: u64 = depth.to_u64()
+        let next_acc: u64 = (acc + d * 0x517cc1b7u64) ^ (acc >> 13u64)
+        let inner: u64 = validate_frame_depth(depth - 1u32, next_acc, cap, seq, reject)?
+        (inner ^ next_acc) + d * FNV_PRIME
+    }
+}
+
+@derive(Copy)
+pub struct Stage1Out {
+    pub checksum: u64,
+    pub accepted: u64,
+    pub rejected: u64,
+}
+
+@overflow(wrap)
+priv fn run_risk_loop(n_frames: u64) -> Stage1Out needs { RiskPolicy } {
+    let acc: u64 = FNV_OFFSET
+    let accepted: u64 = 0u64
+    let rejected: u64 = 0u64
+    let cap: u64 = RiskPolicy.max_notional()
+    for i in 0..n_frames {
+        let scored: u64 = RiskPolicy.score_order(acc, 1000u64 + (i & 4095u64), 1u64 + (i & 63u64))
+        let is_bad: bool = (i % 40u64) == 0u64
+        let val: u64 = try {
+            let res: u64 = validate_frame_depth(6u32, scored, cap, i.to_u32(), is_bad)?
+            accepted = accepted + 1u64
+            res
+        } catch {
+            FrameErr.BadChecksum { seq } => { rejected = rejected + 1u64; seq.to_u64() ^ 0x1111u64 }
+            FrameErr.StaleEpoch { delta } => { rejected = rejected + 1u64; delta.to_u64() ^ 0x2222u64 }
+            FrameErr.LimitBreach { notional } => { rejected = rejected + 1u64; notional ^ 0x3333u64 }
+        }
+        acc = fold64(acc, val)
+    }
+    Stage1Out { checksum: acc, accepted: accepted, rejected: rejected }
+}
+
+@overflow(wrap)
+pub fn run_stage1_risk_pipeline(n_frames: u64) -> Stage1Out {
+    provide { ExchangeRisk } { run_risk_loop(n_frames) }
+}
+
+// ============================================================================
+// STAGE 2: Zero-GC Stack-Scoped `Arena` + Algebraic Pricing-Rule AST Folding
+// ============================================================================
+// Allocates 60,000 typed AST nodes in a stack-scoped TLS bump arena (`provide { Arena }`),
+// folds all expression subtrees bottom-up via exhaustive pattern matching, and reclaims
+// the entire arena in O(1) on scope exit with zero GC pause or allocator lock traffic.
+
+@derive(Copy)
+pub enum RuleNode {
+    ConstInt { v: i64 },
+    ConstBool { b: bool },
+    Add { a: u32, b: u32 },
+    Sub { a: u32, b: u32 },
+    Mul { a: u32, b: u32 },
+    Xor { a: u32, b: u32 },
+    Neg { a: u32 },
+    Abs { a: u32 },
+    CmpLt { a: u32, b: u32 },
+    Select { cond: u32, t: u32, e: u32 },
+    Clamp { x: u32, lo: i64, hi: i64 },
+    FeeScale { x: u32, bps: i64 },
+}
+
+@overflow(wrap)
+pub fn run_stage2_arena_ast(n_nodes: u64) -> u64 {
+    provide { Arena } {
+        let ast: [RuleNode] = std.slice.new<RuleNode>(n_nodes, RuleNode.ConstInt { v: 0i64 })
+        let vals: [i64] = std.slice.new<i64>(n_nodes, 0i64)
+        let rng: u64 = 0x123456789abcdef0u64
+
+        // Construct a DAG of 60,000 typed pricing rules in the stack-scoped Arena
+        for i in 0..n_nodes {
+            rng = lcg_next(rng)
+            let r: u64 = rng >> 32u64
+            if i < 64u64 {
+                if (i & 7u64) == 0u64 {
+                    ast[i] = RuleNode.ConstBool { b: (r & 1u64) != 0u64 }
+                } else {
+                    ast[i] = RuleNode.ConstInt { v: ((r & 4095u64).to_i64()) - 2048i64 }
+                }
+            } else {
+                let a: u32 = (r % i).to_u32()
+                let b: u32 = ((r >> 11u64) % i).to_u32()
+                let c: u32 = ((r >> 22u64) % i).to_u32()
+                let op: u64 = r % 10u64
+                if op == 0u64 { ast[i] = RuleNode.Add { a: a, b: b } }
+                else if op == 1u64 { ast[i] = RuleNode.Sub { a: a, b: b } }
+                else if op == 2u64 { ast[i] = RuleNode.Mul { a: a, b: b } }
+                else if op == 3u64 { ast[i] = RuleNode.Xor { a: a, b: b } }
+                else if op == 4u64 { ast[i] = RuleNode.Neg { a: a } }
+                else if op == 5u64 { ast[i] = RuleNode.Abs { a: a } }
+                else if op == 6u64 { ast[i] = RuleNode.CmpLt { a: a, b: b } }
+                else if op == 7u64 { ast[i] = RuleNode.Select { cond: c, t: a, e: b } }
+                else if op == 8u64 { ast[i] = RuleNode.Clamp { x: a, lo: -50000i64, hi: 50000i64 } }
+                else { ast[i] = RuleNode.FeeScale { x: a, bps: 25i64 } }
+            }
+        }
+
+        // Single bottom-up pass: exhaustive algebraic `match` + constant evaluation
+        let acc: u64 = FNV_OFFSET
+        for i in 0..n_nodes {
+            let v: i64 = match ast[i] {
+                .ConstInt { v } => v,
+                .ConstBool { b } => if b { 1i64 } else { 0i64 },
+                .Add { a, b } => vals[a.to_u64()] + vals[b.to_u64()],
+                .Sub { a, b } => vals[a.to_u64()] - vals[b.to_u64()],
+                .Mul { a, b } => (vals[a.to_u64()] & 0xffffi64) * (vals[b.to_u64()] & 0xffffi64),
+                .Xor { a, b } => vals[a.to_u64()] ^ vals[b.to_u64()],
+                .Neg { a } => 0i64 - vals[a.to_u64()],
+                .Abs { a } => { let x: i64 = vals[a.to_u64()]; if x < 0i64 { 0i64 - x } else { x } },
+                .CmpLt { a, b } => if vals[a.to_u64()] < vals[b.to_u64()] { 1i64 } else { 0i64 },
+                .Select { cond, t, e } => if (vals[cond.to_u64()] & 1i64) != 0i64 { vals[t.to_u64()] } else { vals[e.to_u64()] },
+                .Clamp { x, lo, hi } => {
+                    let xv: i64 = vals[x.to_u64()]
+                    if xv < lo { lo } else if xv > hi { hi } else { xv }
+                },
+                .FeeScale { x, bps } => (vals[x.to_u64()] * bps) / 10000i64,
+            }
+            vals[i] = v
+            acc = fold64(acc, v.to_u64())
+        }
+        acc
+    }
+}
+
+// ============================================================================
+// STAGE 3: Zero-Copy 1,000,000-Row Streaming Telemetry Engine (1BRC-Style)
+// ============================================================================
+// Synthesizes 1,000,000 ASCII telemetry rows (~13.5 MiB), validates UTF-8 via SIMD,
+// and aggregates per-station min/max/sum/count in one zero-allocation byte pass
+// using SWAR-packed u64 station keys and an open-addressed 256-slot hash table.
+
+const N_STATIONS: u64 = 64u64
+const HT_CAP: u64 = 256u64
+const HT_MASK: u64 = 255u64
+
+@overflow(wrap)
+priv fn station_packed_key(sid: u64) -> u64 {
+    let slen: u64 = 4u64 + (sid & 3u64)
+    let b0: u64 = 65u64 + (sid / 16u64)
+    let b1: u64 = 97u64 + (sid & 15u64)
+    let b2: u64 = 48u64 + (sid / 10u64)
+    let b3: u64 = 48u64 + (sid % 10u64)
+    let key: u64 = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+    if slen >= 5u64 { key = key | ((97u64 + ((sid * 3u64) % 26u64)) << 32u64) }
+    if slen >= 6u64 { key = key | ((97u64 + ((sid * 7u64) % 26u64)) << 40u64) }
+    if slen >= 7u64 { key = key | ((97u64 + ((sid * 11u64) % 26u64)) << 48u64) }
+    key | (slen << 56u64)
+}
+
+@overflow(wrap)
+priv fn generate_telemetry_stream(n_rows: u64) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(n_rows * 15u64)
+    let rng: u64 = 0xfeedfacecafebeefu64
+    for _r in 0..n_rows {
+        rng = lcg_next(rng)
+        let sid: u64 = (rng >> 32u64) & 63u64
+        let key: u64 = station_packed_key(sid)
+        let slen: u64 = key >> 56u64
+        for k in 0..slen {
+            out.push_byte(((key >> (k * 8u64)) & 255u64).to_u8())
+        }
+        out.push_byte(59u8) // ';'
+        let raw_t: u64 = (rng >> 16u64) % 1999u64
+        let temp: i64 = raw_t.to_i64() - 999i64
+        let mag: u64 = if temp < 0i64 {
+            out.push_byte(45u8) // '-'
+            (0i64 - temp).to_u64()
+        } else {
+            temp.to_u64()
+        }
+        let whole: u64 = mag / 10u64
+        let frac: u64 = mag % 10u64
+        if whole >= 10u64 { out.push_byte((48u64 + (whole / 10u64)).to_u8()) }
+        out.push_byte((48u64 + (whole % 10u64)).to_u8())
+        out.push_byte(46u8) // '.'
+        out.push_byte((48u64 + frac).to_u8())
+        out.push_byte(10u8) // '\n'
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Stage3Out {
+    pub checksum: u64,
+    pub rows: u64,
+    pub stations_seen: u64,
+    pub utf8_valid: bool,
+}
+
+@overflow(wrap)
+pub fn run_stage3_stream_analytics(raw: [u8]) -> Stage3Out {
+    let utf8_ok: bool = try {
+        std.bytes.validate_utf8(raw)?
+        true
+    } catch {
+        _ => false
+    }
+
+    provide { Arena } {
+        let ht_keys: [u64] = std.slice.new<u64>(HT_CAP, 0u64)
+        let ht_min: [i64] = std.slice.new<i64>(HT_CAP, 999999i64)
+        let ht_max: [i64] = std.slice.new<i64>(HT_CAP, -999999i64)
+        let ht_sum: [i64] = std.slice.new<i64>(HT_CAP, 0i64)
+        let ht_cnt: [u64] = std.slice.new<u64>(HT_CAP, 0u64)
+
+        let n: u64 = raw.len()
+        let i: u64 = 0u64
+        let rows: u64 = 0u64
+
+        while i < n {
+            // Pack station name bytes into one u64 key while scanning to ';'
+            let key: u64 = 0u64
+            let slen: u64 = 0u64
+            while i < n && raw[i] != 59u8 {
+                key = key | (raw[i].to_u64() << (slen * 8u64))
+                slen = slen + 1u64
+                i = i + 1u64
+            }
+            key = key | (slen << 56u64)
+            i = i + 1u64 // skip ';'
+
+            // Branchless-friendly fixed-point decimal parse: -?[0-9]{1,2}.[0-9]\n
+            let neg: bool = raw[i] == 45u8
+            if neg { i = i + 1u64 }
+            let v: i64 = (raw[i] - 48u8).to_i64()
+            i = i + 1u64
+            if raw[i] != 46u8 {
+                v = v * 10i64 + (raw[i] - 48u8).to_i64()
+                i = i + 1u64
+            }
+            i = i + 1u64 // skip '.'
+            v = v * 10i64 + (raw[i] - 48u8).to_i64()
+            i = i + 2u64 // skip frac digit + '\n'
+            let temp: i64 = if neg { 0i64 - v } else { v }
+
+            // Open-addressed hash probe with fast multiplicative mixing
+            let slot: u64 = ((key * 0x9e3779b97f4a7c15u64) >> 56u64) & HT_MASK
+            while ht_keys[slot] != 0u64 && ht_keys[slot] != key {
+                slot = (slot + 1u64) & HT_MASK
+            }
+            if ht_keys[slot] == 0u64 {
+                ht_keys[slot] = key
+                ht_min[slot] = temp
+                ht_max[slot] = temp
+                ht_sum[slot] = temp
+                ht_cnt[slot] = 1u64
+            } else {
+                if temp < ht_min[slot] { ht_min[slot] = temp }
+                if temp > ht_max[slot] { ht_max[slot] = temp }
+                ht_sum[slot] = ht_sum[slot] + temp
+                ht_cnt[slot] = ht_cnt[slot] + 1u64
+            }
+            rows = rows + 1u64
+        }
+
+        let acc: u64 = FNV_OFFSET
+        let stations: u64 = 0u64
+        for s in 0..HT_CAP {
+            if ht_keys[s] != 0u64 {
+                stations = stations + 1u64
+                acc = fold64(acc, ht_keys[s])
+                acc = fold64(acc, ht_min[s].to_u64())
+                acc = fold64(acc, ht_max[s].to_u64())
+                acc = fold64(acc, ht_sum[s].to_u64())
+                acc = fold64(acc, ht_cnt[s])
+            }
+        }
+        Stage3Out { checksum: acc, rows: rows, stations_seen: stations, utf8_valid: utf8_ok }
+    }
+}
+
+// ============================================================================
+// STAGE 4: Cryptographic Attestation (16 MiB BLAKE3 + SHA-256 + Hex)
+// ============================================================================
+
+@overflow(wrap)
+priv fn digest_to_u64(d: [u8; 32]) -> u64 {
+    let s: u64 = 0u64
+    for i in 0..32u64 { s = s * 257u64 + d[i].to_u64() }
+    s
+}
+
+priv fn digest_hex_prefix(d: [u8; 32]) -> str {
+    let b: Bytes = Bytes.with_capacity(16u64)
+    for i in 0..16u64 { b.push_byte(d[i]) }
+    std.enc.hex_str(b.view_of())
+}
+
+// ============================================================================
+// STAGE 5: Symplectic Orbital N-Body Physics (f64, 2,000,000 Timesteps)
+// ============================================================================
+
+@derive(Copy)
+pub struct Body {
+    pub x: f64, pub y: f64, pub z: f64,
+    pub vx: f64, pub vy: f64, pub vz: f64,
+    pub mass: f64,
+}
+
+const NBODY_DT: f64 = 0.01
+const NBODY_PI: f64 = 3.141592653589793
+const SOLAR_MASS: f64 = 4.0 * NBODY_PI * NBODY_PI
+const DAYS_PER_YEAR: f64 = 365.24
+
+priv fn init_solar_system() -> [Body; 5] {
+    let b: [Body; 5] = [Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR_MASS }; 5]
+    b[1] = Body { x: 4.841431442464721, y: -1.1603200440274284, z: -0.10362204447112311, vx: 0.001660076642744037 * DAYS_PER_YEAR, vy: 0.007699011184197404 * DAYS_PER_YEAR, vz: -6.90460016972063e-5 * DAYS_PER_YEAR, mass: 0.0009547919384243266 * SOLAR_MASS }
+    b[2] = Body { x: 8.34336671824458, y: 4.124798564124305, z: -0.4035234171143214, vx: -0.002767425107268624 * DAYS_PER_YEAR, vy: 0.004998528012349172 * DAYS_PER_YEAR, vz: 2.3041729757376393e-5 * DAYS_PER_YEAR, mass: 0.0002858859806661308 * SOLAR_MASS }
+    b[3] = Body { x: 12.894369562139131, y: -15.111151401698631, z: -0.22330757889265573, vx: 0.002964601375647616 * DAYS_PER_YEAR, vy: 0.0023784717395948095 * DAYS_PER_YEAR, vz: -2.9658956854023756e-5 * DAYS_PER_YEAR, mass: 4.366244043351563e-5 * SOLAR_MASS }
+    b[4] = Body { x: 15.379697114850917, y: -25.919314609987964, z: 0.17925877295037118, vx: 0.0026806777249038932 * DAYS_PER_YEAR, vy: 0.001628241700382423 * DAYS_PER_YEAR, vz: -9.515922545197159e-5 * DAYS_PER_YEAR, mass: 5.1513890204661145e-5 * SOLAR_MASS }
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let pz: f64 = 0.0
+    for i in 0..5u64 {
+        px = px + b[i].vx * b[i].mass
+        py = py + b[i].vy * b[i].mass
+        pz = pz + b[i].vz * b[i].mass
+    }
+    b[0].vx = -px / SOLAR_MASS
+    b[0].vy = -py / SOLAR_MASS
+    b[0].vz = -pz / SOLAR_MASS
+    b
+}
+
+priv fn solar_energy(b: [Body; 5]) -> f64 {
+    let e: f64 = 0.0
+    for i in 0..5u64 {
+        e = e + 0.5 * b[i].mass * (b[i].vx * b[i].vx + b[i].vy * b[i].vy + b[i].vz * b[i].vz)
+        for j in (i + 1u64)..5u64 {
+            let dx: f64 = b[i].x - b[j].x
+            let dy: f64 = b[i].y - b[j].y
+            let dz: f64 = b[i].z - b[j].z
+            e = e - b[i].mass * b[j].mass / (dx * dx + dy * dy + dz * dz).sqrt()
+        }
+    }
+    e
+}
+
+@derive(Copy)
+pub struct NBodyOut {
+    pub checksum: u64,
+    pub energy_drift_ppm: u64,
+    pub conserved: bool,
+}
+
+pub fn run_stage5_nbody(steps: u64) -> NBodyOut {
+    let b: [Body; 5] = init_solar_system()
+    let e0: f64 = solar_energy(b)
+    for _s in 0..steps {
+        for i in 0..5u64 {
+            for j in (i + 1u64)..5u64 {
+                let dx: f64 = b[i].x - b[j].x
+                let dy: f64 = b[i].y - b[j].y
+                let dz: f64 = b[i].z - b[j].z
+                let d2: f64 = dx * dx + dy * dy + dz * dz
+                let mag: f64 = NBODY_DT / (d2 * d2.sqrt())
+                let mi: f64 = b[i].mass
+                let mj: f64 = b[j].mass
+                b[i].vx = b[i].vx - dx * mj * mag
+                b[i].vy = b[i].vy - dy * mj * mag
+                b[i].vz = b[i].vz - dz * mj * mag
+                b[j].vx = b[j].vx + dx * mi * mag
+                b[j].vy = b[j].vy + dy * mi * mag
+                b[j].vz = b[j].vz + dz * mi * mag
+            }
+        }
+        for k in 0..5u64 {
+            b[k].x = b[k].x + NBODY_DT * b[k].vx
+            b[k].y = b[k].y + NBODY_DT * b[k].vy
+            b[k].z = b[k].z + NBODY_DT * b[k].vz
+        }
+    }
+    let e1: f64 = solar_energy(b)
+    let diff: f64 = if e1 > e0 { e1 - e0 } else { e0 - e1 }
+    let rel: f64 = diff / (if e0 < 0.0 { -e0 } else { e0 })
+    let conserved: bool = diff < 1.0e-4
+    let ppm: u64 = (rel * 1000000000.0).to_u64()
+    NBodyOut { checksum: fold64(e0.to_bits(), e1.to_bits()), energy_drift_ppm: ppm, conserved: conserved }
+}
+
+// ============================================================================
+// STAGE 6: Arena-Backed 2D Particle Spatial Collision Field (4,096 x 5,000)
+// ============================================================================
+
+@derive(Copy)
+pub struct Particle { pub x: i64, pub y: i64, pub vx: i64, pub vy: i64 }
+
+const WORLD_W: i64 = 100000i64
+
+@overflow(wrap)
+pub fn run_stage6_particles(n_particles: u64, steps: u64) -> u64 {
+    provide { Arena } {
+        let ps: [Particle] = std.slice.new<Particle>(n_particles, Particle { x: 0i64, y: 0i64, vx: 0i64, vy: 0i64 })
+        let cell_sum: [i64] = std.slice.new<i64>(256u64, 0i64)
+        let rng: u64 = 0x9e3779b97f4a7c15u64
+        for i in 0..n_particles {
+            rng = lcg_next(rng)
+            let x: i64 = ((rng >> 32u64) % WORLD_W.to_u64()).to_i64()
+            rng = lcg_next(rng)
+            let y: i64 = ((rng >> 32u64) % WORLD_W.to_u64()).to_i64()
+            rng = lcg_next(rng)
+            let vx: i64 = ((rng >> 32u64) % 2001u64).to_i64() - 1000i64
+            rng = lcg_next(rng)
+            let vy: i64 = ((rng >> 32u64) % 2001u64).to_i64() - 1000i64
+            ps[i] = Particle { x: x, y: y, vx: vx, vy: vy }
+        }
+        for _s in 0..steps {
+            for i in 0..n_particles {
+                let p: Particle = ps[i]
+                let nx: i64 = p.x + p.vx
+                let ny: i64 = p.y + p.vy
+                let nvx: i64 = p.vx
+                let nvy: i64 = p.vy
+                if nx < 0i64 { nx = 0i64 - nx; nvx = 0i64 - nvx }
+                else if nx >= WORLD_W { nx = 2i64 * WORLD_W - nx - 1i64; nvx = 0i64 - nvx }
+                if ny < 0i64 { ny = 0i64 - ny; nvy = 0i64 - nvy }
+                else if ny >= WORLD_W { ny = 2i64 * WORLD_W - ny - 1i64; nvy = 0i64 - nvy }
+                ps[i] = Particle { x: nx, y: ny, vx: nvx, vy: nvy }
+                let cell: u64 = ((nx.to_u64() >> 10u64) & 15u64) | (((ny.to_u64() >> 10u64) & 15u64) << 4u64)
+                cell_sum[cell] = cell_sum[cell] + nvx + nvy
+            }
+        }
+        let h: u64 = FNV_OFFSET
+        for i in 0..n_particles {
+            h = fold64(h, ps[i].x.to_u64() ^ (ps[i].y.to_u64() << 17u64))
+        }
+        for c in 0..256u64 { h = fold64(h, cell_sum[c].to_u64()) }
+        h
+    }
+}
+
+// ============================================================================
+// Formatting Helpers & Live Telemetry Dashboard
+// ============================================================================
+
+priv fn fmt_ms_str(ns: u64) -> str {
+    let whole_ms: u64 = ns / 1000000u64
+    let frac_hundredths: u64 = (ns % 1000000u64) / 10000u64
+    let out: str = ""
+    out.push_u64(whole_ms)
+    out.push(".")
+    if frac_hundredths < 10u64 { out.push("0") }
+    out.push_u64(frac_hundredths)
+    out.push(" ms")
+    out
+}
+
+priv fn fmt_rate_mops(ops: u64, ns: u64) -> str {
+    let safe_ns: u64 = if ns == 0u64 { 1u64 } else { ns }
+    // ops / ns == Gops/s; (ops * 100000) / ns == 100 * Mops/s
+    let scaled: u64 = (ops * 100000u64) / safe_ns
+    let whole: u64 = scaled / 100u64
+    let frac: u64 = scaled % 100u64
+    let out: str = ""
+    out.push_u64(whole)
+    out.push(".")
+    if frac < 10u64 { out.push("0") }
+    out.push_u64(frac)
+    out
+}
+
+priv fn fmt_mbs(byte_count: u64, ns: u64) -> str {
+    let safe_ns: u64 = if ns == 0u64 { 1u64 } else { ns }
+    // MB/s (10^6 B/s): (bytes * 1000) / ns -> whole; * 100000 / ns -> 2 decimals
+    let scaled: u64 = (byte_count * 100000u64) / safe_ns
+    let whole: u64 = scaled / 100u64
+    let frac: u64 = scaled % 100u64
+    let out: str = ""
+    out.push_u64(whole)
+    out.push(".")
+    if frac < 10u64 { out.push("0") }
+    out.push_u64(frac)
+    out.push(" MB/s")
+    out
+}
+
+@overflow(wrap)
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("================================================================================\n")
+    std.sys.Stdio.write_out("  HELIOS — Pure-Blood High-Performance Systems, Telemetry & Physics Showcase\n")
+    std.sys.Stdio.write_out("  Zero GC | Typed Capabilities | Algebraic fails | Stack Arenas | Native -O3\n")
+    std.sys.Stdio.write_out("================================================================================\n")
+
+    let master_t0: u64 = std.perf.now_ns()
+    let master_ck: u64 = FNV_OFFSET
+
+    // Stage 1: Typed Capabilities + Algebraic Error Propagation
+    let n_frames: u64 = 500000u64
+    let t0: u64 = std.perf.now_ns()
+    let s1: Stage1Out = run_stage1_risk_pipeline(n_frames)
+    let dt1: u64 = std.perf.now_ns().wrapping_sub(t0)
+    master_ck = fold64(master_ck, s1.checksum)
+    std.sys.Stdio.write_out("[1] Risk Capability + fails/catch (500K x 6 frames) : ${fmt_ms_str(dt1)} | ${fmt_rate_mops(n_frames * 6u64, dt1)} M hops/s | ok=${s1.accepted} err=${s1.rejected}\n")
+
+    // Stage 2: Zero-GC Stack-Scoped Arena + 60,000-Node Rule AST Fold
+    let n_ast: u64 = 60000u64
+    let t2: u64 = std.perf.now_ns()
+    let ck2: u64 = run_stage2_arena_ast(n_ast)
+    let dt2: u64 = std.perf.now_ns().wrapping_sub(t2)
+    master_ck = fold64(master_ck, ck2)
+    std.sys.Stdio.write_out("[2] Stack-Scoped Arena + 12-Op AST Fold (60K nodes) : ${fmt_ms_str(dt2)} | ${fmt_rate_mops(n_ast, dt2)} M nodes/s | 0 B GC pause\n")
+
+    // Stage 3: 1,000,000-Row Zero-Copy Streaming Analytics (1BRC) + SIMD UTF-8
+    let raw_stream: Bytes = generate_telemetry_stream(1000000u64)
+    let raw_view: [u8] = raw_stream.view_of()
+    let t3: u64 = std.perf.now_ns()
+    let s3: Stage3Out = run_stage3_stream_analytics(raw_view)
+    let dt3: u64 = std.perf.now_ns().wrapping_sub(t3)
+    master_ck = fold64(master_ck, s3.checksum)
+    std.sys.Stdio.write_out("[3] 1BRC Zero-Copy Stream + UTF-8 (1M rows)         : ${fmt_ms_str(dt3)} | ${fmt_rate_mops(s3.rows, dt3)} M rows/s | ${fmt_mbs(raw_view.len(), dt3)} | stations=${s3.stations_seen}\n")
+
+    // Stage 4: 16 MiB Cryptographic Attestation (BLAKE3 + SHA-256)
+    let n_hash: u64 = 16777216u64
+    let payload: Bytes = Bytes.with_capacity(n_hash)
+    for i in 0..n_hash { payload.push_byte((mix64(i) & 255u64).to_u8()) }
+    let pview: [u8] = payload.view_of()
+
+    let t4a: u64 = std.perf.now_ns()
+    let b3_dig: [u8; 32] = std.hash.blake3(pview)
+    let dt4a: u64 = std.perf.now_ns().wrapping_sub(t4a)
+    let b3_hex: str = digest_hex_prefix(b3_dig)
+    master_ck = fold64(master_ck, digest_to_u64(b3_dig))
+    std.sys.Stdio.write_out("[4a] BLAKE3 Cryptographic Seal (16 MiB payload)     : ${fmt_ms_str(dt4a)} | ${fmt_mbs(n_hash, dt4a)} | ${b3_hex}...\n")
+
+    let t4b: u64 = std.perf.now_ns()
+    let s256_dig: [u8; 32] = std.hash.sha256(pview)
+    let dt4b: u64 = std.perf.now_ns().wrapping_sub(t4b)
+    let s256_hex: str = digest_hex_prefix(s256_dig)
+    master_ck = fold64(master_ck, digest_to_u64(s256_dig))
+    std.sys.Stdio.write_out("[4b] SHA-256 FIPS 180-4 Seal   (16 MiB payload)     : ${fmt_ms_str(dt4b)} | ${fmt_mbs(n_hash, dt4b)} | ${s256_hex}...\n")
+
+    // Stage 5: Symplectic N-Body Physics (2,000,000 timesteps = 20M pair forces)
+    let n_nbody: u64 = 2000000u64
+    let t5: u64 = std.perf.now_ns()
+    let s5: NBodyOut = run_stage5_nbody(n_nbody)
+    let dt5: u64 = std.perf.now_ns().wrapping_sub(t5)
+    master_ck = fold64(master_ck, s5.checksum)
+    std.sys.Stdio.write_out("[5] Solar N-Body Symplectic f64 (2M steps/20M pair) : ${fmt_ms_str(dt5)} | ${fmt_rate_mops(n_nbody * 10u64, dt5)} M pairs/s | dE/E=${s5.energy_drift_ppm} ppb\n")
+
+    // Stage 6: Arena-Backed 2D Particle Spatial Grid (4,096 particles x 5,000 steps)
+    let n_part: u64 = 4096u64
+    let n_psteps: u64 = 5000u64
+    let t6: u64 = std.perf.now_ns()
+    let ck6: u64 = run_stage6_particles(n_part, n_psteps)
+    let dt6: u64 = std.perf.now_ns().wrapping_sub(t6)
+    master_ck = fold64(master_ck, ck6)
+    std.sys.Stdio.write_out("[6] Arena 2D Spatial Particles (4096 x 5000 steps)  : ${fmt_ms_str(dt6)} | ${fmt_rate_mops(n_part * n_psteps, dt6)} M updates/s\n")
+
+    let total_ns: u64 = std.perf.now_ns().wrapping_sub(master_t0)
+    let compute_ns: u64 = dt1 + dt2 + dt3 + dt4a + dt4b + dt5 + dt6
+    std.sys.Stdio.write_out("--------------------------------------------------------------------------------\n")
+    std.sys.Stdio.write_out("  Pure Compute Time : ${fmt_ms_str(compute_ns)}   |   Total Wall (incl. 30 MiB synth) : ${fmt_ms_str(total_ns)}\n")
+    std.sys.Stdio.write_out("  Golden Master CK  : ${master_ck}\n")
+    std.sys.Stdio.write_out("================================================================================\n")
+}
+
+// ============================================================================
+// Pure Compiler-Verified Tests (`TestTier::Pure` -> 0 ms repeat cache hits)
+// ============================================================================
+
+test "helios_capabilities_and_algebraic_errors" {
+    let out: Stage1Out = run_stage1_risk_pipeline(400u64)
+    assert out.accepted == 390u64 && out.rejected == 10u64 && out.checksum != 0u64
+}
+
+test "helios_arena_ast_and_stream_determinism" {
+    let a1: u64 = run_stage2_arena_ast(1024u64)
+    let a2: u64 = run_stage2_arena_ast(1024u64)
+    assert a1 == a2 && a1 != 0u64
+    let stream: Bytes = generate_telemetry_stream(2000u64)
+    let s3: Stage3Out = run_stage3_stream_analytics(stream.view_of())
+    assert s3.utf8_valid && s3.rows == 2000u64 && s3.stations_seen == 64u64
+}
+
+test "helios_nbody_energy_conservation" {
+    let nb: NBodyOut = run_stage5_nbody(10000u64)
+    assert nb.conserved && nb.checksum != 0u64
+    let p: u64 = run_stage6_particles(256u64, 50u64)
+    assert p == run_stage6_particles(256u64, 50u64)
+}

@@ -358,8 +358,8 @@ pub fn load_dir_blood_files_into(mut out: str, dir: str, include_tests: bool) ->
             let full: str = path_join(dir, name)
             if std.sys.Fs.is_dir(full) {
                 count = count + load_dir_blood_files_into(mut out, full, include_tests)
-            } else if str_ends_with(name, ".blood") && !(name == "package.blood") && !(name == "workspace.blood") {
-                let is_tf: bool = str_ends_with(name, "_tests.blood")
+            } else if (str_ends_with(name, ".ferro") || str_ends_with(name, ".blood")) && !(name == "package.blood") && !(name == "package.ferro") && !(name == "workspace.blood") && !(name == "workspace.ferro") {
+                let is_tf: bool = str_ends_with(name, "_tests.ferro") || str_ends_with(name, "_tests.blood")
                 if include_tests || !is_tf {
                     out.push(std.sys.Fs.read_str(full))
                     out.push("\n")
@@ -403,7 +403,8 @@ pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -
         out.push("\n")
         return 1u64
     }
-    let pkg_file: str = path_join(target, "package.blood")
+    let pkg_file: str = path_join(target, "package.ferro")
+    if !std.sys.Fs.exists(pkg_file) { pkg_file = path_join(target, "package.blood") }
     if std.sys.Fs.exists(pkg_file) {
         let ptxt: str = std.sys.Fs.read_str(pkg_file)
         let sdir: str = extract_manifest_field_str(ptxt, "src")
@@ -411,7 +412,8 @@ pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -
         let dep_cnt: u64 = load_package_deps_into(mut out, ptxt)
         return dep_cnt + load_dir_blood_files_into(mut out, src_path, include_tests)
     }
-    let ws_file: str = path_join(target, "workspace.blood")
+    let ws_file: str = path_join(target, "workspace.ferro")
+    if !std.sys.Fs.exists(ws_file) { ws_file = path_join(target, "workspace.blood") }
     if std.sys.Fs.exists(ws_file) {
         let wtxt: str = std.sys.Fs.read_str(ws_file)
         let cnt: u64 = 0u64
