@@ -38,7 +38,7 @@
     "description": "Composite integer debt: uncovered_modules(230) + over_50pct_loc_penalties + uncovered_benchmarks + slower_than_blood_benchmarks + non_ferro_bootstrap_files(39) -\u003e 0",
     "command": "if [ -x ferro/target/release/ferro ]; then ferro/target/release/ferro ratchet --metric; else cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- ratchet --metric; fi",
     "baseline": 332,
-    "currentCeiling": 202,
+    "currentCeiling": 152,
     "target": 0
   },
   "adapter": {
@@ -136,7 +136,11 @@
         "ferro/pkg/**"
       ],
       "expectedCeiling": 170,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s05-pure-ferro-pkg-tier1",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s05-pure-ferro-pkg-tier1",
+      "actualAfter": 152,
+      "mergedAt": "2026-12-28T13:11:33Z"
     },
     {
       "id": "s06-pure-ferro-pkg-tier2",
@@ -214,5 +218,5 @@
     }
   ],
   "createdAt": "2026-12-28T09:49:20.416774Z",
-  "updatedAt": "2026-12-28T12:52:27.826025Z"
+  "updatedAt": "2026-12-28T13:11:33Z"
 }
