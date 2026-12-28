@@ -4,6 +4,7 @@ namespace compiler.selfhost;
 
 // ---- LIFO Defer Execution ----
 
+@noinline
 pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
     let sv_mv: u64 = c.moved_mask
     let i: u64 = c.defers.len()
@@ -44,6 +45,7 @@ pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
 
 // ---- Option / Result / Enum Construction Helpers ----
 
+@noinline
 pub fn emit_option_none(mut c: Compiler, opt_ty: u32) -> Val {
     let ts: str = llvm_ty_str(mut c, opt_ty)
     let r: u32 = fresh_reg(mut c)
@@ -53,6 +55,7 @@ pub fn emit_option_none(mut c: Compiler, opt_ty: u32) -> Val {
     Val { reg: r, ty: opt_ty, elem: oi.inner }
 }
 
+@noinline
 pub fn emit_option_some(mut c: Compiler, inner_v: Val, opt_ty: u32) -> Val {
     let oi: OptionInfo = c.options[(opt_ty - TY_OPTION_BASE).to_u64()]
     let ts: str = llvm_ty_str(mut c, opt_ty)
@@ -74,6 +77,7 @@ pub fn emit_option_some(mut c: Compiler, inner_v: Val, opt_ty: u32) -> Val {
     Val { reg: r1, ty: opt_ty, elem: oi.inner }
 }
 
+@noinline
 pub fn emit_result_ctor(mut c: Compiler, is_err: bool, payload_v: Val, res_ty: u32) -> Val {
     let ri: ResultInfo = c.results[(res_ty - TY_RESULT_BASE).to_u64()]
     let ts: str = llvm_ty_str(mut c, res_ty)
@@ -225,6 +229,7 @@ pub struct PatCover { pub mask: u64, pub is_wild: bool }
 
 pub fn pat_domain_bits(mut c: Compiler, ty: u32) -> u32 {
     if ty == TY_BOOL || ty == TY_CONNECT_START || is_result_ty(ty) { return 2u32 }
+    if ty == TY_ORDERING { return 3u32 }
     if is_option_ty(ty) {
         let oi: OptionInfo = c.options[(ty - TY_OPTION_BASE).to_u64()]
         return if is_result_ty(oi.inner) { 3u32 } else { 2u32 }
@@ -252,6 +257,7 @@ pub fn pat_covers_all(mut c: Compiler, ty: u32, pc: PatCover) -> bool {
     (pc.mask & full) == full
 }
 
+@noinline
 pub fn bind_val_local(mut c: Compiler, nm: LexTok, v: Val) {
     if src_eq_lit(c.src, nm.start, nm.end, "_") { return () }
     let slot: u32 = emit_alloca_slot(mut c, v.ty)
@@ -509,6 +515,20 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) -
         if is_enum_ty(subj.ty) {
             return emit_enum_var_pat(mut c, subj, vt, ok_lbl, fail_lbl)
         }
+        if subj.ty == TY_ORDERING {
+            let want: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Less") { 0u64 }
+                else if src_eq_lit(c.src, vt.start, vt.end, "Equal") { 1u64 }
+                else if src_eq_lit(c.src, vt.start, vt.end, "Greater") { 2u64 }
+                else { record_err_tok(mut c, "unknown Ordering variant in pattern", vt); 99u64 }
+            let cmp: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(cmp.to_u64())
+            c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(subj.reg.to_u64())
+            c.fn_body.push(", "); c.fn_body.push_u64(want); c.fn_body.push("\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+            return PatCover { mask: if want < 3u64 { 1u64 << want } else { 0u64 }, is_wild: false }
+        }
         record_err_tok(mut c, "unknown contextual pattern", vt)
         c.fn_body.push("  br label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
         return PatCover { mask: 0u64, is_wild: false }
@@ -541,6 +561,20 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) -
             let vt: LexTok = t
             while eat_kind(mut c, TK_DOT) {
                 vt = bump_tok(mut c)
+            }
+            if subj.ty == TY_ORDERING {
+                let want: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Less") { 0u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "Equal") { 1u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "Greater") { 2u64 }
+                    else { record_err_tok(mut c, "unknown Ordering variant in pattern", vt); 99u64 }
+                let cmp: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(cmp.to_u64())
+                c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(subj.reg.to_u64())
+                c.fn_body.push(", "); c.fn_body.push_u64(want); c.fn_body.push("\n")
+                c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+                return PatCover { mask: if want < 3u64 { 1u64 << want } else { 0u64 }, is_wild: false }
             }
             if subj.ty == TY_CONNECT_START {
                 let want_tag: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Connected") { 0u64 } else { 1u64 }
@@ -950,6 +984,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     Val { reg: c1, ty: fn_ty, elem: TY_VOID }
 }
 
+@noinline
 pub fn emit_closure_call(mut c: Compiler, clo_v: Val) -> Val {
     let fti: FnTypeInfo = c.fn_types[(clo_v.ty - TY_FN_BASE).to_u64()]
     let _ = eat_kind(mut c, TK_LPAREN)

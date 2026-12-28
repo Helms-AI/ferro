@@ -3,6 +3,7 @@
 // blood/examples/llm-gateway + blood/examples/easyracer, reporting exact remaining debt (24 -> 0).
 namespace compiler.selfhost;
 
+@noinline
 pub fn check_sh_ok(cmd: str) -> bool {
     let rc: i32 = std.sys.Process.exec_sh(cmd)
     rc == 0i32

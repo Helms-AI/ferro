@@ -4,6 +4,7 @@ namespace compiler.selfhost;
 
 pub const ONE_BRC_GOLDEN: u64 = 871757694058025460u64
 
+@noinline
 pub fn str_slice(s: str, start: u64, end: u64) -> str {
     let out: str = ""
     let lim: u64 = if end < s.len() { end } else { s.len() }
@@ -25,6 +26,7 @@ pub fn str_starts_with(s: str, pat: str) -> bool {
     true
 }
 
+@noinline
 pub fn str_ends_with(s: str, suf: str) -> bool {
     if s.len() < suf.len() { return false }
     let off: u64 = s.len() - suf.len()
@@ -36,6 +38,7 @@ pub fn str_ends_with(s: str, suf: str) -> bool {
     true
 }
 
+@noinline
 pub fn str_contains(s: str, pat: str) -> bool {
     if pat.len() == 0u64 { return true }
     if s.len() < pat.len() { return false }
@@ -67,6 +70,7 @@ pub fn parse_dec_u64(s: str) -> u64 {
     val
 }
 
+@noinline
 pub fn path_join(a: str, b: str) -> str {
     let out: str = ""
     out.push(a)
