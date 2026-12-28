@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to **Ferro** (`Helms-AI/ferro`) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [0.2.0] — 2026-12-28
+
+First public self-hosted pure-Ferro release (`379 KB` macOS ARM64 compiler binary, **121× smaller** than Blood `0.0.25`'s `46 MB` binary, with `1,440 ms` cold self-build and **0-byte 3-stage self-hosting fixed point**).
+
+### Added
+
+- **100% Pure-Ferro Self-Hosted Compiler & Toolchain (`ferro/compiler/drive/`):**
+  - Eliminated all Stage-0 Rust/C/Python/Shell compiler sources (`ferro ratchet --metric == 0`; `24,175` total pure-Ferro LOC across `ferro/`, `12,506` compiler LOC vs Blood's `2,580,240` LOC).
+  - Exact 0-byte 3-stage self-hosting fixed point (`stage1 -> stage2 -> stage3`, `cmp -s stage2.ll stage3.ll`).
+  - First-class `.ferro` source extension support across lexer, loader, CLI, tests, and examples while preserving 100% `.blood` read/compile compatibility for upstream oracle tests and benchmarks (`f1160c55d`).
+- **Generics, Zero-Vtable Traits & AI-Native Diagnostics (`90b1393ac`, `1edff3e9c`):**
+  - Monomorphized generic user functions (`fn foo<T, U>`) with explicit turbofish, progressive argument inference before inline/trailing closures, `mono_cache` (with `TY_VEC`/`TY_SLICE` distinction), recursive generic cap (256), and trait bound enforcement.
+  - Zero-vtable `trait` / `impl` static dispatch supporting required and default methods across structs, enums, `Vec<T>`, and primitives, plus `.cmp()` and exhaustive `std.Ordering.{Less,Equal,Greater}` pattern matching.
+  - Lazy `file:line:col` source-mapped diagnostics (`SourceFile` / `format_source_loc`, 0 ns happy-path cost).
+  - Machine-readable RFC 8259 `--json` diagnostics (`schema_version: 1`) on `ferro check`, `ferro build`, and `ferro test`.
+  - Lazy `std.sys.Stdio.read_line() -> Option<str>` and `std.sys.Stdio.read_all() -> str` for native stdio JSON-RPC / MCP servers.
+- **Zero-C Multi-Target Cross-Compilation (`b6bd77d7c`, `6041f0885`):**
+  - `--target macos-arm64` (`aarch64-apple-darwin` — Mach-O, `kqueue`, `CommonCrypto` SHA-256, pthreads).
+  - `--target linux-x86_64` & `--target linux-aarch64` (`x86_64`/`aarch64-unknown-linux-gnu` — ELF64, `epoll_create1`/`epoll_ctl`/`epoll_wait` with arch-exact `%EpollEv`, `@__errno_location`, pure-LLVM IR FIPS 180-4 SHA-256, 0 macOS symbols).
+  - `--target windows-x86_64` (`x86_64-pc-windows-msvc` — Intel amd64 COFF, zero-POSIX Win32/UCRT runtime with `CreateThread`, `SRWLOCK`, `CONDITION_VARIABLE`, overflow-safe `QueryPerformanceCounter`, pure-IR SHA-256).
+  - `--target wasm32` (`wasm32-unknown-unknown` — freestanding WebAssembly v1 with 4B pointers, static bump allocator, top-level `pub fn` exports, library mode, verified via Node V8 `WebAssembly.validate() == true`).
+- **Zero-C FFI & Compile-Time `--plugger` Provider Binder (`6041f0885`, `45850b025`):**
+  - `extern fn`, multi-overload `@link_name("sym")` (with exact non-variadic typed ARM64 call sites for `objc_msgSend`), `Ptr` (`Ptr.null`, `Ptr.from_u64`, `Ptr.to_str`, `Ptr.of_fn`, `is_null`, `to_u64`), and `s.as_cstr()`.
+  - Compile-time `--plugger <plugger.lock>` binder (`selfhost_plugger.blood`, `schema_version: 1`) loading only the active target's provider sources with a strict `[A-Za-z0-9_.,/+:-]+` shell-safe `link_flags` allowlist (fail-closed on missing target or unsafe flag; 0-byte IR diff when omitted).
+- **Inline Single-Pass Static Soundness & Real `ferro check` (`d0ff4b5b2`, `9bb461350`):**
+  - Type compatibility (`types_compat`), exact call arity, unknown struct field & field-type checks, void/non-void return checks.
+  - `PatCover` exhaustiveness verification across enums, `Option`, `Result`, `Option<Result>`, `bool`, `Ordering`, `TcpConnectStart`, 2-tuple Cartesian products, and refutable sub-patterns.
+  - Zero-alloc `u64` branch-sensitive `moved_mask` use-after-move verification across `if`/`match`/`try..catch`/`defer`/closures/tasks.
+  - Unhandled `fail`/`?` and user-service `needs`/`provide` capability enforcement (`ferro check`, `ferro build`, and `ferro test` all fail closed).
+- **Contextual Enum Patterns, Compound Constants & Crypto (`b02ca1823`, `94eff91ef`):**
+  - Contextual `.Variant` unit/tuple/struct patterns & constructors in `match`/`is`/`let..else`, compound `const` initializers, RFC 3629 `@sh_validate_utf8`, and FIPS 180-4 SHA-256 (`@sh_sha256`), unlocking `ferro/examples/helios_showcase.ferro`.
+- **Real-App Parity (`0 / 24` Debt) & Structured Concurrency (`f446b1ba2`..`a35d0f30a`):**
+  - Zero-C POSIX pthread `scope`/`fork`/`race_ok`/`all`/`with_timeout`, `Channel`, `Atomic`, `CancelNode`, non-blocking TCP sockets, and `kqueue`/`epoll` event loop.
+  - Pure-Ferro `ferro/pkg/http` client & streaming SSE server (`BoundServer`, `WorkerPool`, shared-poller `PipeLane` splice).
+  - Full `24 / 24` parity (`ferro real-app-ratchet --metric == 0`) on unmodified `blood/examples/llm-gateway` (64 & 1,024 concurrent streams + `--serve`) and unmodified 17-file `blood/examples/easyracer` (loopback + live Docker).
+- **Showcase Examples (`ferro/examples/`):**
+  - 12-core NEE/caustics photorealistic raytracer (`helios_raytracer.ferro`), terminal visualizer (`helios_visualizer.ferro`), and `helios_showcase.ferro`.
+
+### Performance
+
+Verified median-of-3 across the evolution ledger ([ferro/bench/swarm_perf_ledger.tsv](ferro/bench/swarm_perf_ledger.tsv)):
+
+| Metric | Blood `0.0.25` | Ferro `v0.2.0` | Improvement |
+|---|---:|---:|---|
+| Compiler binary size | `46 MB` | **`379 KB`** | **121× smaller** |
+| Cold self-build time | — | **`1,440 ms`** | `-68.9%` vs Ferro baseline (`4,625 ms`) |
+| `llm-gateway` cold build / size | `21,861 ms` / `2.2 MB` | **`430–526 ms` / `102 KB`** | **~42–50× faster, 21× smaller** |
+| `llm-gateway` 1,024-stream loopback | `8,090 ms` | **`8,049–8,061 ms`** | Faster (`PASS peak=1024`) |
+| `easyracer` cold build / size | `22,072 ms` / `1.6 MB` | **`539–632 ms` / `118 KB`** | **~35–41× faster, 13.5× smaller** |
+| 12-core `helios_raytracer.ferro` | — | **Up to `163.1 M rays/s`** | Zero-alloc CoW strings + `ptr readonly` array ABI |
+
+### Changed & Optimized
+
+- **Zero-Alloc CoW String IR & Anti-Inline Runtime (`94648a302`, `5c4cb5994`):** O(1) FNV-1a `@.sN` string literal interning, zero-alloc `cap == 0` rodata `%Buf` literals, direct `str.push("lit")` -> `@sh_str_push_bytes`, 3-way `PlaceRef.addr_kind` deleting 8,684 noop GEPs, `@noinline` on cold/heavy helpers, `nounwind` + `-mcpu=native`, and `ptr readonly` ABI for immutable `[T; N]` parameters.
+
+### Fixed
+
+- Fixed POSIX signal-exit decoding (`128 + sig`) in `sh_exec_sh` so `SIGABRT` assertion traps properly fail `ferro test` (`94648a302`).
+- Fixed nested `"..."` inside `${...}` string interpolation lexing (`d0ff4b5b2`).
+- Hoisted `%tmp = alloca i8` to `entry:` in `@sh_str_push_byte` (`d0ff4b5b2`).
+- Added 3 missing `needs` capability annotations in `ferro/pkg/http/server.blood` (`d0ff4b5b2`).
+- Fixed `TY_SLICE` element distinction in `instantiate_generic_fn`'s `mono_cache` (`6041f0885`).
