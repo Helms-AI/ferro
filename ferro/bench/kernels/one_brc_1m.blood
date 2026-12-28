@@ -1,0 +1,167 @@
+// Ferro conformance & benchmark kernel: one_brc_1m
+// Self-contained 1,000,000-row One Billion Row Challenge (1BRC) weather-station aggregation.
+// Golden checksum (pinned with ferro/bench/rust_twins): 871757694058025460
+namespace bench.kernels.one_brc_1m;
+
+const N_ROWS: u64 = 1000000
+const N_STATIONS: u64 = 64
+const HT_CAP: u64 = 256
+const HT_MASK: u64 = 255
+const FNV0: u64 = 0xcbf29ce484222325
+const FNV_PRIME: u64 = 0x100000001b3
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * FNV_PRIME }
+
+// Deterministic 4..7-byte ASCII key packed into a single non-zero u64:
+// low bytes hold station ASCII name (`A0-00`..`D15-63`), top byte holds length.
+@overflow(wrap)
+fn station_packed_key(sid: u64) -> u64 {
+    let slen: u64 = 4 + (sid & 3)
+    let b0: u64 = 65 + (sid / 16)
+    let b1: u64 = 97 + (sid & 15)
+    let b2: u64 = 48 + (sid / 10)
+    let b3: u64 = 48 + (sid % 10)
+    let key: u64 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    if slen >= 5 { key = key | ((97 + ((sid * 3) % 26)) << 32) }
+    if slen >= 6 { key = key | ((97 + ((sid * 7) % 26)) << 40) }
+    if slen >= 7 { key = key | ((97 + ((sid * 11) % 26)) << 48) }
+    key | (slen << 56)
+}
+
+@overflow(wrap)
+fn emit_station_bytes(mut buf: [u8], pos0: u64, sid: u64) -> u64 {
+    let key: u64 = station_packed_key(sid)
+    let slen: u64 = key >> 56
+    let pos: u64 = pos0
+    for k in 0..slen {
+        buf[pos] = ((key >> (k * 8)) & 255).to_u8()
+        pos = pos + 1
+    }
+    pos
+}
+
+@overflow(wrap)
+fn emit_temp_bytes(mut buf: [u8], pos0: u64, temp: i64) -> u64 {
+    let pos: u64 = pos0
+    let mag: u64 = if temp < 0 {
+        buf[pos] = 45u8
+        pos = pos + 1
+        (0 - temp).to_u64()
+    } else {
+        temp.to_u64()
+    }
+    let whole: u64 = mag / 10
+    let frac: u64 = mag % 10
+    if whole >= 10 {
+        buf[pos] = (48 + whole / 10).to_u8()
+        pos = pos + 1
+    }
+    buf[pos] = (48 + (whole % 10)).to_u8()
+    buf[pos + 1] = 46u8
+    buf[pos + 2] = (48 + frac).to_u8()
+    buf[pos + 3] = 10u8
+    pos + 4
+}
+
+@overflow(wrap)
+fn ht_slot(key: u64) -> u64 {
+    ((key * 11400714819323198485) >> 56) & HT_MASK
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    provide { Arena } {
+        // 1,000,000 rows * <=15 bytes/row fits cleanly in a 16 MiB Arena buffer (0 heap allocs).
+        let buf: [u8] = std.slice.new<u8>(16777216, 0u8)
+        let total_len: u64 = 0
+        for row in 0..N_ROWS {
+            let h: u64 = mix(row + 0x9e3779b97f4a7c15)
+            let sid: u64 = h & 63
+            let temp: i64 = ((h >> 8) % 1999).to_i64() - 999
+            total_len = emit_station_bytes(mut buf, total_len, sid)
+            buf[total_len] = 59u8
+            total_len = emit_temp_bytes(mut buf, total_len + 1, temp)
+        }
+
+        // SoA open-addressed hash table in Arena: keys, min, max, sum, count.
+        let ht_keys: [u64] = std.slice.new<u64>(HT_CAP, 0u64)
+        let ht_min: [i64] = std.slice.new<i64>(HT_CAP, 0i64)
+        let ht_max: [i64] = std.slice.new<i64>(HT_CAP, 0i64)
+        let ht_sum: [i64] = std.slice.new<i64>(HT_CAP, 0i64)
+        let ht_cnt: [u64] = std.slice.new<u64>(HT_CAP, 0u64)
+
+        // Hot 1BRC byte-stream parse & aggregate loop.
+        let at: u64 = 0
+        let rows_seen: u64 = 0
+        while at < total_len {
+            let key: u64 = 0
+            let slen: u64 = 0
+            while buf[at] != 59u8 {
+                key = key | (buf[at].to_u64() << (slen * 8))
+                slen = slen + 1
+                at = at + 1
+            }
+            key = key | (slen << 56)
+            at = at + 1
+
+            let neg: bool = buf[at] == 45u8
+            if neg { at = at + 1 }
+            let val: i64 = (buf[at] - 48u8).to_i64()
+            at = at + 1
+            if buf[at] != 46u8 {
+                val = val * 10 + (buf[at] - 48u8).to_i64()
+                at = at + 1
+            }
+            let frac: i64 = (buf[at + 1] - 48u8).to_i64()
+            let temp: i64 = val * 10 + frac
+            if neg { temp = 0 - temp }
+            at = at + 3
+
+            loop (idx: u64 = ht_slot(key)) {
+                let ki: u64 = ht_keys[idx]
+                if ki == 0 {
+                    ht_keys[idx] = key
+                    ht_min[idx] = temp
+                    ht_max[idx] = temp
+                    ht_sum[idx] = temp
+                    ht_cnt[idx] = 1
+                    break
+                } else if ki == key {
+                    if temp < ht_min[idx] { ht_min[idx] = temp }
+                    if temp > ht_max[idx] { ht_max[idx] = temp }
+                    ht_sum[idx] = ht_sum[idx] + temp
+                    ht_cnt[idx] = ht_cnt[idx] + 1
+                    break
+                } else {
+                    continue((idx + 1) & HT_MASK)
+                }
+            }
+            rows_seen = rows_seen + 1
+        }
+
+        // Canonical station-ID order checksum fold.
+        let acc: u64 = fold(fold(FNV0, rows_seen), total_len)
+        for sid in 0..N_STATIONS {
+            let key: u64 = station_packed_key(sid)
+            let slot: u64 = loop (idx: u64 = ht_slot(key)) {
+                if ht_keys[idx] == key { break idx }
+                continue((idx + 1) & HT_MASK)
+            }
+            acc = fold(acc, key)
+            acc = fold(acc, ht_min[slot].to_u64())
+            acc = fold(acc, ht_sum[slot].to_u64())
+            acc = fold(acc, ht_cnt[slot])
+            acc = fold(acc, ht_max[slot].to_u64())
+        }
+        acc
+    }
+}

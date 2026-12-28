@@ -1,8 +1,10 @@
 // Ferro Benchmark Rust -O3 Reference Twins (zero third-party crates).
-// Implements 19 native BVR kernels + 3 WASM32 kernels with exact bit-for-bit golden
-// checksum parity against `blood/bench/bvr/sums.tsv` and `blood/bench/wasm/expected.tsv`.
+// Implements 22 native BVR kernels + 4 WASM32 kernels + 1 self-contained 1BRC kernel
+// with exact bit-for-bit golden checksum parity against `blood/bench/bvr/sums.tsv`,
+// `blood/bench/wasm/expected.tsv`, and the pinned `one_brc_1m` golden checksum.
 
 use std::collections::BTreeMap;
+use std::convert::TryInto;
 use std::env;
 use std::fs;
 use std::hint::black_box;
@@ -722,31 +724,324 @@ fn k_wasm_csv_parse() -> u64 {
     fold(fold(fold(sink.h, sink.rows), sink.fields), sink.bad)
 }
 
-type KernelEntry = (&'static str, bool, fn() -> u64);
+// ── Pure RFC SHA-256 (FIPS 180-4, zero external crates) ────────────────────────────────
+fn sha256_hash(input: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (input.len() as u64) * 8;
+    let full_blocks = input.len() / 64;
+    let mut compress_block = |blk: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    };
+    for bi in 0..full_blocks {
+        let blk: &[u8; 64] = input[bi * 64..(bi + 1) * 64].try_into().unwrap();
+        compress_block(blk);
+    }
+    let rem = &input[full_blocks * 64..];
+    let mut tail = [0u8; 64];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    if rem.len() >= 56 {
+        compress_block(&tail);
+        tail = [0u8; 64];
+    }
+    tail[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    compress_block(&tail);
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn k_utf8_validate_16mb() -> u64 {
+    let len = 16_777_216usize;
+    let mut b = Vec::with_capacity(len + 32);
+    let mut rng = 0x3141_5926_5358_9793u64;
+    while b.len() + 16 <= len {
+        let r = lcg_raw(&mut rng) >> 32;
+        for k in 0..12u64 { b.push((97 + ((r + k * 5) % 26)) as u8); }
+        match r % 3 {
+            0 => {
+                b.push(0xc3); b.push((0xa0 + (r & 0x1f)) as u8);
+                b.push(0xc3); b.push((0xa0 + ((r >> 5) & 0x1f)) as u8);
+            }
+            1 => { b.push(0xe4); b.push(0xb8); b.push((0x80 + (r & 0x1f)) as u8); b.push(32); }
+            _ => { b.push(0xf0); b.push(0x9f); b.push(0x98); b.push((0x80 + (r & 0x1f)) as u8); }
+        }
+    }
+    b.resize(len, 32);
+    let valid_len = if std::str::from_utf8(&b).is_ok() { b.len() as u64 } else { 0 };
+    let bad_tails: [&[u8]; 8] = [
+        &[0x80], &[0xc0, 0xaf], &[0xe0, 0x80, 0xaf], &[0xed, 0xa0, 0x80],
+        &[0xf4, 0x90, 0x80, 0x80], &[0xc3], &[0xf0, 0x9f, 0x98], &[0xff],
+    ];
+    let mut mask = 0u64;
+    for (i, tail) in bad_tails.iter().enumerate() {
+        let mut probe = b"ok_prefix_".to_vec();
+        probe.extend_from_slice(tail);
+        if std::str::from_utf8(&probe).is_err() { mask |= 1u64 << i; }
+    }
+    fold(fold(FNV0, valid_len), mask)
+}
+
+fn k_wire_varint_codec() -> u64 {
+    fn skewed(h: u64) -> u64 {
+        let p = h % 100;
+        if p < 50 { h & 0x7f }
+        else if p < 75 { 0x80 + ((h >> 8) & 0x3f7f) }
+        else if p < 90 { 0x4000 + ((h >> 8) & 0x0fff_ffff) }
+        else { h & 0x00ff_ffff_ffff_ffff }
+    }
+    fn pack_u64(out: &mut Vec<u8>, mut x: u64) {
+        while x >= 128 { out.push(((x & 127) | 128) as u8); x >>= 7; }
+        out.push(x as u8);
+    }
+    fn unpack_u64(bytes: &[u8], at: &mut usize) -> u64 {
+        let b0 = bytes[*at]; *at += 1;
+        if b0 < 128 { return u64::from(b0); }
+        let mut val = u64::from(b0 & 127);
+        let mut shift = 7u32;
+        while *at < bytes.len() {
+            let b = bytes[*at]; *at += 1;
+            val |= u64::from(b & 127) << shift;
+            if b < 128 { break; }
+            shift += 7;
+        }
+        val
+    }
+    let n = 250_000usize;
+    let mut recs = Vec::with_capacity(n);
+    let mut payload = Vec::with_capacity(n * 8);
+    for i in 0..n as u64 {
+        let (h0, h1, h2) = (mix(i * 3), mix(i * 3 + 1), mix(i * 3 + 2));
+        let plen = ((h0 >> 56) & 15) as usize;
+        let poff = payload.len();
+        for k in 0..plen as u64 { payload.push(((h2 >> ((k & 7) * 8)) ^ k) as u8); }
+        recs.push(((h0 & 31) as u8, skewed(h0), skewed(h1), skewed(h2), poff, plen));
+    }
+    let mut wire = Vec::with_capacity(n * 20);
+    for &(tag, a, b, c, poff, plen) in &recs {
+        wire.push(tag);
+        pack_u64(&mut wire, a); pack_u64(&mut wire, b); pack_u64(&mut wire, c);
+        pack_u64(&mut wire, plen as u64);
+        wire.extend_from_slice(&payload[poff..poff + plen]);
+    }
+    let mut at = 0usize;
+    let mut acc = fold(FNV0, wire.len() as u64);
+    for _ in 0..n {
+        let tag = wire[at]; at += 1;
+        let a = unpack_u64(&wire, &mut at);
+        let b = unpack_u64(&wire, &mut at);
+        let c = unpack_u64(&wire, &mut at);
+        let plen = unpack_u64(&wire, &mut at) as usize;
+        let ps = if plen > 0 { u64::from(wire[at]) ^ (u64::from(wire[at + plen - 1]) << 8) } else { 0 };
+        at += plen;
+        acc = fold(acc, u64::from(tag) ^ a ^ b ^ c ^ ((plen as u64) << 16) ^ ps);
+    }
+    fold(acc, at as u64)
+}
+
+fn k_sha256_16mb() -> u64 {
+    let d = sha256_hash(&gen_bytes(16_777_216));
+    let mut acc = FNV0;
+    for chunk in d.chunks_exact(8) {
+        acc = fold(acc, u64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    acc
+}
+
+fn k_wasm_sha256_4mb() -> u64 {
+    let d = sha256_hash(&gen_wasm_rand_4mb());
+    let mut h = FNV0;
+    for (i, &b) in d.iter().enumerate() {
+        h = (h ^ u64::from(b)).wrapping_mul(fold(FNV_PRIME, i as u64));
+    }
+    h
+}
+
+fn k_one_brc_1m() -> u64 {
+    const N_ROWS: u64 = 1_000_000;
+    const N_STATIONS: u64 = 64;
+    const HT_CAP: usize = 256;
+    const HT_MASK: usize = 255;
+    fn station_packed_key(sid: u64) -> u64 {
+        let slen = 4 + (sid & 3);
+        let b0 = 65 + (sid / 16);
+        let b1 = 97 + (sid & 15);
+        let b2 = 48 + (sid / 10);
+        let b3 = 48 + (sid % 10);
+        let mut key = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+        if slen >= 5 { key |= (97 + ((sid * 3) % 26)) << 32; }
+        if slen >= 6 { key |= (97 + ((sid * 7) % 26)) << 40; }
+        if slen >= 7 { key |= (97 + ((sid * 11) % 26)) << 48; }
+        key | (slen << 56)
+    }
+    let mut buf = vec![0u8; 16_777_216];
+    let mut total_len = 0usize;
+    for row in 0..N_ROWS {
+        let h = mix(row.wrapping_add(0x9e37_79b9_7f4a_7c15));
+        let sid = h & 63;
+        let temp = ((h >> 8) % 1999) as i64 - 999;
+        let key = station_packed_key(sid);
+        let slen = (key >> 56) as usize;
+        for k in 0..slen {
+            buf[total_len] = ((key >> (k * 8)) & 255) as u8;
+            total_len += 1;
+        }
+        buf[total_len] = b';';
+        total_len += 1;
+        let mag = if temp < 0 {
+            buf[total_len] = b'-';
+            total_len += 1;
+            (-temp) as u64
+        } else {
+            temp as u64
+        };
+        let (whole, frac) = (mag / 10, mag % 10);
+        if whole >= 10 {
+            buf[total_len] = (b'0' as u64 + whole / 10) as u8;
+            total_len += 1;
+        }
+        buf[total_len] = (b'0' as u64 + (whole % 10)) as u8;
+        buf[total_len + 1] = b'.';
+        buf[total_len + 2] = (b'0' as u64 + frac) as u8;
+        buf[total_len + 3] = b'\n';
+        total_len += 4;
+    }
+    let mut ht_keys = [0u64; HT_CAP];
+    let mut ht_min = [0i64; HT_CAP];
+    let mut ht_max = [0i64; HT_CAP];
+    let mut ht_sum = [0i64; HT_CAP];
+    let mut ht_cnt = [0u64; HT_CAP];
+    let ht_slot = |k: u64| ((k.wrapping_mul(11_400_714_819_323_198_485) >> 56) as usize) & HT_MASK;
+
+    let mut at = 0usize;
+    let mut rows_seen = 0u64;
+    while at < total_len {
+        let mut key = 0u64;
+        let mut slen = 0u64;
+        while buf[at] != b';' {
+            key |= u64::from(buf[at]) << (slen * 8);
+            slen += 1;
+            at += 1;
+        }
+        key |= slen << 56;
+        at += 1;
+        let neg = buf[at] == b'-';
+        if neg { at += 1; }
+        let mut val = i64::from(buf[at] - b'0');
+        at += 1;
+        if buf[at] != b'.' {
+            val = val * 10 + i64::from(buf[at] - b'0');
+            at += 1;
+        }
+        let frac = i64::from(buf[at + 1] - b'0');
+        let temp = if neg { -(val * 10 + frac) } else { val * 10 + frac };
+        at += 3;
+
+        let mut idx = ht_slot(key);
+        loop {
+            if ht_keys[idx] == 0 {
+                ht_keys[idx] = key; ht_min[idx] = temp; ht_max[idx] = temp; ht_sum[idx] = temp; ht_cnt[idx] = 1;
+                break;
+            } else if ht_keys[idx] == key {
+                if temp < ht_min[idx] { ht_min[idx] = temp; }
+                if temp > ht_max[idx] { ht_max[idx] = temp; }
+                ht_sum[idx] = ht_sum[idx].wrapping_add(temp);
+                ht_cnt[idx] += 1;
+                break;
+            }
+            idx = (idx + 1) & HT_MASK;
+        }
+        rows_seen += 1;
+    }
+    assert_eq!(rows_seen, N_ROWS);
+    let mut acc = fold(fold(FNV0, rows_seen), total_len as u64);
+    for sid in 0..N_STATIONS {
+        let key = station_packed_key(sid);
+        let mut idx = ht_slot(key);
+        while ht_keys[idx] != key { idx = (idx + 1) & HT_MASK; }
+        assert!(ht_cnt[idx] > 0);
+        acc = fold(acc, key);
+        acc = fold(acc, ht_min[idx] as u64);
+        acc = fold(acc, ht_sum[idx] as u64);
+        acc = fold(acc, ht_cnt[idx]);
+        acc = fold(acc, ht_max[idx] as u64);
+    }
+    acc
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum OracleKind { Bvr, Wasm, Local(u64) }
+
+type KernelEntry = (&'static str, OracleKind, fn() -> u64);
+
+const ONE_BRC_1M_GOLDEN: u64 = 871_757_694_058_025_460;
 
 const KERNELS: &[KernelEntry] = &[
-    ("vec_sum_i64", false, k_vec_sum_i64),
-    ("bytes_eq", false, k_bytes_eq),
-    ("u64_to_str", false, k_u64_to_str),
-    ("str_to_u64", false, k_str_to_u64),
-    ("bitset_and", false, k_bitset_and),
-    ("str_push", false, k_str_push),
-    ("vec_sort_u64", false, k_vec_sort_u64),
-    ("bytes_push", false, k_bytes_push),
-    ("vec_index_write", false, k_vec_index_write),
-    ("vec_push_pop", false, k_vec_push_pop),
-    ("vec_push", false, k_vec_push),
-    ("heapsort", false, k_heapsort),
-    ("nbody", false, k_nbody),
-    ("particles", false, k_particles),
-    ("hashmap", false, k_hashmap),
-    ("ast_enum_fold", false, k_ast_enum_fold),
-    ("fails_propagate", false, k_fails_propagate),
-    ("service_dispatch", false, k_service_dispatch),
-    ("blake3_16mb", false, k_blake3_16mb),
-    ("blake3_4mb", true, k_wasm_blake3_4mb),
-    ("csv_count", true, k_wasm_csv_count),
-    ("csv_parse", true, k_wasm_csv_parse),
+    ("vec_sum_i64", OracleKind::Bvr, k_vec_sum_i64),
+    ("bytes_eq", OracleKind::Bvr, k_bytes_eq),
+    ("u64_to_str", OracleKind::Bvr, k_u64_to_str),
+    ("str_to_u64", OracleKind::Bvr, k_str_to_u64),
+    ("bitset_and", OracleKind::Bvr, k_bitset_and),
+    ("str_push", OracleKind::Bvr, k_str_push),
+    ("vec_sort_u64", OracleKind::Bvr, k_vec_sort_u64),
+    ("bytes_push", OracleKind::Bvr, k_bytes_push),
+    ("vec_index_write", OracleKind::Bvr, k_vec_index_write),
+    ("vec_push_pop", OracleKind::Bvr, k_vec_push_pop),
+    ("vec_push", OracleKind::Bvr, k_vec_push),
+    ("heapsort", OracleKind::Bvr, k_heapsort),
+    ("nbody", OracleKind::Bvr, k_nbody),
+    ("particles", OracleKind::Bvr, k_particles),
+    ("hashmap", OracleKind::Bvr, k_hashmap),
+    ("ast_enum_fold", OracleKind::Bvr, k_ast_enum_fold),
+    ("fails_propagate", OracleKind::Bvr, k_fails_propagate),
+    ("service_dispatch", OracleKind::Bvr, k_service_dispatch),
+    ("blake3_16mb", OracleKind::Bvr, k_blake3_16mb),
+    ("utf8_validate_16mb", OracleKind::Bvr, k_utf8_validate_16mb),
+    ("wire_varint_codec", OracleKind::Bvr, k_wire_varint_codec),
+    ("sha256_16mb", OracleKind::Bvr, k_sha256_16mb),
+    ("blake3_4mb", OracleKind::Wasm, k_wasm_blake3_4mb),
+    ("sha256_4mb", OracleKind::Wasm, k_wasm_sha256_4mb),
+    ("csv_count", OracleKind::Wasm, k_wasm_csv_count),
+    ("csv_parse", OracleKind::Wasm, k_wasm_csv_parse),
+    ("one_brc_1m", OracleKind::Local(ONE_BRC_1M_GOLDEN), k_one_brc_1m),
 ];
 
 fn load_tsv(path: &Path) -> BTreeMap<String, u64> {
@@ -765,24 +1060,29 @@ fn load_tsv(path: &Path) -> BTreeMap<String, u64> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--list") {
-        for &(name, is_wasm, _) in KERNELS {
-            println!("{}\t{}", name, if is_wasm { "wasm" } else { "bvr" });
+        for &(name, kind, _) in KERNELS {
+            let tag = match kind { OracleKind::Bvr => "bvr", OracleKind::Wasm => "wasm", OracleKind::Local(_) => "ferro" };
+            println!("{name}\t{tag}");
         }
         return ExitCode::SUCCESS;
     }
-    if args.first().map(String::as_str) == Some("--verify-oracle") {
+    if matches!(args.first().map(String::as_str), Some("--verify-oracle" | "--verify-all")) {
         let blood_root = Path::new(args.get(1).map(String::as_str).unwrap_or("../blood"));
         let bvr = load_tsv(&blood_root.join("bench/bvr/sums.tsv"));
         let wasm = load_tsv(&blood_root.join("bench/wasm/expected.tsv"));
         let mut failures = 0usize;
-        for &(name, is_wasm, func) in KERNELS {
-            let expected = if is_wasm { wasm.get(name) } else { bvr.get(name) };
+        for &(name, kind, func) in KERNELS {
+            let expected = match kind {
+                OracleKind::Bvr => bvr.get(name).copied(),
+                OracleKind::Wasm => wasm.get(name).copied(),
+                OracleKind::Local(g) => Some(g),
+            };
             let t0 = Instant::now();
             let actual = func();
             let ns = t0.elapsed().as_nanos() as u64;
             match expected {
-                Some(&exp) if exp == actual => println!("OK   {name:<20} {actual:<22} {ns} ns"),
-                Some(&exp) => {
+                Some(exp) if exp == actual => println!("OK   {name:<20} {actual:<22} {ns} ns"),
+                Some(exp) => {
                     eprintln!("FAIL {name:<20} actual={actual} expected={exp}");
                     failures += 1;
                 }
@@ -793,7 +1093,7 @@ fn main() -> ExitCode {
             }
         }
         if failures == 0 {
-            println!("VERIFIED {}/{} golden checksums bit-identical to Blood oracle!", KERNELS.len(), KERNELS.len());
+            println!("VERIFIED {}/{} golden checksums bit-identical!", KERNELS.len(), KERNELS.len());
             return ExitCode::SUCCESS;
         }
         return ExitCode::from(1);

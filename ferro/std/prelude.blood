@@ -153,3 +153,9 @@ pub struct CancelToken {
     priv draws: Vec<u64>,
     priv cursor: u64,
 }
+
+// ── Core Bytes & Cryptographic Hash Intrinsics ──────────────────────────────────────────
+pub fn bytes_from_str(s: str) -> Bytes
+pub fn validate_utf8(data: [u8]) fails { Malformed }
+pub fn blake3(data: [u8]) -> [u8; 32]
+pub fn sha256(data: [u8]) -> [u8; 32]

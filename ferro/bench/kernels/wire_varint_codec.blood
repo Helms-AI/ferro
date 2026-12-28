@@ -1,0 +1,117 @@
+// Ferro conformance & benchmark kernel: wire_varint_codec
+// Golden checksum (blood/bench/bvr/sums.tsv): 4667030636082247010
+namespace bench.kernels.wire_varint_codec;
+
+@derive(Copy)
+pub struct WireRec {
+    tag: u8,
+    a: u64,
+    b: u64,
+    c: u64,
+    pay_off: u32,
+    pay_len: u8,
+}
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn skewed_varint(h: u64) -> u64 {
+    let p: u64 = h % 100
+    if p < 50 { h & 0x7f }
+    else if p < 75 { 0x80 + ((h >> 8) & 0x3f7f) }
+    else if p < 90 { 0x4000 + ((h >> 8) & 0x0fffffff) }
+    else { h & 0x00ffffffffffffff }
+}
+
+@overflow(wrap)
+fn pack_varint(mut out: Bytes, x0: u64) {
+    let x: u64 = x0
+    while x >= 128 {
+        out.push_byte(((x & 127) | 128).to_u8())
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+@overflow(wrap)
+fn unpack_varint(bytes: [u8], mut at: u64) -> u64 {
+    let b0: u8 = bytes[at]
+    at = at + 1
+    if b0 < 128 { return b0.to_u64() }
+    let val: u64 = (b0 & 127).to_u64()
+    let shift: u64 = 7
+    while at < bytes.len() {
+        let b: u8 = bytes[at]
+        at = at + 1
+        val = val | ((b & 127).to_u64() << shift)
+        if b < 128 { break }
+        shift = shift + 7
+    }
+    val
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 250000
+    let recs: Vec<WireRec> = Vec.with_capacity<WireRec>(n)
+    let payload: Bytes = Bytes.with_capacity(n * 8)
+    for i in 0..n {
+        let h0: u64 = mix(i * 3)
+        let h1: u64 = mix(i * 3 + 1)
+        let h2: u64 = mix(i * 3 + 2)
+        let plen: u64 = (h0 >> 56) & 15
+        let poff: u32 = payload.len().to_u32()
+        for k in 0..plen {
+            payload.push_byte(((h2 >> ((k & 7) * 8)) ^ k).to_u8())
+        }
+        recs.push(WireRec {
+            tag: (h0 & 31).to_u8(),
+            a: skewed_varint(h0),
+            b: skewed_varint(h1),
+            c: skewed_varint(h2),
+            pay_off: poff,
+            pay_len: plen.to_u8(),
+        })
+    }
+
+    let pv: [u8] = payload.view_of()
+    let wire: Bytes = Bytes.with_capacity(n * 20)
+    for i in 0..n {
+        let rec: WireRec = recs[i]
+        wire.push_byte(rec.tag)
+        pack_varint(mut wire, rec.a)
+        pack_varint(mut wire, rec.b)
+        pack_varint(mut wire, rec.c)
+        let plen: u64 = rec.pay_len.to_u64()
+        pack_varint(mut wire, plen)
+        let off: u64 = rec.pay_off.to_u64()
+        for k in 0..plen { wire.push_byte(pv[off + k]) }
+    }
+
+    let bytes: [u8] = wire.view_of()
+    let at: u64 = 0
+    let acc: u64 = fold(0xcbf29ce484222325, bytes.len())
+    for _i in 0..n {
+        let tag: u8 = bytes[at]
+        at = at + 1
+        let a: u64 = unpack_varint(bytes, mut at)
+        let b: u64 = unpack_varint(bytes, mut at)
+        let c: u64 = unpack_varint(bytes, mut at)
+        let plen: u64 = unpack_varint(bytes, mut at)
+        let ps: u64 = if plen > 0 {
+            bytes[at].to_u64() ^ (bytes[at + plen - 1].to_u64() << 8)
+        } else { 0 }
+        at = at + plen
+        acc = fold(acc, tag.to_u64() ^ a ^ b ^ c ^ (plen << 16) ^ ps)
+    }
+    fold(acc, at)
+}
