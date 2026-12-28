@@ -17,7 +17,7 @@ pub fn print_gate_row(metric_only: bool, idx: u64, ok: bool, label: str) {
 
 pub fn cmd_real_app_ratchet(metric_only: bool) -> u8 {
     let root: str = find_repo_root()
-    let self_bin: str = std.sys.Env.arg(0u64)
+    let self_bin: str = std.sys.Env.raw_arg(0u64)
     let pdir: str = path_join(root, "ferro/tests/real_app_parity")
     let failing: u64 = 0u64
     let passed: u64 = 0u64

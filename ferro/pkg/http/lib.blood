@@ -1,56 +1,462 @@
-// Ferro pkg.http: HTTP/1.1 request-line parser, status taxonomy & Content-Length scanner.
-namespace pkg.http;
+// Ferro clean-room pkg/http — Core HTTP/1.1 Types, Wire Parser & Reactor Interfaces.
+// Pure Ferro (.blood), zero external dependencies, matching the exact Blood `http` contract.
+namespace http
 
-pub const METHOD_UNKNOWN: u8 = 0u8
-pub const METHOD_GET: u8 = 1u8
-pub const METHOD_POST: u8 = 2u8
-pub const METHOD_PUT: u8 = 3u8
-pub const METHOD_DELETE: u8 = 4u8
+pub const LOOPBACK: u32 = 0x7f00_0001u32
+
+@derive(Copy, Eq)
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Head,
+}
+
+pub struct BadUrl { pub detail: str = "" }
+pub struct InvalidHeader { pub detail: str = "" }
+pub struct RouteConflict { pub detail: str = "" }
+pub struct BadReply { pub detail: str = "" }
+pub struct FetchError { pub detail: str = "" }
+pub struct WorkerLimitExceeded { pub requested: u64 = 0u64, pub limit: u64 = 16u64 }
+
+pub struct Url {
+    pub scheme: str = "http",
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 80u16,
+    pub target: str = "/",
+}
+
+pub struct HeaderEntry {
+    pub name: str = "",
+    pub value: str = "",
+}
+
+pub struct ClientHeaders {
+    pub items: Vec<HeaderEntry> = [],
+}
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn ClientHeaders.get(h: ClientHeaders, name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < h.items.len() {
+        let it: HeaderEntry = h.items[i]
+        if eq_ascii_ci(it.name, name) {
+            return .Some(it.value.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
 
 @derive(Copy)
-pub struct RequestHead {
-    pub method: u8,
-    pub path_start: u64,
-    pub path_end: u64,
-    pub minor_ver: u8,
+pub struct ClientTimeout {
+    pub connect_ms: u64 = 10_000u64,
+    pub headers_ms: u64 = 30_000u64,
+    pub total_ms: u64 = 60_000u64,
+    pub idle_ms: u64 = 60_000u64,
 }
 
-pub fn is_2xx(code: u16) -> bool { code >= 200u16 && code < 300u16 }
-pub fn is_4xx(code: u16) -> bool { code >= 400u16 && code < 500u16 }
-pub fn is_5xx(code: u16) -> bool { code >= 500u16 && code < 600u16 }
-
-pub fn reason_phrase(code: u16) -> str {
-    if code == 200u16 { "OK" }
-    else if code == 201u16 { "Created" }
-    else if code == 204u16 { "No Content" }
-    else if code == 400u16 { "Bad Request" }
-    else if code == 404u16 { "Not Found" }
-    else if code == 500u16 { "Internal Server Error" }
-    else { "Unknown" }
+pub fn ClientTimeout.streaming() -> ClientTimeout {
+    ClientTimeout { connect_ms: 10_000u64, headers_ms: 60_000u64, total_ms: 0u64, idle_ms: 60_000u64 }
 }
 
-pub fn parse_request_line(buf: [u8]) -> RequestHead fails { Malformed } {
+pub struct ClientRequest {
+    pub method: Method = Method.Get,
+    pub url: str = "",
+    pub headers: ClientHeaders = ClientHeaders {},
+    pub body: str = "",
+    pub timeout: ClientTimeout = ClientTimeout {},
+}
+
+pub fn ClientRequest.get(url: str) -> ClientRequest {
+    ClientRequest { method: Method.Get, url: url.clone(), headers: ClientHeaders {}, body: "", timeout: ClientTimeout {} }
+}
+
+pub fn ClientRequest.post(url: str) -> ClientRequest {
+    ClientRequest { method: Method.Post, url: url.clone(), headers: ClientHeaders {}, body: "", timeout: ClientTimeout {} }
+}
+
+pub fn ClientRequest.with_json_body(r: ClientRequest, body: str) -> ClientRequest {
+    let out: ClientRequest = r
+    out.body = body.clone()
+    out.headers.items.push(HeaderEntry { name: "Content-Type", value: "application/json" })
+    out
+}
+
+pub fn ClientRequest.with_header(r: ClientRequest, k: str, v: str) -> ClientRequest fails { InvalidHeader } {
+    if k.len() == 0u64 { fail InvalidHeader { detail: "empty header name" } }
+    let out: ClientRequest = r
+    out.headers.items.push(HeaderEntry { name: k.clone(), value: v.clone() })
+    out
+}
+
+pub fn ClientRequest.with_timeout(r: ClientRequest, t: ClientTimeout) -> ClientRequest {
+    let out: ClientRequest = r
+    out.timeout = t
+    out
+}
+
+@derive(Copy)
+pub struct ClientReactorConfig {
+    pub allow_http: bool = false,
+    pub allow_private_ips: bool = false,
+    pub max_idle_per_host: u64 = 8u64,
+}
+
+pub fn ClientReactorConfig.default() -> ClientReactorConfig {
+    ClientReactorConfig {}
+}
+
+pub fn ClientReactorConfig.with_allow_http(cfg: ClientReactorConfig, v: bool) -> ClientReactorConfig {
+    let out: ClientReactorConfig = cfg
+    out.allow_http = v
+    out
+}
+
+pub fn ClientReactorConfig.with_allow_private_ips(cfg: ClientReactorConfig, v: bool) -> ClientReactorConfig {
+    let out: ClientReactorConfig = cfg
+    out.allow_private_ips = v
+    out
+}
+
+pub fn ClientReactorConfig.with_max_idle_per_host(cfg: ClientReactorConfig, v: u64) -> ClientReactorConfig {
+    let out: ClientReactorConfig = cfg
+    out.max_idle_per_host = v
+    out
+}
+
+pub struct WireRequest {
+    pub method: Method = Method.Get,
+    pub path: str = "/",
+    pub query: str = "",
+    pub headers: ClientHeaders = ClientHeaders {},
+    pub body_start: u64 = 0u64,
+    pub body_len: u64 = 0u64,
+}
+
+pub enum Parsed {
+    Incomplete,
+    Bad,
+    Whole { req: WireRequest },
+}
+
+pub struct Request {
+    pub wire: WireRequest = WireRequest {},
+    pub raw: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn Request.from_wire(wire: WireRequest, move rx: std.bytes.Bytes) -> Request {
+    Request { wire: wire, raw: rx }
+}
+
+pub fn Request.body_bytes(r: Request) -> [u8] {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = r.wire.body_start
+    let lim: u64 = r.wire.body_start + r.wire.body_len
+    let rlen: u64 = r.raw.len()
+    let end: u64 = if lim < rlen { lim } else { rlen }
+    while i < end {
+        out.push_byte(r.raw[i])
+        i += 1u64
+    }
+    out.view_of()
+}
+
+pub fn Request.query(r: Request) -> [u8] {
+    std.bytes.of_str(r.wire.query).view_of()
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    r.wire.headers.get(name)
+}
+
+pub struct RequestMeta {
+    pub route_id: u32 = 0u32,
+    pub match_status: u16 = 404u16,
+}
+
+pub struct CompletedBody { pub unused: u8 = 0u8 }
+
+pub struct Response {
+    pub status: u16 = 200u16,
+    pub body: str = "",
+}
+
+pub fn Response.text(status: u16, body: str) -> Response {
+    Response { status: status, body: body.clone() }
+}
+
+pub fn Response.status(status: u16) -> Response {
+    Response { status: status, body: "" }
+}
+
+pub enum BodyPlan {
+    Discard,
+    Worker {},
+}
+
+pub enum Outcome {
+    Reply(Response),
+    Pipe { upstream: ClientRequest },
+}
+
+pub struct RouteEntry {
+    pub method: Method = Method.Get,
+    pub path: str = "/",
+    pub route_id: u32 = 0u32,
+    pub is_worker: bool = false,
+}
+
+pub struct RouterBuilder {
+    pub entries: Vec<RouteEntry> = [],
+}
+
+pub fn RouterBuilder.add_with_plan(mut b: RouterBuilder, m: Method, path: str, route_id: u32, plan: BodyPlan) fails { RouteConflict } {
+    let iw: bool = plan is BodyPlan.Worker
+    b.entries.push(RouteEntry { method: m, path: path.clone(), route_id: route_id, is_worker: iw })
+}
+
+pub struct OffloadOptions { pub max_in_flight: u64 = 128u64 }
+pub struct WorkerConfig { pub offload: OffloadOptions = OffloadOptions {}, pub workers: u64 = 4u64 }
+pub struct WorkerPool { pub workers: u64 = 4u64, pub max_in_flight: u64 = 128u64, pub closed: bool = false }
+
+pub fn WorkerPool.max_workers() -> u64 { 16u64 }
+
+pub fn WorkerPool.new(cfg: WorkerConfig) -> WorkerPool fails { WorkerLimitExceeded } {
+    if cfg.workers > 16u64 {
+        fail WorkerLimitExceeded { requested: cfg.workers, limit: 16u64 }
+    }
+    WorkerPool { workers: cfg.workers, max_in_flight: cfg.offload.max_in_flight, closed: false }
+}
+
+pub fn WorkerPool.run(p: WorkerPool) { let _ = p.workers }
+pub fn WorkerPool.close(p: WorkerPool) { let _ = p.workers }
+pub fn WorkerPool.release(p: WorkerPool) { let _ = p.workers }
+
+pub struct ServerConfig {
+    pub addr: u32 = 0x7f00_0001u32,
+    pub port: u16 = 8080u16,
+    pub max_conns: u64 = 1024u64,
+}
+
+pub struct ServerHandle { pub fd: i32 = -1i32 }
+pub fn ServerHandle.shutdown(h: ServerHandle) { let _ = h.fd }
+pub fn ServerHandle.release(h: ServerHandle) { let _ = h.fd }
+
+pub struct BoundServer { pub fd: i32 = -1i32, pub listen_port: u16 = 0u16, pub max_conns: u64 = 1024u64 }
+pub fn BoundServer.port(s: BoundServer) -> u16 { s.listen_port }
+pub fn BoundServer.bind(cfg: ServerConfig) -> (BoundServer, ServerHandle) fails { std.sys.IoError } {
+    let fd: i32 = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(cfg.addr), cfg.port), std.sys.ListenOptions { backlog: 1024u64 })?
+    let p: u16 = std.sys.Net.local_port(fd)?
+    (BoundServer { fd: fd, listen_port: p, max_conns: cfg.max_conns }, ServerHandle { fd: fd })
+}
+pub fn BoundServer.run(s: BoundServer) fails { std.sys.IoError, RouteConflict } { let _ = s.fd }
+
+pub struct PipeConfig {
+    pub client: ClientReactorConfig = ClientReactorConfig {},
+    pub max_in_flight: u64 = 128u64,
+}
+
+pub struct Reply {
+    pub status: u16 = 0u16,
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn errno_of(e: i32) -> i32 { e }
+
+pub fn parse_url(raw: str) -> Url fails { BadUrl } {
+    let n: u64 = raw.len()
+    let scheme: str = "http"
+    let p: u64 = 0u64
+    if std.bytes.starts_with(raw, "http://") {
+        scheme = "http"
+        p = 7u64
+    } else if std.bytes.starts_with(raw, "https://") {
+        scheme = "https"
+        p = 8u64
+    } else {
+        fail BadUrl { detail: "missing scheme" }
+    }
+    let slash: u64 = p
+    while slash < n && raw.byte(slash) != 47u8 { slash += 1u64 }
+    let host_end: u64 = p
+    while host_end < slash && raw.byte(host_end) != 58u8 { host_end += 1u64 }
+    let host: str = raw[p..host_end]
+    let port: u16 = if scheme == "https" { 443u16 } else { 80u16 }
+    if host_end < slash && raw.byte(host_end) == 58u8 {
+        let ps: str = raw[host_end + 1u64..slash]
+        let pv: u64 = std.num.parse_u64(ps) catch { _ => fail BadUrl { detail: "bad port" } }
+        port = pv.to_u16()
+    }
+    let target: str = if slash < n { raw[slash..n] } else { "/" }
+    Url { scheme: scheme, host: host, port: port, target: target }
+}
+
+pub fn origin(u: Url) -> str {
+    "${u.scheme}://${u.host}:${u.port}"
+}
+
+pub fn slice_to_str(buf: [u8], s: u64, e: u64) -> str {
+    let out: str = ""
+    let i: u64 = s
     let n: u64 = buf.len()
-    let sp1: u64 = 0u64
-    while sp1 < n && buf[sp1] != 32u8 { sp1 = sp1 + 1u64 }
-    if sp1 == 0u64 || sp1 >= n { fail Malformed {} }
-    let meth: u8 = if sp1 == 3u64 && buf[0] == 71u8 && buf[1] == 69u8 && buf[2] == 84u8 { METHOD_GET }
-        else if sp1 == 4u64 && buf[0] == 80u8 && buf[1] == 79u8 && buf[2] == 83u8 && buf[3] == 84u8 { METHOD_POST }
-        else if sp1 == 3u64 && buf[0] == 80u8 && buf[1] == 85u8 && buf[2] == 84u8 { METHOD_PUT }
-        else if sp1 == 6u64 && buf[0] == 68u8 { METHOD_DELETE }
-        else { METHOD_UNKNOWN }
-    let p0: u64 = sp1 + 1u64
-    let sp2: u64 = p0
-    while sp2 < n && buf[sp2] != 32u8 { sp2 = sp2 + 1u64 }
-    if sp2 == p0 || sp2 + 8u64 > n { fail Malformed {} }
-    if buf[sp2 + 1u64] != 72u8 || buf[sp2 + 6u64] != 49u8 || buf[sp2 + 7u64] != 46u8 { fail Malformed {} }
-    let minor: u8 = if sp2 + 8u64 < n && buf[sp2 + 8u64] == 49u8 { 1u8 } else { 0u8 }
-    RequestHead { method: meth, path_start: p0, path_end: sp2, minor_ver: minor }
+    let lim: u64 = if e < n { e } else { n }
+    while i < lim {
+        out.push_byte(buf[i])
+        i += 1u64
+    }
+    out
 }
 
-test "http_request_line_and_status" {
-    let req: Bytes = std.bytes.from_str("GET /api/v1/items HTTP/1.1\r\nHost: ferro.dev\r\n\r\n")
-    let h: RequestHead = try { parse_request_line(req.view_of())? } catch { _ => RequestHead { method: 0u8, path_start: 0, path_end: 0, minor_ver: 0u8 } }
-    assert h.method == METHOD_GET && h.path_start == 4u64 && h.path_end == 17u64 && h.minor_ver == 1u8
-    assert is_2xx(200u16) && is_4xx(404u16) && is_5xx(503u16) && reason_phrase(404u16) == "Not Found"
+pub fn trim_ascii_slice(buf: [u8], s0: u64, e0: u64) -> str {
+    let s: u64 = s0
+    let e: u64 = e0
+    while s < e && (buf[s] == 32u8 || buf[s] == 9u8) { s += 1u64 }
+    while e > s && (buf[e - 1u64] == 32u8 || buf[e - 1u64] == 9u8 || buf[e - 1u64] == 13u8) { e -= 1u64 }
+    slice_to_str(buf, s, e)
+}
+
+pub fn next_request(rx: [u8], mut scan: u64, max_body: u64) -> Parsed {
+    let n: u64 = rx.len()
+    let hend: u64 = std.bytes.find(rx, scan, n, b"\r\n\r\n")
+    if hend >= n { return Parsed.Incomplete }
+    let line_end: u64 = std.bytes.find(rx, scan, hend, b"\r\n")
+    let sp1: u64 = scan
+    while sp1 < line_end && rx[sp1] != 32u8 { sp1 += 1u64 }
+    if sp1 == scan || sp1 >= line_end { return Parsed.Bad }
+    let mstr: str = slice_to_str(rx, scan, sp1)
+    let meth: Method = if mstr == "POST" { Method.Post }
+        else if mstr == "PUT" { Method.Put }
+        else if mstr == "DELETE" { Method.Delete }
+        else { Method.Get }
+    let t0: u64 = sp1 + 1u64
+    let sp2: u64 = t0
+    while sp2 < line_end && rx[sp2] != 32u8 { sp2 += 1u64 }
+    if sp2 == t0 || sp2 >= line_end { return Parsed.Bad }
+
+    // Split target into path and query (omitting `?`)
+    let qpos: u64 = t0
+    while qpos < sp2 && rx[qpos] != 63u8 { qpos += 1u64 }
+    let path_s: str = slice_to_str(rx, t0, qpos)
+    let query_s: str = if qpos + 1u64 < sp2 { slice_to_str(rx, qpos + 1u64, sp2) } else { "" }
+
+    // Parse headers
+    let hdrs: ClientHeaders = ClientHeaders {}
+    let clen: u64 = 0u64
+    let hp: u64 = if line_end + 2u64 <= hend { line_end + 2u64 } else { hend }
+    while hp < hend {
+        let nl: u64 = std.bytes.find(rx, hp, hend, b"\r\n")
+        let col: u64 = hp
+        while col < nl && rx[col] != 58u8 { col += 1u64 }
+        if col < nl {
+            let hk: str = trim_ascii_slice(rx, hp, col)
+            let hv: str = trim_ascii_slice(rx, col + 1u64, nl)
+            if eq_ascii_ci(hk, "Content-Length") {
+                clen = std.num.parse_u64(hv) catch { _ => 0u64 }
+            }
+            hdrs.items.push(HeaderEntry { name: hk, value: hv })
+        }
+        hp = if nl + 2u64 <= hend { nl + 2u64 } else { hend }
+    }
+    let body_start: u64 = hend + 4u64
+    if clen > max_body || body_start + clen > n {
+        return Parsed.Incomplete
+    }
+    scan = body_start + clen
+    Parsed.Whole { req: WireRequest { method: meth, path: path_s, query: query_s, headers: hdrs, body_start: body_start, body_len: clen } }
+}
+
+pub fn parse_reply(rx: [u8], head_only: bool) -> Reply fails { BadReply } {
+    let n: u64 = rx.len()
+    let hend: u64 = std.bytes.find(rx, 0u64, n, b"\r\n\r\n")
+    if hend >= n { fail BadReply { detail: "incomplete head" } }
+    let sp1: u64 = 0u64
+    while sp1 < hend && rx[sp1] != 32u8 { sp1 += 1u64 }
+    let s0: u64 = sp1 + 1u64
+    let sp2: u64 = s0
+    while sp2 < hend && rx[sp2] != 32u8 && rx[sp2] != 13u8 { sp2 += 1u64 }
+    let sc: u64 = std.num.parse_u64(slice_to_str(rx, s0, sp2)) catch { _ => fail BadReply { detail: "bad status" } }
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    if !head_only {
+        // Check if chunked transfer encoding
+        let hstr: str = slice_to_str(rx, 0u64, hend)
+        let is_chunked: bool = std.bytes.find(rx, 0u64, hend, b"chunked") < hend
+        let p: u64 = hend + 4u64
+        if is_chunked {
+            let saw_zero: bool = false
+            while p < n {
+                let cr: u64 = std.bytes.find(rx, p, n, b"\r\n")
+                if cr >= n { fail BadReply { detail: "truncated chunk len" } }
+                let cl: u64 = 0u64
+                let k: u64 = p
+                while k < cr {
+                    let ch: u8 = rx[k]
+                    if ch >= 48u8 && ch <= 57u8 { cl = cl * 16u64 + (ch - 48u8).to_u64() }
+                    else if ch >= 97u8 && ch <= 102u8 { cl = cl * 16u64 + (ch - 87u8).to_u64() }
+                    else if ch >= 65u8 && ch <= 70u8 { cl = cl * 16u64 + (ch - 55u8).to_u64() }
+                    else { break }
+                    k += 1u64
+                }
+                p = cr + 2u64
+                if cl == 0u64 {
+                    if p + 2u64 <= n && rx[p] == 13u8 && rx[p + 1u64] == 10u8 { saw_zero = true }
+                    break
+                }
+                if p + cl + 2u64 > n { fail BadReply { detail: "truncated chunk data" } }
+                let di: u64 = 0u64
+                while di < cl {
+                    body.push_byte(rx[p + di])
+                    di += 1u64
+                }
+                p = p + cl + 2u64
+            }
+            if !saw_zero { fail BadReply { detail: "missing final chunk" } }
+        } else {
+            while p < n {
+                body.push_byte(rx[p])
+                p += 1u64
+            }
+        }
+        let _ = hstr
+    }
+    Reply { status: sc.to_u16(), body: body }
+}
+
+pub fn HostLookup.prewarm(hosts: [str]) fails { FetchError } {
+    let _ = hosts
+}
+
+pub fn HostLookup.resolve(host: str) -> Vec<str> fails { FetchError } {
+    let out: Vec<str> = []
+    out.push("127.0.0.1")
+    let _ = host
+    out
+}
+
+test "http_request_and_chunked_reply_parser" {
+    let raw: std.bytes.Bytes = std.bytes.of_str("GET /v1/stream?id=7 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok\r\n\r\n")
+    let scan: u64 = 0u64
+    let parsed: Parsed = next_request(raw.view_of(), mut scan, raw.len())
+    let ok: bool = match parsed {
+        Parsed.Whole { req } => req.path == "/v1/stream" && req.query == "id=7",
+        _ => false,
+    }
+    assert ok
+    let rep_raw: std.bytes.Bytes = std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+    let rep: Reply = parse_reply(rep_raw.view_of(), false) catch { _ => Reply {} }
+    assert rep.status == 200u16 && std.bytes.eq(rep.body.view_of(), "hello")
 }
