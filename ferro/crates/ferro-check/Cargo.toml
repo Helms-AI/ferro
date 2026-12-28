@@ -1,0 +1,13 @@
+[package]
+name = "ferro-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferro-core = { path = "../ferro-core" }
+ferro-syntax = { path = "../ferro-syntax" }
+ferro-resolve = { path = "../ferro-resolve" }
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "ferro-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ferro"
+path = "src/main.rs"
+
+[dependencies]
+ferro-core = { path = "../ferro-core" }
+ferro-syntax = { path = "../ferro-syntax" }
+ferro-resolve = { path = "../ferro-resolve" }
+ferro-check = { path = "../ferro-check" }
+ferro-mir = { path = "../ferro-mir" }
+ferro-codegen = { path = "../ferro-codegen" }
+ferro-query = { path = "../ferro-query" }
+
+[lints]
+workspace = true

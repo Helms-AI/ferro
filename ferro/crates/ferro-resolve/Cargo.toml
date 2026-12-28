@@ -1,0 +1,12 @@
+[package]
+name = "ferro-resolve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferro-core = { path = "../ferro-core" }
+ferro-syntax = { path = "../ferro-syntax" }
+
+[lints]
+workspace = true
