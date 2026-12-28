@@ -3839,7 +3839,7 @@ pub fn cmd_check(target: str) -> u8 {
     let src: str = ""
     let files: u64 = load_blood_project_into(mut src, target, true)
     if files == 0u64 {
-        std.sys.Stdio.write_err("ferro check: no .blood files found at `${target}`\n")
+        std.sys.Stdio.write_err("ferro check: no .ferro/.blood files found at `${target}`\n")
         return 1u8
     }
     let c: Compiler = compiler_new(src)
@@ -3855,7 +3855,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     let src: str = ""
     let files: u64 = load_blood_project_into(mut src, target, test_mode)
     if files == 0u64 {
-        std.sys.Stdio.write_err("ferro build: no .blood files found at `${target}`\n")
+        std.sys.Stdio.write_err("ferro build: no .ferro/.blood files found at `${target}`\n")
         return 1u8
     }
     let ll: str = compile_sources_to_ll(src, test_mode, filter)
@@ -3898,7 +3898,7 @@ pub fn cmd_test(target: str, filter: str) -> u8 {
     let src: str = ""
     let files: u64 = load_blood_sources_into(mut src, target)
     if files == 0u64 {
-        std.sys.Stdio.write_err("ferro test: no .blood files found at `${target}`\n")
+        std.sys.Stdio.write_err("ferro test: no .ferro/.blood files found at `${target}`\n")
         return 1u8
     }
     let fc: FileCounts = count_blood_text(src, false)

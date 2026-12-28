@@ -154,9 +154,9 @@ pub fn walk_unit_dir_counts(dir: str) -> FileCounts {
                 let sub: FileCounts = walk_unit_dir_counts(full)
                 prod = prod + sub.prod
                 tests = tests + sub.tests
-            } else if str_ends_with(name, ".blood") && !(name == "package.blood") {
+            } else if (str_ends_with(name, ".ferro") || str_ends_with(name, ".blood")) && !(name == "package.blood") && !(name == "package.ferro") {
                 let txt: str = std.sys.Fs.read_str(full)
-                let is_tf: bool = str_ends_with(name, "_tests.blood")
+                let is_tf: bool = str_ends_with(name, "_tests.ferro") || str_ends_with(name, "_tests.blood")
                 let fc: FileCounts = count_blood_text(txt, is_tf)
                 prod = prod + fc.prod
                 tests = tests + fc.tests
@@ -170,13 +170,15 @@ pub fn walk_unit_dir_counts(dir: str) -> FileCounts {
 pub fn measure_unit_counts(area_dir: str, unit: str) -> FileCounts {
     let prod: u64 = 0u64
     let tests: u64 = 0u64
-    let root_f: str = path_join(area_dir, "${unit}.blood")
+    let root_f: str = path_join(area_dir, "${unit}.ferro")
+    if !std.sys.Fs.exists(root_f) { root_f = path_join(area_dir, "${unit}.blood") }
     if std.sys.Fs.exists(root_f) && !std.sys.Fs.is_dir(root_f) {
         let fc: FileCounts = count_blood_text(std.sys.Fs.read_str(root_f), false)
         prod = prod + fc.prod
         tests = tests + fc.tests
     }
-    let sib_t: str = path_join(area_dir, "${unit}_tests.blood")
+    let sib_t: str = path_join(area_dir, "${unit}_tests.ferro")
+    if !std.sys.Fs.exists(sib_t) { sib_t = path_join(area_dir, "${unit}_tests.blood") }
     if std.sys.Fs.exists(sib_t) && !std.sys.Fs.is_dir(sib_t) {
         let ft: FileCounts = count_blood_text(std.sys.Fs.read_str(sib_t), true)
         tests = tests + ft.tests
