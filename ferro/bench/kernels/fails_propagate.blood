@@ -1,0 +1,44 @@
+// Ferro conformance & benchmark kernel: fails_propagate
+// Golden checksum (blood/bench/bvr/sums.tsv): 6118373315698586992
+namespace bench.kernels.fails_propagate;
+
+@derive(Copy)
+pub enum EvalErr { DivZero { at: u32 }, Overflow { code: u32 }, OutOfRange { val: u64 } }
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn fp_step(depth: u32, x: u64, trigger: bool, tag: u32) -> u64 fails { EvalErr } {
+    if depth == 0 {
+        if trigger {
+            let kind: u32 = tag % 3
+            if kind == 0 { fail EvalErr.DivZero { at: tag } }
+            else if kind == 1 { fail EvalErr.Overflow { code: tag + 1 } }
+            else { fail EvalErr.OutOfRange { val: x } }
+        } else {
+            (x ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+        }
+    } else {
+        let d: u64 = depth.to_u64()
+        let pre: u64 = (x + d * 0x517cc1b7) ^ (x >> 13)
+        let inner: u64 = fp_step(depth - 1, pre, trigger, tag)?
+        (inner ^ pre) + d * 0x100000001b3
+    }
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let acc: u64 = 0xcbf29ce484222325
+    for i in 0..200000u64 {
+        let v: u64 = try {
+            fp_step(8, i * 0x9e3779b97f4a7c15 + 17, (i % 50) == 0, i.to_u32())?
+        } catch {
+            EvalErr.DivZero { at } => at.to_u64() ^ 0x1111
+            EvalErr.Overflow { code } => code.to_u64() ^ 0x2222
+            EvalErr.OutOfRange { val } => val ^ 0x3333
+        }
+        acc = fold(acc, v)
+    }
+    acc
+}

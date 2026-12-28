@@ -1,0 +1,78 @@
+// Ferro conformance & benchmark kernel: nbody
+// Golden checksum (blood/bench/bvr/sums.tsv): 7590811516298630182
+namespace bench.kernels.nbody;
+
+@derive(Copy)
+pub struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64 }
+
+const DT: f64 = 0.01
+const PI: f64 = 3.141592653589793
+const SOLAR: f64 = 4.0 * PI * PI
+const DAYS: f64 = 365.24
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+fn init_bodies() -> [Body; 5] {
+    let b: [Body; 5] = [Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR }; 5]
+    b[1] = Body { x: 4.841431442464721, y: -1.1603200440274284, z: -0.10362204447112311, vx: 0.001660076642744037 * DAYS, vy: 0.007699011184197404 * DAYS, vz: -6.90460016972063e-5 * DAYS, mass: 0.0009547919384243266 * SOLAR }
+    b[2] = Body { x: 8.34336671824458, y: 4.124798564124305, z: -0.4035234171143214, vx: -0.002767425107268624 * DAYS, vy: 0.004998528012349172 * DAYS, vz: 2.3041729757376393e-5 * DAYS, mass: 0.0002858859806661308 * SOLAR }
+    b[3] = Body { x: 12.894369562139131, y: -15.111151401698631, z: -0.22330757889265573, vx: 0.002964601375647616 * DAYS, vy: 0.0023784717395948095 * DAYS, vz: -2.9658956854023756e-5 * DAYS, mass: 4.366244043351563e-5 * SOLAR }
+    b[4] = Body { x: 15.379697114850917, y: -25.919314609987964, z: 0.17925877295037118, vx: 0.0026806777249038932 * DAYS, vy: 0.001628241700382423 * DAYS, vz: -9.515922545197159e-5 * DAYS, mass: 5.1513890204661145e-5 * SOLAR }
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let pz: f64 = 0.0
+    for i in 0..5u64 {
+        px = px + b[i].vx * b[i].mass
+        py = py + b[i].vy * b[i].mass
+        pz = pz + b[i].vz * b[i].mass
+    }
+    b[0].vx = -px / SOLAR
+    b[0].vy = -py / SOLAR
+    b[0].vz = -pz / SOLAR
+    b
+}
+
+fn energy(b: [Body; 5]) -> f64 {
+    let e: f64 = 0.0
+    for i in 0..5u64 {
+        e = e + 0.5 * b[i].mass * (b[i].vx * b[i].vx + b[i].vy * b[i].vy + b[i].vz * b[i].vz)
+        for j in (i + 1)..5u64 {
+            let dx: f64 = b[i].x - b[j].x
+            let dy: f64 = b[i].y - b[j].y
+            let dz: f64 = b[i].z - b[j].z
+            e = e - b[i].mass * b[j].mass / (dx * dx + dy * dy + dz * dz).sqrt()
+        }
+    }
+    e
+}
+
+pub fn run() -> u64 {
+    let b: [Body; 5] = init_bodies()
+    let e0: f64 = energy(b)
+    for _s in 0..2000000u64 {
+        for i in 0..5u64 {
+            for j in (i + 1)..5u64 {
+                let dx: f64 = b[i].x - b[j].x
+                let dy: f64 = b[i].y - b[j].y
+                let dz: f64 = b[i].z - b[j].z
+                let d2: f64 = dx * dx + dy * dy + dz * dz
+                let mag: f64 = DT / (d2 * d2.sqrt())
+                let mi: f64 = b[i].mass
+                let mj: f64 = b[j].mass
+                b[i].vx = b[i].vx - dx * mj * mag
+                b[i].vy = b[i].vy - dy * mj * mag
+                b[i].vz = b[i].vz - dz * mj * mag
+                b[j].vx = b[j].vx + dx * mi * mag
+                b[j].vy = b[j].vy + dy * mi * mag
+                b[j].vz = b[j].vz + dz * mi * mag
+            }
+        }
+        for k in 0..5u64 {
+            b[k].x = b[k].x + DT * b[k].vx
+            b[k].y = b[k].y + DT * b[k].vy
+            b[k].z = b[k].z + DT * b[k].vz
+        }
+    }
+    fold(e0.to_bits(), energy(b).to_bits())
+}

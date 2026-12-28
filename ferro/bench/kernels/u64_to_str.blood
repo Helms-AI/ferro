@@ -1,0 +1,30 @@
+// Ferro conformance & benchmark kernel: u64_to_str
+// Golden checksum (blood/bench/bvr/sums.tsv): 8048202122250759841
+namespace bench.kernels.u64_to_str;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 4000000
+    let acc: u64 = 0
+    for i in 0..n {
+        let s: str = ""
+        s.push_u64(mix(i))
+        let slen: u64 = s.len()
+        acc = fold(acc, slen)
+        if slen > 0 {
+            acc = fold(acc, s.byte(0).to_u64() + s.byte(slen - 1).to_u64())
+        }
+    }
+    acc
+}

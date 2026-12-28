@@ -1,0 +1,43 @@
+// Ferro conformance & benchmark kernel: hashmap
+// Golden checksum (blood/bench/bvr/sums.tsv): 14051425449198887717
+namespace bench.kernels.hashmap;
+
+priv fn lcg_raw(mut s: u64) -> u64 {
+    s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    s
+}
+
+fn hm_slot(key: u64, mask: u64) -> u64 { (key.wrapping_mul(11400714819323198485) >> 44) & mask }
+
+pub fn run() -> u64 {
+    provide { Arena } {
+        let n: u64 = 262144
+        let inputs: [u64] = std.slice.new<u64>(n, 0)
+        let rng: u64 = 3
+        for i in 0..n { inputs[i] = lcg_raw(mut rng) | 1 }
+        let keys: [u64] = std.slice.new<u64>(1048576, 0)
+        let vals: [u64] = std.slice.new<u64>(1048576, 0)
+        let mask: u64 = 1048575
+        for i in 0..n {
+            let k: u64 = inputs[i]
+            loop (idx: u64 = hm_slot(k, mask)) {
+                let ki: u64 = keys[idx]
+                if ki == 0 { keys[idx] = k; vals[idx] = i; break }
+                if ki == k { vals[idx] = i; break }
+                continue((idx + 1) & mask)
+            }
+        }
+        let h: u64 = 14695981039346656037
+        for j in 0..(2 * n) {
+            let k: u64 = inputs[(j * 7) % n] ^ (if j % 2 == 1 { 2 } else { 0 })
+            let found: u64 = loop (idx: u64 = hm_slot(k, mask)) {
+                let ki: u64 = keys[idx]
+                if ki == 0 { break 0 }
+                if ki == k { break vals[idx].wrapping_add(1) }
+                continue((idx + 1) & mask)
+            }
+            h = (h ^ found).wrapping_mul(1099511628211)
+        }
+        h
+    }
+}

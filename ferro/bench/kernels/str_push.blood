@@ -1,0 +1,16 @@
+// Ferro conformance & benchmark kernel: str_push
+// Golden checksum (blood/bench/bvr/sums.tsv): 203624
+namespace bench.kernels.str_push;
+
+pub fn run() -> u64 {
+    let s: str = ""
+    let sum: u64 = 0
+    for i in 0..1000000u64 {
+        s.push("abcdefgh")
+        if s.len() == 4096 {
+            sum = sum.wrapping_add(s.byte(i & 4095).to_u64())
+            s = ""
+        }
+    }
+    sum ^ s.len()
+}

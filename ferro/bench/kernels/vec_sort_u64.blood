@@ -1,0 +1,28 @@
+// Ferro conformance & benchmark kernel: vec_sort_u64
+// Golden checksum (blood/bench/bvr/sums.tsv): 16704508262310475366
+namespace bench.kernels.vec_sort_u64;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+pub fn run() -> u64 {
+    let sum: u64 = 0
+    for p in 0..(262144u64 / 4096) {
+        let v: Vec<u64> = Vec.with_capacity<u64>(4096)
+        for i in 0..4096u64 { v.push(mix((p << 12) | i)) }
+        v.sort_u64()
+        let word: u64 = 0
+        for i in 0..4095u64 {
+            word = word.wrapping_mul(31).wrapping_add(v[i])
+            if v[i] > v[i + 1] { word = word.wrapping_add(i + 1) }
+        }
+        word = word.wrapping_mul(31).wrapping_add(v[4095])
+        sum = sum.wrapping_add(word)
+    }
+    sum
+}

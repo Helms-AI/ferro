@@ -1,0 +1,10 @@
+// Ferro conformance & benchmark kernel: vec_push
+// Golden checksum (blood/bench/bvr/sums.tsv): 511
+namespace bench.kernels.vec_push;
+
+pub fn run() -> u64 {
+    let n: u64 = 4000000
+    let v: Vec<u64> = Vec.new()
+    for i in 0..n { v.push(i) }
+    v.len() ^ v[v.len() - 1]
+}

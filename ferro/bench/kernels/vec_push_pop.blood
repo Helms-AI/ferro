@@ -1,0 +1,12 @@
+// Ferro conformance & benchmark kernel: vec_push_pop
+// Golden checksum (blood/bench/bvr/sums.tsv): 7999998000000
+namespace bench.kernels.vec_push_pop;
+
+pub fn run() -> u64 {
+    let n: u64 = 4000000
+    let v: Vec<u64> = Vec.new()
+    for i in 0..n { v.push(i) }
+    let sum: u64 = 0
+    for _i in 0..n { sum = sum.wrapping_add(v.pop() ?? 0) }
+    sum
+}
