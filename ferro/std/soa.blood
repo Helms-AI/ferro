@@ -1,0 +1,69 @@
+// Ferro Structure-of-Arrays (SoA) columnar container for cache-line & SIMD physics/ECS loops (<= 454 prod LOC).
+namespace std.soa;
+
+pub struct ParticleSoA {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub vx: Vec<f64>,
+    pub vy: Vec<f64>,
+    pub mass: Vec<f64>,
+}
+
+pub fn soa_new(cap: u64) -> ParticleSoA {
+    ParticleSoA {
+        x: Vec.with_capacity<f64>(cap),
+        y: Vec.with_capacity<f64>(cap),
+        vx: Vec.with_capacity<f64>(cap),
+        vy: Vec.with_capacity<f64>(cap),
+        mass: Vec.with_capacity<f64>(cap),
+    }
+}
+
+pub fn soa_len(s: ParticleSoA) -> u64 { s.x.len() }
+
+pub fn soa_push(mut s: ParticleSoA, x: f64, y: f64, vx: f64, vy: f64, mass: f64) -> u64 {
+    let id: u64 = s.x.len()
+    s.x.push(x); s.y.push(y); s.vx.push(vx); s.vy.push(vy); s.mass.push(mass)
+    id
+}
+
+pub fn soa_swap_remove(mut s: ParticleSoA, idx: u64) -> bool {
+    let n: u64 = s.x.len()
+    if idx >= n { return false }
+    let last: u64 = n - 1u64
+    if idx != last {
+        s.x[idx] = s.x[last]; s.y[idx] = s.y[last]
+        s.vx[idx] = s.vx[last]; s.vy[idx] = s.vy[last]; s.mass[idx] = s.mass[last]
+    }
+    let _a: Option<f64> = s.x.pop(); let _b: Option<f64> = s.y.pop()
+    let _c: Option<f64> = s.vx.pop(); let _d: Option<f64> = s.vy.pop(); let _e: Option<f64> = s.mass.pop()
+    true
+}
+
+pub fn soa_step(mut s: ParticleSoA, dt: f64, gx: f64, gy: f64) {
+    let n: u64 = s.x.len()
+    for i in 0..n {
+        s.vx[i] = s.vx[i] + gx * dt
+        s.vy[i] = s.vy[i] + gy * dt
+        s.x[i] = s.x[i] + s.vx[i] * dt
+        s.y[i] = s.y[i] + s.vy[i] * dt
+    }
+}
+
+pub fn soa_kinetic_energy(s: ParticleSoA) -> f64 {
+    let e: f64 = 0.0
+    for i in 0..s.x.len() {
+        e = e + 0.5 * s.mass[i] * (s.vx[i] * s.vx[i] + s.vy[i] * s.vy[i])
+    }
+    e
+}
+
+test "soa_columnar_step_and_swap_remove" {
+    let p: ParticleSoA = soa_new(8u64)
+    let i0: u64 = soa_push(mut p, 0.0, 0.0, 2.0, 0.0, 4.0)
+    let i1: u64 = soa_push(mut p, 1.0, 2.0, 0.0, 3.0, 2.0)
+    assert i0 == 0u64 && i1 == 1u64 && soa_len(p) == 2u64
+    soa_step(mut p, 0.5, 0.0, 0.0)
+    assert p.x[0] == 1.0 && p.y[1] == 3.5 && soa_kinetic_energy(p) == 17.0
+    assert soa_swap_remove(mut p, 0u64) && soa_len(p) == 1u64 && p.y[0] == 3.5
+}

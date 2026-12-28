@@ -1,0 +1,66 @@
+// Ferro dense BitSet word engine & typed BitFlags mask operations (<= 756 prod LOC).
+namespace std.bit;
+
+pub struct BitSet {
+    priv words: Vec<u64>,
+    pub bits: u64,
+}
+
+pub fn bs_new(num_bits: u64) -> BitSet {
+    let n_words: u64 = (num_bits + 63u64) >> 6u64
+    BitSet { words: Vec.filled<u64>(n_words, 0u64), bits: num_bits }
+}
+
+pub fn bs_set(mut bs: BitSet, idx: u64) requires idx < bs.bits {
+    let w: u64 = idx >> 6u64
+    bs.words[w] = bs.words[w] | (1u64 << (idx & 63u64))
+}
+
+pub fn bs_clear(mut bs: BitSet, idx: u64) requires idx < bs.bits {
+    let w: u64 = idx >> 6u64
+    bs.words[w] = bs.words[w] & (0xffffffffffffffffu64 ^ (1u64 << (idx & 63u64)))
+}
+
+pub fn bs_test(bs: BitSet, idx: u64) -> bool {
+    if idx >= bs.bits { return false }
+    ((bs.words[idx >> 6u64] >> (idx & 63u64)) & 1u64) != 0u64
+}
+
+pub fn bs_count_ones(bs: BitSet) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..bs.words.len() { c = c + std.u64.popcount(bs.words[i]) }
+    c
+}
+
+pub fn bs_and_count(a: BitSet, b: BitSet) -> u64 {
+    let n: u64 = if a.words.len() < b.words.len() { a.words.len() } else { b.words.len() }
+    let c: u64 = 0u64
+    for i in 0..n { c = c + std.u64.popcount(a.words[i] & b.words[i]) }
+    c
+}
+
+pub fn bs_or_in_place(mut dst: BitSet, src: BitSet) {
+    let n: u64 = if dst.words.len() < src.words.len() { dst.words.len() } else { src.words.len() }
+    for i in 0..n { dst.words[i] = dst.words[i] | src.words[i] }
+}
+
+pub fn flags_contains(mask: u64, bits: u64) -> bool { (mask & bits) == bits }
+pub fn flags_intersects(mask: u64, bits: u64) -> bool { (mask & bits) != 0u64 }
+pub fn flags_insert(mask: u64, bits: u64) -> u64 { mask | bits }
+pub fn flags_remove(mask: u64, bits: u64) -> u64 { mask & (0xffffffffffffffffu64 ^ bits) }
+pub fn flags_toggle(mask: u64, bits: u64) -> u64 { mask ^ bits }
+
+test "bitset_and_bitflags" {
+    let a: BitSet = bs_new(256u64)
+    let b: BitSet = bs_new(256u64)
+    bs_set(mut a, 0u64); bs_set(mut a, 63u64); bs_set(mut a, 130u64); bs_set(mut a, 255u64)
+    bs_set(mut b, 63u64); bs_set(mut b, 130u64); bs_set(mut b, 200u64)
+    assert bs_test(a, 130u64) && !bs_test(a, 131u64) && bs_count_ones(a) == 4u64
+    assert bs_and_count(a, b) == 2u64
+    bs_or_in_place(mut a, b)
+    assert bs_count_ones(a) == 5u64
+    bs_clear(mut a, 63u64)
+    assert !bs_test(a, 63u64) && bs_count_ones(a) == 4u64
+    let f: u64 = flags_insert(1u64, 4u64)
+    assert flags_contains(f, 5u64) && flags_intersects(f, 4u64) && flags_remove(f, 1u64) == 4u64 && flags_toggle(f, 4u64) == 1u64
+}

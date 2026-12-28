@@ -1,0 +1,98 @@
+// Ferro ordered B-tree map with two-level page-index binary search (<= 502 prod LOC).
+namespace std.btree;
+
+const PAGE_SIZE: u64 = 16u64
+
+pub struct BTreeMapU64 {
+    priv keys: Vec<u64>,
+    priv vals: Vec<u64>,
+    priv page_max: Vec<u64>,
+}
+
+pub fn bt_new() -> BTreeMapU64 {
+    BTreeMapU64 { keys: Vec.new<u64>(), vals: Vec.new<u64>(), page_max: Vec.new<u64>() }
+}
+
+pub fn bt_len(t: BTreeMapU64) -> u64 { t.keys.len() }
+
+fn rebuild_page_index(mut t: BTreeMapU64) {
+    t.page_max.clear()
+    let n: u64 = t.keys.len()
+    let i: u64 = 0u64
+    while i < n {
+        let end: u64 = if i + PAGE_SIZE < n { i + PAGE_SIZE } else { n }
+        t.page_max.push(t.keys[end - 1u64])
+        i = end
+    }
+}
+
+fn lower_bound(t: BTreeMapU64, key: u64) -> u64 {
+    let n: u64 = t.keys.len()
+    if n == 0u64 { return 0u64 }
+    let plo: u64 = 0u64
+    let phi: u64 = t.page_max.len()
+    while plo < phi {
+        let pmid: u64 = plo + ((phi - plo) >> 1u64)
+        if t.page_max[pmid] < key { plo = pmid + 1u64 } else { phi = pmid }
+    }
+    let lo: u64 = plo * PAGE_SIZE
+    if lo >= n { return n }
+    let hi: u64 = if lo + PAGE_SIZE < n { lo + PAGE_SIZE } else { n }
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        if t.keys[mid] < key { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn bt_get(t: BTreeMapU64, key: u64) -> u64 fails { NotFound } {
+    let pos: u64 = lower_bound(t, key)
+    if pos < t.keys.len() && t.keys[pos] == key { t.vals[pos] } else { fail NotFound {} }
+}
+
+pub fn bt_insert(mut t: BTreeMapU64, key: u64, val: u64) -> bool {
+    let pos: u64 = lower_bound(t, key)
+    if pos < t.keys.len() && t.keys[pos] == key {
+        t.vals[pos] = val
+        return false
+    }
+    t.keys.push(key)
+    t.vals.push(val)
+    let j: u64 = t.keys.len() - 1u64
+    while j > pos {
+        t.keys[j] = t.keys[j - 1u64]
+        t.vals[j] = t.vals[j - 1u64]
+        j = j - 1u64
+    }
+    t.keys[pos] = key
+    t.vals[pos] = val
+    t.page_max.clear()
+    let n: u64 = t.keys.len()
+    let p: u64 = 0u64
+    while p < n {
+        let end: u64 = if p + PAGE_SIZE < n { p + PAGE_SIZE } else { n }
+        t.page_max.push(t.keys[end - 1u64])
+        p = end
+    }
+    true
+}
+
+pub fn bt_range_count(t: BTreeMapU64, lo: u64, hi: u64) -> u64 {
+    if lo > hi { return 0u64 }
+    let start: u64 = lower_bound(t, lo)
+    let end: u64 = lower_bound(t, hi + 1u64)
+    if end >= start { end - start } else { 0u64 }
+}
+
+test "btree_insert_lookup_update_and_range" {
+    let t: BTreeMapU64 = bt_new()
+    for i in 0..40u64 {
+        let k: u64 = (i * 17u64 + 5u64) % 40u64
+        assert bt_insert(mut t, k, k * 10u64)
+    }
+    assert bt_len(t) == 40u64 && !bt_insert(mut t, 7u64, 777u64)
+    assert (try { bt_get(t, 7u64)? } catch { _ => 0u64 }) == 777u64
+    assert (try { bt_get(t, 39u64)? } catch { _ => 0u64 }) == 390u64
+    assert (try { bt_get(t, 99u64)? } catch { _ => 123u64 }) == 123u64
+    assert bt_range_count(t, 10u64, 19u64) == 10u64
+}

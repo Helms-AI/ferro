@@ -1,0 +1,61 @@
+// Ferro runtime memory layout invariants: 24B SSO str tags, 8B tagged Box, guard buffers & trap codes (<= 17373 prod LOC).
+namespace std.rt;
+
+pub const STR_SSO_TAG_BASE: u8 = 0x80u8
+pub const STR_SSO_MAX_LEN: u8 = 23u8
+pub const STR_VIEW_CAP_MARK: u64 = 0xb000000000000000u64
+pub const STR_NICHE_MIN: u64 = 0xc000000000000000u64
+pub const VEC_MAX_CAP: u64 = 0x0000ffffffffffffu64
+pub const GUARD_TAIL_BYTES: u64 = 8u64
+
+pub const TRAP_BOUNDS: u32 = 1u32
+pub const TRAP_OVERFLOW: u32 = 2u32
+pub const TRAP_DIV_ZERO: u32 = 3u32
+pub const TRAP_ASSERT: u32 = 4u32
+pub const TRAP_REQUIRES: u32 = 5u32
+
+pub fn is_sso_tag(tag_byte: u8) -> bool {
+    tag_byte >= STR_SSO_TAG_BASE && (tag_byte - STR_SSO_TAG_BASE) <= STR_SSO_MAX_LEN
+}
+
+pub fn sso_len(tag_byte: u8) -> u64 {
+    if is_sso_tag(tag_byte) { (tag_byte - STR_SSO_TAG_BASE).to_u64() } else { 0u64 }
+}
+
+pub fn make_sso_tag(len: u64) -> u8 requires len <= 23u64 {
+    (STR_SSO_TAG_BASE.to_u64() + len).to_u8()
+}
+
+pub fn box_is_taken(raw: u64) -> bool { (raw & 1u64) != 0u64 }
+pub fn box_mark_taken(raw: u64) -> u64 { raw | 1u64 }
+pub fn box_clear_tag(raw: u64) -> u64 { raw & 0xfffffffffffffffeu64 }
+
+pub fn vec_alloc_bytes(elem_size: u64, cap: u64) -> u64 {
+    elem_size * cap + GUARD_TAIL_BYTES
+}
+
+pub fn trap_name(code: u32) -> str {
+    if code == TRAP_BOUNDS { "bounds_check" }
+    else if code == TRAP_OVERFLOW { "int_overflow" }
+    else if code == TRAP_DIV_ZERO { "div_by_zero" }
+    else if code == TRAP_ASSERT { "assertion_failed" }
+    else if code == TRAP_REQUIRES { "requires_violation" }
+    else { "unknown_trap" }
+}
+
+pub fn scrub_buffer(mut buf: [u8]) {
+    for i in 0..buf.len() { buf[i] = 0xa5u8 }
+}
+
+test "rt_sso_box_guard_and_trap_invariants" {
+    let t: u8 = make_sso_tag(12u64)
+    assert is_sso_tag(t) && sso_len(t) == 12u64 && !is_sso_tag(0u8) && !is_sso_tag(0xffu8)
+    let raw: u64 = 0x100040u64
+    assert !box_is_taken(raw) && box_is_taken(box_mark_taken(raw)) && box_clear_tag(box_mark_taken(raw)) == raw
+    assert vec_alloc_bytes(8u64, 16u64) == 136u64 && trap_name(TRAP_BOUNDS) == "bounds_check"
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(8, 0u8)
+        scrub_buffer(mut buf)
+        assert buf[0] == 0xa5u8 && buf[7] == 0xa5u8
+    }
+}

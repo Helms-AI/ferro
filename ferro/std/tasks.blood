@@ -1,0 +1,74 @@
+// Ferro structured concurrency scope, cancellation propagation & deterministic task scheduler (<= 1482 prod LOC).
+namespace std.tasks;
+
+pub const STATE_PENDING: u8 = 0u8
+pub const STATE_DONE: u8 = 1u8
+pub const STATE_CANCELLED: u8 = 2u8
+
+pub struct Scope {
+    priv states: Vec<u8>,
+    priv results: Vec<u64>,
+    pub cancelled: bool,
+}
+
+pub fn scope_new() -> Scope {
+    Scope { states: Vec.new<u8>(), results: Vec.new<u64>(), cancelled: false }
+}
+
+pub fn spawn_task(mut sc: Scope, initial: u64) -> u64 {
+    let id: u64 = sc.states.len()
+    sc.states.push(if sc.cancelled { STATE_CANCELLED } else { STATE_PENDING })
+    sc.results.push(initial)
+    id
+}
+
+pub fn complete_task(mut sc: Scope, id: u64, res: u64) -> bool {
+    if id >= sc.states.len() || sc.states[id] != STATE_PENDING { return false }
+    sc.states[id] = STATE_DONE
+    sc.results[id] = res
+    true
+}
+
+pub fn cancel_scope(mut sc: Scope) {
+    sc.cancelled = true
+    for i in 0..sc.states.len() {
+        if sc.states[i] == STATE_PENDING { sc.states[i] = STATE_CANCELLED }
+    }
+}
+
+pub fn join_task(sc: Scope, id: u64) -> u64 fails { NotFound } {
+    if id >= sc.states.len() || sc.states[id] != STATE_DONE { fail NotFound {} }
+    sc.results[id]
+}
+
+pub fn count_by_state(sc: Scope, st: u8) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..sc.states.len() { if sc.states[i] == st { c = c + 1u64 } }
+    c
+}
+
+pub fn par_map_sum(xs: [u64], scale: u64) -> u64 {
+    let sc: Scope = scope_new()
+    for i in 0..xs.len() {
+        let tid: u64 = spawn_task(mut sc, 0u64)
+        let _ok: bool = complete_task(mut sc, tid, xs[i].wrapping_mul(scale))
+    }
+    let acc: u64 = 0u64
+    for i in 0..xs.len() { acc = acc.wrapping_add(try { join_task(sc, i)? } catch { _ => 0u64 }) }
+    acc
+}
+
+test "tasks_scope_join_and_cancel" {
+    let sc: Scope = scope_new()
+    let t0: u64 = spawn_task(mut sc, 0u64)
+    let t1: u64 = spawn_task(mut sc, 0u64)
+    assert complete_task(mut sc, t0, 42u64) && count_by_state(sc, STATE_DONE) == 1u64
+    cancel_scope(mut sc)
+    assert !complete_task(mut sc, t1, 99u64) && count_by_state(sc, STATE_CANCELLED) == 1u64
+    assert (try { join_task(sc, t0)? } catch { _ => 0u64 }) == 42u64
+    assert (try { join_task(sc, t1)? } catch { _ => 77u64 }) == 77u64
+    provide { Arena } {
+        let xs: [u64] = std.slice.new<u64>(4, 5u64)
+        assert par_map_sum(xs, 3u64) == 60u64
+    }
+}

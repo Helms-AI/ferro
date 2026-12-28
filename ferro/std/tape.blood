@@ -1,0 +1,93 @@
+// Ferro Hypothesis-style choice Tape, ShortLex shrink primitives & bt1 RLE framing (<= 629 prod LOC).
+namespace std.tape;
+
+pub struct ChoiceTape {
+    pub draws: Vec<u64>,
+    pub cursor: u64,
+    pub seed: u64,
+}
+
+pub fn tape_new(seed: u64) -> ChoiceTape {
+    ChoiceTape { draws: Vec.new<u64>(), cursor: 0u64, seed: seed }
+}
+
+pub fn tape_from_draws(xs: [u64], seed: u64) -> ChoiceTape {
+    let v: Vec<u64> = Vec.with_capacity<u64>(xs.len())
+    for i in 0..xs.len() { v.push(xs[i]) }
+    ChoiceTape { draws: v, cursor: 0u64, seed: seed }
+}
+
+@overflow(wrap)
+fn next_word(mut seed: u64) -> u64 {
+    seed = seed + 0x9e3779b97f4a7c15u64
+    let z: u64 = seed
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+pub fn tape_draw(mut t: ChoiceTape, bound: u64) -> u64 requires bound > 0u64 {
+    if t.cursor < t.draws.len() {
+        let v: u64 = t.draws[t.cursor] % bound
+        t.cursor = t.cursor + 1u64
+        v
+    } else {
+        let v: u64 = next_word(mut t.seed) % bound
+        t.draws.push(v)
+        t.cursor = t.cursor + 1u64
+        v
+    }
+}
+
+pub fn tape_is_shortlex_smaller(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() { return a.len() < b.len() }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+pub fn tape_delete_span(xs: [u64], start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(xs.len())
+    for i in 0..xs.len() {
+        if i < start || i >= end { out.push(xs[i]) }
+    }
+    out
+}
+
+pub fn tape_encode_bt1(suite: str, seed: u64, draws: [u64]) -> str {
+    let out: str = "bt1_"
+    out.push_u64(draws.len())
+    out.push("_")
+    out.push(suite)
+    out.push("_")
+    out.push_u64(seed)
+    let i: u64 = 0u64
+    while i < draws.len() {
+        out.push("_")
+        if draws[i] == 0u64 {
+            let run: u64 = 0u64
+            while i < draws.len() && draws[i] == 0u64 { run = run + 1u64; i = i + 1u64 }
+            if run >= 2u64 { out.push("z"); out.push_u64(run) } else { out.push("0") }
+        } else {
+            out.push_u64(draws[i])
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+test "tape_replay_shortlex_and_bt1_rle" {
+    let t: ChoiceTape = tape_new(77u64)
+    let d0: u64 = tape_draw(mut t, 100u64)
+    let d1: u64 = tape_draw(mut t, 100u64)
+    let r: ChoiceTape = tape_from_draws(t.draws.view_of(), 77u64)
+    assert tape_draw(mut r, 100u64) == d0 && tape_draw(mut r, 100u64) == d1
+    let reduced: Vec<u64> = tape_delete_span(t.draws.view_of(), 0u64, 1u64)
+    assert reduced.len() == 1u64 && tape_is_shortlex_smaller(reduced.view_of(), t.draws.view_of())
+    provide { Arena } {
+        let ds: [u64] = std.slice.new<u64>(5, 0u64)
+        ds[0] = 5u64; ds[4] = 9u64
+        assert tape_encode_bt1("prop", 1u64, ds) == "bt1_5_prop_1_5_z3_9"
+    }
+}

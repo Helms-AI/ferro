@@ -1,0 +1,13 @@
+// Ferro single-threaded inline interior mutability Cell (<= 12 prod LOC).
+namespace std.cell;
+pub struct CellU64 { priv value: u64 }
+pub fn cell_new(v: u64) -> CellU64 { CellU64 { value: v } }
+pub fn cell_get(c: CellU64) -> u64 { c.value }
+pub fn cell_set(mut c: CellU64, v: u64) { c.value = v }
+pub fn cell_replace(mut c: CellU64, v: u64) -> u64 { let prev: u64 = c.value; c.value = v; prev }
+pub fn cell_into_inner(c: CellU64) -> u64 { c.value }
+test "cell_ops" {
+    let c: CellU64 = cell_new(10)
+    assert cell_get(c) == 10 && cell_replace(mut c, 25) == 10 && cell_get(c) == 25
+    cell_set(mut c, 99); assert cell_into_inner(c) == 99
+}

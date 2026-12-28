@@ -1,0 +1,22 @@
+// Ferro Option combinators: filter, map, map_or, and_then, ok_or (<= 23 prod LOC).
+namespace std.option_ops;
+@derive(Copy)
+pub struct Opt { pub present: bool, pub value: u64 }
+@derive(Copy)
+pub struct Res { pub ok: bool, pub value: u64, pub err: u64 }
+pub fn none() -> Opt { Opt { present: false, value: 0 } }
+pub fn some(v: u64) -> Opt { Opt { present: true, value: v } }
+pub fn filter_min(o: Opt, min_v: u64) -> Opt { if o.present && o.value >= min_v { o } else { none() } }
+pub fn map_add(o: Opt, delta: u64) -> Opt { if o.present { some(o.value.wrapping_add(delta)) } else { none() } }
+pub fn map_or_mul(o: Opt, factor: u64, fallback: u64) -> u64 { if o.present { o.value.wrapping_mul(factor) } else { fallback } }
+pub fn and_then_half(o: Opt) -> Opt { if o.present && (o.value & 1u64) == 0u64 { some(o.value >> 1) } else { none() } }
+pub fn ok_or(o: Opt, err_code: u64) -> Res { if o.present { Res { ok: true, value: o.value, err: 0 } } else { Res { ok: false, value: 0, err: err_code } } }
+test "option_combinators" {
+    let a: Opt = filter_min(some(10), 5)
+    let b: Opt = filter_min(some(3), 5)
+    assert a.present && !b.present && map_add(a, 7).value == 17 && !map_add(b, 7).present
+    assert map_or_mul(a, 3, 99) == 30 && map_or_mul(b, 3, 99) == 99
+    assert and_then_half(some(14)).value == 7 && !and_then_half(some(15)).present
+    let r1: Res = ok_or(a, 404); let r2: Res = ok_or(b, 404)
+    assert r1.ok && r1.value == 10 && !r2.ok && r2.err == 404
+}

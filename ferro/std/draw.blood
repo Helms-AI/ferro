@@ -1,0 +1,98 @@
+// Ferro 2D RGBA software rasterizer: alpha blend, rects, Bresenham lines & circles (<= 394 prod LOC).
+namespace std.draw;
+
+pub struct Canvas {
+    pub width: u64,
+    pub height: u64,
+    pub pixels: Vec<u32>,
+}
+
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    (r.to_u64() | (g.to_u64() << 8u64) | (b.to_u64() << 16u64) | (a.to_u64() << 24u64)).to_u32()
+}
+
+pub fn alpha_over(dst0: u32, src0: u32) -> u32 {
+    let dst: u64 = dst0.to_u64()
+    let src: u64 = src0.to_u64()
+    let sa: u64 = (src >> 24u64) & 255u64
+    if sa == 255u64 { return src0 }
+    if sa == 0u64 { return dst0 }
+    let inv: u64 = 255u64 - sa
+    let r: u64 = (((src & 255u64) * sa) + ((dst & 255u64) * inv)) / 255u64
+    let g: u64 = ((((src >> 8u64) & 255u64) * sa) + (((dst >> 8u64) & 255u64) * inv)) / 255u64
+    let b: u64 = ((((src >> 16u64) & 255u64) * sa) + (((dst >> 16u64) & 255u64) * inv)) / 255u64
+    let a: u64 = sa + (((dst >> 24u64) & 255u64) * inv) / 255u64
+    (r | (g << 8u64) | (b << 16u64) | (a << 24u64)).to_u32()
+}
+
+pub fn canvas_new(w: u64, h: u64, bg: u32) -> Canvas {
+    Canvas { width: w, height: h, pixels: Vec.filled<u32>(w * h, bg) }
+}
+
+pub fn put_pixel(mut c: Canvas, x: i64, y: i64, color: u32) {
+    if x < 0i64 || y < 0i64 { return }
+    let ux: u64 = x.to_u64(); let uy: u64 = y.to_u64()
+    if ux < c.width && uy < c.height {
+        let idx: u64 = uy * c.width + ux
+        c.pixels[idx] = alpha_over(c.pixels[idx], color)
+    }
+}
+
+pub fn get_pixel(c: Canvas, x: u64, y: u64) -> u32 { c.pixels[y * c.width + x] }
+
+pub fn fill_rect(mut c: Canvas, x0: u64, y0: u64, rw: u64, rh: u64, color: u32) {
+    let y1: u64 = if y0 + rh < c.height { y0 + rh } else { c.height }
+    let x1: u64 = if x0 + rw < c.width { x0 + rw } else { c.width }
+    let y: u64 = y0
+    while y < y1 {
+        let x: u64 = x0
+        while x < x1 {
+            let idx: u64 = y * c.width + x
+            c.pixels[idx] = alpha_over(c.pixels[idx], color)
+            x = x + 1u64
+        }
+        y = y + 1u64
+    }
+}
+
+pub fn draw_line(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
+    let dx: i64 = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let sx: i64 = if x0 < x1 { 1i64 } else { -1i64 }
+    let dy: i64 = 0i64 - (if y1 >= y0 { y1 - y0 } else { y0 - y1 })
+    let sy: i64 = if y0 < y1 { 1i64 } else { -1i64 }
+    let err: i64 = dx + dy
+    let x: i64 = x0; let y: i64 = y0
+    while true {
+        put_pixel(mut c, x, y, color)
+        if x == x1 && y == y1 { break }
+        let e2: i64 = 2i64 * err
+        if e2 >= dy { err = err + dy; x = x + sx }
+        if e2 <= dx { err = err + dx; y = y + sy }
+    }
+}
+
+pub fn fill_circle(mut c: Canvas, cx: i64, cy: i64, r: i64, color: u32) {
+    let r2: i64 = r * r
+    let dy: i64 = 0i64 - r
+    while dy <= r {
+        let dx: i64 = 0i64 - r
+        while dx <= r {
+            if dx * dx + dy * dy <= r2 { put_pixel(mut c, cx + dx, cy + dy, color) }
+            dx = dx + 1i64
+        }
+        dy = dy + 1i64
+    }
+}
+
+test "draw_canvas_rect_line_circle_and_alpha" {
+    let bg: u32 = pack_rgba(0u8, 0u8, 0u8, 255u8)
+    let red: u32 = pack_rgba(255u8, 0u8, 0u8, 255u8)
+    let c: Canvas = canvas_new(16u64, 16u64, bg)
+    fill_rect(mut c, 2u64, 2u64, 4u64, 4u64, red)
+    assert get_pixel(c, 3u64, 3u64) == red && get_pixel(c, 0u64, 0u64) == bg
+    let green: u32 = pack_rgba(0u8, 255u8, 0u8, 255u8)
+    draw_line(mut c, 0i64, 0i64, 15i64, 15i64, green)
+    assert get_pixel(c, 0u64, 0u64) == green && get_pixel(c, 15u64, 15u64) == green
+    fill_circle(mut c, 8i64, 8i64, 2i64, red)
+    assert get_pixel(c, 8u64, 8u64) == red && (alpha_over(bg, pack_rgba(200u8, 0u8, 0u8, 128u8)).to_u64() & 255u64) == 100u64
+}

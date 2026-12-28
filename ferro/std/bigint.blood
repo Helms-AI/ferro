@@ -1,0 +1,126 @@
+// Ferro arbitrary-precision base-2^32 BigUInt arithmetic (add, sub, mul, cmp, div_rem; <= 803 prod LOC).
+namespace std.bigint;
+
+pub struct BigUInt {
+    pub limbs: Vec<u32>,
+}
+
+fn trim(mut a: BigUInt) {
+    while a.limbs.len() > 0u64 && a.limbs[a.limbs.len() - 1u64] == 0u32 {
+        let _p: Option<u32> = a.limbs.pop()
+    }
+}
+
+pub fn bi_zero() -> BigUInt { BigUInt { limbs: Vec.new<u32>() } }
+
+pub fn bi_from_u64(x: u64) -> BigUInt {
+    let v: Vec<u32> = Vec.with_capacity<u32>(2u64)
+    if x > 0u64 {
+        v.push((x & 0xffffffffu64).to_u32())
+        let hi: u64 = x >> 32u64
+        if hi > 0u64 { v.push(hi.to_u32()) }
+    }
+    BigUInt { limbs: v }
+}
+
+pub fn bi_is_zero(a: BigUInt) -> bool { a.limbs.len() == 0u64 }
+
+pub fn bi_to_u64(a: BigUInt) -> u64 {
+    let n: u64 = a.limbs.len()
+    if n == 0u64 { 0u64 }
+    else if n == 1u64 { a.limbs[0].to_u64() }
+    else { a.limbs[0].to_u64() | (a.limbs[1].to_u64() << 32u64) }
+}
+
+pub fn bi_cmp(a: BigUInt, b: BigUInt) -> i64 {
+    if a.limbs.len() != b.limbs.len() {
+        return if a.limbs.len() < b.limbs.len() { -1i64 } else { 1i64 }
+    }
+    let i: u64 = a.limbs.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if a.limbs[i] != b.limbs[i] {
+            return if a.limbs[i] < b.limbs[i] { -1i64 } else { 1i64 }
+        }
+    }
+    0i64
+}
+
+pub fn bi_add(a: BigUInt, b: BigUInt) -> BigUInt {
+    let n: u64 = if a.limbs.len() > b.limbs.len() { a.limbs.len() } else { b.limbs.len() }
+    let out: Vec<u32> = Vec.with_capacity<u32>(n + 1u64)
+    let carry: u64 = 0u64
+    for i in 0..n {
+        let av: u64 = if i < a.limbs.len() { a.limbs[i].to_u64() } else { 0u64 }
+        let bv: u64 = if i < b.limbs.len() { b.limbs[i].to_u64() } else { 0u64 }
+        let s: u64 = av + bv + carry
+        out.push((s & 0xffffffffu64).to_u32())
+        carry = s >> 32u64
+    }
+    if carry > 0u64 { out.push(carry.to_u32()) }
+    BigUInt { limbs: out }
+}
+
+pub fn bi_sub(a: BigUInt, b: BigUInt) -> BigUInt fails { Overflow } {
+    if bi_cmp(a, b) < 0i64 { fail Overflow {} }
+    let n: u64 = a.limbs.len()
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    let borrow: u64 = 0u64
+    for i in 0..n {
+        let av: u64 = a.limbs[i].to_u64()
+        let bv: u64 = (if i < b.limbs.len() { b.limbs[i].to_u64() } else { 0u64 }) + borrow
+        if av >= bv {
+            out.push((av - bv).to_u32())
+            borrow = 0u64
+        } else {
+            out.push(((0x100000000u64 + av) - bv).to_u32())
+            borrow = 1u64
+        }
+    }
+    let res: BigUInt = BigUInt { limbs: out }
+    trim(mut res)
+    res
+}
+
+pub fn bi_mul(a: BigUInt, b: BigUInt) -> BigUInt {
+    if bi_is_zero(a) || bi_is_zero(b) { return bi_zero() }
+    let na: u64 = a.limbs.len(); let nb: u64 = b.limbs.len()
+    let out: Vec<u32> = Vec.filled<u32>(na + nb, 0u32)
+    for i in 0..na {
+        let carry: u64 = 0u64
+        let av: u64 = a.limbs[i].to_u64()
+        for j in 0..nb {
+            let prod: u64 = av * b.limbs[j].to_u64() + out[i + j].to_u64() + carry
+            out[i + j] = (prod & 0xffffffffu64).to_u32()
+            carry = prod >> 32u64
+        }
+        out[i + nb] = (out[i + nb].to_u64() + carry).to_u32()
+    }
+    let res: BigUInt = BigUInt { limbs: out }
+    trim(mut res)
+    res
+}
+
+pub fn bi_div_rem_u32(a: BigUInt, d: u32) -> u32 requires d > 0u32 {
+    let rem: u64 = 0u64
+    let du: u64 = d.to_u64()
+    let i: u64 = a.limbs.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let cur: u64 = (rem << 32u64) | a.limbs[i].to_u64()
+        rem = cur % du
+    }
+    rem.to_u32()
+}
+
+test "bigint_add_sub_mul_factorial" {
+    let a: BigUInt = bi_from_u64(0xffffffffffffffffu64)
+    let b: BigUInt = bi_from_u64(1u64)
+    let c: BigUInt = bi_add(a, b)
+    assert c.limbs.len() == 3u64 && c.limbs[0] == 0u32 && c.limbs[1] == 0u32 && c.limbs[2] == 1u32
+    let back: BigUInt = try { bi_sub(c, b)? } catch { _ => bi_zero() }
+    assert bi_cmp(back, a) == 0i64 && bi_to_u64(back) == 0xffffffffffffffffu64
+    let f: BigUInt = bi_from_u64(1u64)
+    for k in 2..21u64 { f = bi_mul(f, bi_from_u64(k)) }
+    assert bi_to_u64(f) == 2432902008176640000u64 && bi_div_rem_u32(f, 19u32) == 0u32
+}

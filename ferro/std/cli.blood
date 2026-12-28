@@ -1,0 +1,57 @@
+// Ferro CLI flag parser, option splitter & Levenshtein edit-distance typo suggestions (<= 4549 prod LOC).
+namespace std.cli;
+
+pub fn is_long_flag(arg: str) -> bool { arg.len() >= 3u64 && arg.byte(0u64) == 45u8 && arg.byte(1u64) == 45u8 }
+pub fn is_short_flag(arg: str) -> bool { arg.len() >= 2u64 && arg.byte(0u64) == 45u8 && arg.byte(1u64) != 45u8 }
+pub fn is_double_dash(arg: str) -> bool { arg == "--" }
+
+pub fn find_eq_byte(arg: str) -> u64 fails { NotFound } {
+    for i in 0..arg.len() { if arg.byte(i) == 61u8 { return i } }
+    fail NotFound {}
+}
+
+pub fn flag_name_matches(arg: str, expected_long: str) -> bool {
+    let eq_pos: u64 = try { find_eq_byte(arg)? } catch { _ => arg.len() }
+    if eq_pos != expected_long.len() { return false }
+    for i in 0..eq_pos { if arg.byte(i) != expected_long.byte(i) { return false } }
+    true
+}
+
+pub fn flag_value_bytes(arg: str) -> Bytes fails { NotFound } {
+    let eq_pos: u64 = find_eq_byte(arg)?
+    let out: Bytes = Bytes.with_capacity(arg.len() - eq_pos - 1u64)
+    let i: u64 = eq_pos + 1u64
+    while i < arg.len() { out.push_byte(arg.byte(i)); i = i + 1u64 }
+    out
+}
+
+pub fn edit_distance(a: str, b: str) -> u64 {
+    let na: u64 = a.len(); let nb: u64 = b.len()
+    if na == 0u64 { return nb }
+    if nb == 0u64 { return na }
+    let prev: Vec<u64> = Vec.with_capacity<u64>(nb + 1u64)
+    let cur: Vec<u64> = Vec.filled<u64>(nb + 1u64, 0u64)
+    for j in 0..(nb + 1u64) { prev.push(j) }
+    for i in 1..(na + 1u64) {
+        cur[0] = i
+        for j in 1..(nb + 1u64) {
+            let cost: u64 = if a.byte(i - 1u64) == b.byte(j - 1u64) { 0u64 } else { 1u64 }
+            let del: u64 = prev[j] + 1u64
+            let ins: u64 = cur[j - 1u64] + 1u64
+            let sub: u64 = prev[j - 1u64] + cost
+            let best: u64 = if del < ins { del } else { ins }
+            cur[j] = if sub < best { sub } else { best }
+        }
+        for j in 0..(nb + 1u64) { prev[j] = cur[j] }
+    }
+    prev[nb]
+}
+
+test "cli_flags_and_typo_distance" {
+    assert is_long_flag("--release") && !is_long_flag("--") && is_double_dash("--")
+    assert is_short_flag("-o") && !is_short_flag("--out")
+    assert flag_name_matches("--opt=z", "--opt") && flag_name_matches("--opt", "--opt") && !flag_name_matches("--other=z", "--opt")
+    let val: Bytes = try { flag_value_bytes("--target=wasm32")? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(val.view_of(), std.bytes.from_str("wasm32").view_of())
+    assert edit_distance("check", "check") == 0u64 && edit_distance("chek", "check") == 1u64 && edit_distance("ratchet", "rachet") == 1u64
+}
