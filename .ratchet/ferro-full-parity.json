@@ -38,7 +38,7 @@
     "description": "Composite integer debt: uncovered_modules(230) + over_50pct_loc_penalties + uncovered_benchmarks + slower_than_blood_benchmarks + non_ferro_bootstrap_files(39) -\u003e 0",
     "command": "if [ -x ferro/target/release/ferro ]; then ferro/target/release/ferro ratchet --metric; else cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- ratchet --metric; fi",
     "baseline": 332,
-    "currentCeiling": 332,
+    "currentCeiling": 320,
     "target": 0
   },
   "adapter": {
@@ -68,7 +68,13 @@
         "ferro/bench/receipts.tsv"
       ],
       "expectedCeiling": 320,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s01-bvr-fair-timer-and-simd-speed",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s01-bvr-fair-timer-and-simd-speed",
+      "workerName": "session-a-codegen-speed",
+      "actualAfter": 320,
+      "startedAt": "2026-12-28T09:50:30.804796Z",
+      "mergedAt": "2026-12-28T10:35:03.629817Z"
     },
     {
       "id": "s02-pure-ferro-core-std-pack-1",
@@ -194,5 +200,5 @@
     }
   ],
   "createdAt": "2026-12-28T09:49:20.416774Z",
-  "updatedAt": "2026-12-28T09:49:20.416774Z"
+  "updatedAt": "2026-12-28T10:35:03.629817Z"
 }
