@@ -320,10 +320,67 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
             c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
             return ()
         }
-        // Qualified enum variant: EnumName.Var[(...) | { ... }]
-        if peek_kind(mut c) == TK_DOT && is_enum_ty(subj.ty) {
-            let _ = bump_tok(mut c)
-            let vt: LexTok = bump_tok(mut c)
+        // Qualified enum variant / TcpConnectStart / IoKind: [ns.]EnumName.Var[(...) | { ... }]
+        if peek_kind(mut c) == TK_DOT {
+            let vt: LexTok = t
+            while eat_kind(mut c, TK_DOT) {
+                vt = bump_tok(mut c)
+            }
+            if subj.ty == TY_CONNECT_START {
+                let want_tag: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Connected") { 0u64 } else { 1u64 }
+                let tr: u32 = fresh_reg(mut c)
+                let cmp: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(tr.to_u64())
+                c.fn_body.push(" = extractvalue { i8, i32 } %v"); c.fn_body.push_u64(subj.reg.to_u64()); c.fn_body.push(", 0\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(cmp.to_u64())
+                c.fn_body.push(" = icmp eq i8 %v"); c.fn_body.push_u64(tr.to_u64())
+                c.fn_body.push(", "); c.fn_body.push_u64(want_tag); c.fn_body.push("\n")
+                if eat_kind(mut c, TK_LBRACE) {
+                    let l_pay: u32 = fresh_lbl(mut c)
+                    c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
+                    c.fn_body.push(", label %L"); c.fn_body.push_u64(l_pay.to_u64())
+                    c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+                    c.fn_body.push("L"); c.fn_body.push_u64(l_pay.to_u64()); c.fn_body.push(":\n")
+                    while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                        if eat_kind(mut c, TK_DOTDOT) { let _ = eat_kind(mut c, TK_COMMA); continue }
+                        let fnm: LexTok = bump_tok(mut c)
+                        let bnm: LexTok = if eat_kind(mut c, TK_COLON) { bump_tok(mut c) } else { fnm }
+                        if !src_eq_lit(c.src, bnm.start, bnm.end, "_") {
+                            let fr: u32 = fresh_reg(mut c)
+                            c.fn_body.push("  %v"); c.fn_body.push_u64(fr.to_u64())
+                            c.fn_body.push(" = extractvalue { i8, i32 } %v"); c.fn_body.push_u64(subj.reg.to_u64()); c.fn_body.push(", 1\n")
+                            bind_val_local(mut c, bnm, Val { reg: fr, ty: TY_I32, elem: TY_VOID })
+                        }
+                        let _ = eat_kind(mut c, TK_COMMA)
+                    }
+                    let _ = eat_kind(mut c, TK_RBRACE)
+                    c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
+                } else {
+                    c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
+                    c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
+                    c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+                }
+                return ()
+            }
+            if subj.ty == TY_I32 {
+                let want_e: u64 = if src_eq_lit(c.src, vt.start, vt.end, "WouldBlock") { 35u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "Interrupted") { 4u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "TimedOut") { 60u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "ConnectionRefused") { 61u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "ConnectionReset") { 54u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "BrokenPipe") { 32u64 }
+                    else if src_eq_lit(c.src, vt.start, vt.end, "AddrInUse") { 48u64 }
+                    else { 0u64 }
+                let cmp: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(cmp.to_u64())
+                c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(subj.reg.to_u64())
+                c.fn_body.push(", "); c.fn_body.push_u64(want_e); c.fn_body.push("\n")
+                c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+                return ()
+            }
+            if is_enum_ty(subj.ty) {
             let ei: u32 = subj.ty - TY_ENUM_BASE
             let en: EnumInfo = c.enums[ei.to_u64()]
             let evi: i64 = find_enum_var(mut c, ei, vt.start, vt.end)
@@ -371,7 +428,9 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                         c.fn_body.push(" = load "); c.fn_body.push(fts)
                         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
                         let btok: LexTok = bump_tok(mut c)
-                        bind_val_local(mut c, btok, Val { reg: fv_r, ty: fld.ty, elem: fld.elem })
+                        if !src_eq_lit(c.src, btok.start, btok.end, "_") {
+                            bind_val_local(mut c, btok, Val { reg: fv_r, ty: fld.ty, elem: fld.elem })
+                        }
                         j = j + 1u64
                         let _ = eat_kind(mut c, TK_COMMA)
                     }
@@ -395,7 +454,9 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                                 c.fn_body.push("  %v"); c.fn_body.push_u64(fv_r.to_u64())
                                 c.fn_body.push(" = load "); c.fn_body.push(fts)
                                 c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
-                                bind_val_local(mut c, bnm, Val { reg: fv_r, ty: fld.ty, elem: fld.elem })
+                                if !src_eq_lit(c.src, bnm.start, bnm.end, "_") {
+                                    bind_val_local(mut c, bnm, Val { reg: fv_r, ty: fld.ty, elem: fld.elem })
+                                }
                                 break
                             }
                             j = j + 1u64
@@ -406,11 +467,15 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                 }
                 c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
             } else {
+                if peek_kind(mut c) == TK_LBRACE && peek_kind_at(mut c, 1u64) == TK_RBRACE {
+                    let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+                }
                 c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
             }
             return ()
+            }
         }
         // Bare variable binding
         bind_val_local(mut c, t, subj)
@@ -749,6 +814,8 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
     let ev: Val = emit_expr(mut c, 0u8)
     let etag: u32 = if is_struct_ty(ev.ty) {
         1000u32 + (ev.ty - TY_STRUCT_BASE)
+    } else if ev.ty == TY_I32 {
+        9001u32
     } else if is_enum_ty(ev.ty) {
         find_enum_var_tag(mut c, t0.start, t0.end)
     } else {
@@ -788,20 +855,25 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
             let saved_locs: u64 = c.locals.len()
             let pt: LexTok = bump_tok(mut c)
             let vtok: LexTok = pt
+            let pref_s: u32 = 0u32
+            let pref_e: u32 = 0u32
             let is_dotted: bool = false
             while eat_kind(mut c, TK_DOT) {
+                if !is_dotted { pref_s = pt.start; pref_e = pt.end; is_dotted = true } else { pref_e = vtok.end }
                 vtok = bump_tok(mut c)
-                is_dotted = true
             }
-            let si: i64 = find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, vtok.start, vtok.end)
-            let is_wild: bool = src_eq_lit(c.src, pt.start, pt.end, "_") || (!is_dotted && si < 0i64 && peek_kind(mut c) == TK_FATARROW)
+            let ns_q_s: u32 = if is_dotted { pref_s } else { c.cur_ns_s }
+            let ns_q_e: u32 = if is_dotted { pref_e } else { c.cur_ns_e }
+            let si: i64 = find_struct_in_ns(mut c, ns_q_s, ns_q_e, vtok.start, vtok.end)
+            let is_io_err: bool = si < 0i64 && src_eq_lit(c.src, vtok.start, vtok.end, "IoError")
+            let is_wild: bool = src_eq_lit(c.src, pt.start, pt.end, "_") || (!is_dotted && si < 0i64 && !is_io_err && peek_kind(mut c) == TK_FATARROW)
             let arm_l: u32 = fresh_lbl(mut c)
             let nxt_l: u32 = fresh_lbl(mut c)
 
             if is_wild {
                 c.fn_body.push("  br label %L"); c.fn_body.push_u64(arm_l.to_u64()); c.fn_body.push("\n")
             } else {
-                let etag: u32 = if si >= 0i64 { 1000u32 + si.to_u32() } else { find_enum_var_tag(mut c, vtok.start, vtok.end) }
+                let etag: u32 = if si >= 0i64 { 1000u32 + si.to_u32() } else if is_io_err { 9001u32 } else { find_enum_var_tag(mut c, vtok.start, vtok.end) }
                 let cmp_r: u32 = fresh_reg(mut c)
                 c.fn_body.push("  %v"); c.fn_body.push_u64(cmp_r.to_u64())
                 c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(tag_r.to_u64())
@@ -813,8 +885,27 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
 
             c.fn_body.push("L"); c.fn_body.push_u64(arm_l.to_u64()); c.fn_body.push(":\n")
             c.terminated = false
-            // Bind struct fields if `{ field1, .. }` follows error struct name
-            if si >= 0i64 && eat_kind(mut c, TK_LBRACE) {
+            // Bind bare catch-all variable `e => ...` to error code from @__sh_err_buf
+            if is_wild && !src_eq_lit(c.src, pt.start, pt.end, "_") {
+                let er_i: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(er_i.to_u64())
+                c.fn_body.push(" = load i32, ptr @__sh_err_buf, align 4\n")
+                bind_val_local(mut c, pt, Val { reg: er_i, ty: TY_I32, elem: TY_VOID })
+            } else if is_io_err && eat_kind(mut c, TK_LBRACE) {
+                let er_i: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(er_i.to_u64())
+                c.fn_body.push(" = load i32, ptr @__sh_err_buf, align 4\n")
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    if eat_kind(mut c, TK_DOTDOT) { let _ = eat_kind(mut c, TK_COMMA); continue }
+                    let fnm: LexTok = bump_tok(mut c)
+                    let bnm: LexTok = if eat_kind(mut c, TK_COLON) { bump_tok(mut c) } else { fnm }
+                    if !src_eq_lit(c.src, bnm.start, bnm.end, "_") {
+                        bind_val_local(mut c, bnm, Val { reg: er_i, ty: TY_I32, elem: TY_VOID })
+                    }
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            } else if si >= 0i64 && eat_kind(mut c, TK_LBRACE) {
                 let sty: u32 = TY_STRUCT_BASE + si.to_u32()
                 let sts: str = llvm_ty_str(mut c, sty)
                 let er_v: u32 = fresh_reg(mut c)
@@ -1251,5 +1342,322 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     c.fn_body.push(", ptr %v"); c.fn_body.push_u64(cur_cn.to_u64()); c.fn_body.push(")\n")
     Val { reg: t_r, ty: TY_TASK, elem: res_ty }
 }
+
+// ---- race_ok { arm0, arm1, ... } / all { arm0, ... } / with_timeout(dur) { body } ----
+
+pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
+    let _ = eat_kind(mut c, TK_LBRACE)
+    // Create shared %RaceState { cancel_node, won_atomic, err_tag, [128 x i8] res_buf }
+    let par_cn: u32 = fresh_reg(mut c)
+    let r_cn: u32 = fresh_reg(mut c)
+    let rs_r: u32 = fresh_reg(mut c)
+    let rs_cnp: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(par_cn.to_u64())
+    c.fn_body.push(" = load ptr, ptr @__sh_cur_cancel, align 8\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(r_cn.to_u64())
+    c.fn_body.push(" = call ptr @sh_cancel_new(ptr %v"); c.fn_body.push_u64(par_cn.to_u64()); c.fn_body.push(")\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(rs_r.to_u64())
+    c.fn_body.push(" = call ptr @calloc(i64 1, i64 152)\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(rs_cnp.to_u64())
+    c.fn_body.push(" = getelementptr inbounds %RaceState, ptr %v"); c.fn_body.push_u64(rs_r.to_u64()); c.fn_body.push(", i32 0, i32 0\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(r_cn.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(rs_cnp.to_u64()); c.fn_body.push(", align 8\n")
+
+    // Pack current outer locals + rs_r into shared env struct
+    let cap_n: u64 = c.locals.len()
+    let env_ts: str = "{ ptr"
+    let i0: u64 = 0u64
+    while i0 < cap_n {
+        env_ts.push(", ")
+        let lc: LocalInfo = c.locals[i0]
+        if lc.is_ref { env_ts.push("ptr") } else { push_llvm_ty(mut env_ts, mut c, lc.ty) }
+        i0 = i0 + 1u64
+    }
+    env_ts.push(" }")
+
+    let sz_r: u32 = fresh_reg(mut c)
+    let env_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(sz_r.to_u64())
+    c.fn_body.push(" = ptrtoint ptr getelementptr ("); c.fn_body.push(env_ts); c.fn_body.push(", ptr null, i32 1) to i64\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(env_r.to_u64())
+    c.fn_body.push(" = call ptr @malloc(i64 %v"); c.fn_body.push_u64(sz_r.to_u64()); c.fn_body.push(")\n")
+    let ep0: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(ep0.to_u64())
+    c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(env_ts)
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64()); c.fn_body.push(", i32 0, i32 0\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(rs_r.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep0.to_u64()); c.fn_body.push(", align 8\n")
+
+    let ci: u64 = 0u64
+    while ci < cap_n {
+        let lc: LocalInfo = c.locals[ci]
+        let ep: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(ep.to_u64())
+        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(env_ts)
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
+        c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(ci + 1u64); c.fn_body.push("\n")
+        if lc.is_ref {
+            c.fn_body.push("  store ptr %p_"); c.fn_body.push_u64(lc.slot.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+        } else {
+            let lts: str = llvm_ty_str(mut c, lc.ty)
+            let lv: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(" = load "); c.fn_body.push(lts)
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(lc.slot.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  store "); c.fn_body.push(lts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+        }
+        ci = ci + 1u64
+    }
+
+    let arm_ids: Vec<u32> = Vec.new()
+    let arm_ret_ty: u32 = TY_VOID
+    let arm_ret_elem: u32 = TY_VOID
+
+    while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        let aid: u32 = c.next_clo
+        c.next_clo = c.next_clo + 1u32
+        arm_ids.push(aid)
+
+        let sv_allocas: str = ""
+        sv_allocas.push(c.fn_allocas)
+        let sv_body: str = ""
+        sv_body.push(c.fn_body)
+        let sv_reg: u32 = c.next_reg
+        let sv_lbl: u32 = c.next_lbl
+        let sv_rty: u32 = c.cur_ret_ty
+        let sv_rel: u32 = c.cur_ret_elem
+        let sv_term: bool = c.terminated
+        let sv_bdepth: u32 = c.block_depth
+        let sv_def_len: u64 = c.defers.len()
+
+        c.fn_allocas.clear()
+        c.fn_body.clear()
+        c.next_reg = 1u32
+        c.next_lbl = 1u32
+        c.cur_ret_ty = TY_VOID
+        c.cur_ret_elem = TY_VOID
+        c.terminated = false
+        c.block_depth = 0u32
+
+        c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
+        c.fn_body.push("  %t_env_p = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 1\n")
+        c.fn_body.push("  %env_p = load ptr, ptr %t_env_p, align 8\n")
+        c.fn_body.push("  %t_cn_p = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 2\n")
+        c.fn_body.push("  %t_cn = load ptr, ptr %t_cn_p, align 8\n")
+        c.fn_body.push("  store ptr %t_cn, ptr @__sh_cur_cancel, align 8\n")
+        c.fn_body.push("  %t_lctx = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 4\n")
+        c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 @__sh_layer_ctx, ptr align 8 %t_lctx, i64 128, i1 false)\n")
+        c.fn_body.push("  %rs_p0 = getelementptr inbounds "); c.fn_body.push(env_ts); c.fn_body.push(", ptr %env_p, i32 0, i32 0\n")
+        c.fn_body.push("  %rs_p = load ptr, ptr %rs_p0, align 8\n")
+
+        let arm_locs_start: u64 = c.locals.len()
+        let ui: u64 = 0u64
+        while ui < cap_n {
+            let lc: LocalInfo = c.locals[ui]
+            let ep: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(ep.to_u64())
+            c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(env_ts)
+            c.fn_body.push(", ptr %env_p, i32 0, i32 "); c.fn_body.push_u64(ui + 1u64); c.fn_body.push("\n")
+            let lts: str = llvm_ty_str(mut c, lc.ty)
+            let lv: u32 = fresh_reg(mut c)
+            let aslot: u32 = emit_alloca_slot(mut c, lc.ty)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(" = load "); c.fn_body.push(lts)
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  store "); c.fn_body.push(lts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(lv.to_u64())
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(aslot.to_u64()); c.fn_body.push(", align 8\n")
+            c.locals.push(LocalInfo { name_s: lc.name_s, name_e: lc.name_e, slot: aslot, ty: lc.ty, elem: lc.elem, is_ref: false })
+            ui = ui + 1u64
+        }
+
+        let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        if arm_ret_ty == TY_VOID && av.ty != TY_VOID {
+            arm_ret_ty = av.ty
+            arm_ret_elem = av.elem
+        }
+        if !c.terminated {
+            let ef: u32 = fresh_reg(mut c)
+            let l_ok: u32 = fresh_lbl(mut c)
+            let l_err: u32 = fresh_lbl(mut c)
+            let l_done: u32 = fresh_lbl(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(ef.to_u64())
+            c.fn_body.push(" = load i1, ptr @__sh_err_flag, align 1\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_err.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push("\n")
+
+            c.fn_body.push("L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
+            if is_race {
+                let wp: u32 = fresh_reg(mut c)
+                let cmx: u32 = fresh_reg(mut c)
+                let won: u32 = fresh_reg(mut c)
+                let l_win: u32 = fresh_lbl(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(wp.to_u64())
+                c.fn_body.push(" = getelementptr inbounds %RaceState, ptr %rs_p, i32 0, i32 1\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(cmx.to_u64())
+                c.fn_body.push(" = cmpxchg ptr %v"); c.fn_body.push_u64(wp.to_u64()); c.fn_body.push(", i32 0, i32 1 acq_rel acquire\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(won.to_u64())
+                c.fn_body.push(" = extractvalue { i32, i1 } %v"); c.fn_body.push_u64(cmx.to_u64()); c.fn_body.push(", 1\n")
+                c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(won.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(l_win.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("L"); c.fn_body.push_u64(l_win.to_u64()); c.fn_body.push(":\n")
+                if av.ty != TY_VOID {
+                    let rbp: u32 = fresh_reg(mut c)
+                    let ats: str = llvm_ty_str(mut c, av.ty)
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(rbp.to_u64())
+                    c.fn_body.push(" = getelementptr inbounds %RaceState, ptr %rs_p, i32 0, i32 3\n")
+                    c.fn_body.push("  store "); c.fn_body.push(ats)
+                    c.fn_body.push(" %v"); c.fn_body.push_u64(av.reg.to_u64())
+                    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(rbp.to_u64()); c.fn_body.push(", align 8\n")
+                }
+                c.fn_body.push("  call void @sh_cancel_trigger(ptr %t_cn)\n")
+                c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            } else {
+                c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+            }
+
+            c.fn_body.push("L"); c.fn_body.push_u64(l_err.to_u64()); c.fn_body.push(":\n")
+            if !is_race {
+                let ep_t: u32 = fresh_reg(mut c)
+                let et_v: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(et_v.to_u64())
+                c.fn_body.push(" = load i32, ptr @__sh_err_tag, align 4\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(ep_t.to_u64())
+                c.fn_body.push(" = getelementptr inbounds %RaceState, ptr %rs_p, i32 0, i32 2\n")
+                c.fn_body.push("  store atomic i32 %v"); c.fn_body.push_u64(et_v.to_u64())
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep_t.to_u64()); c.fn_body.push(" release, align 4\n")
+                c.fn_body.push("  call void @sh_cancel_trigger(ptr %t_cn)\n")
+            }
+            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push("\n")
+
+            c.fn_body.push("L"); c.fn_body.push_u64(l_done.to_u64()); c.fn_body.push(":\n")
+            c.fn_body.push("  ret ptr null\n")
+        }
+
+        c.defs_ir.push("define internal ptr @__sh_race_")
+        c.defs_ir.push_u64(aid.to_u64())
+        c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+        c.defs_ir.push(c.fn_allocas)
+        c.defs_ir.push("  br label %bb_start\nbb_start:\n")
+        c.defs_ir.push(c.fn_body)
+        c.defs_ir.push("}\n\n")
+
+        while c.locals.len() > arm_locs_start { let _ = c.locals.pop() }
+        while c.defers.len() > sv_def_len { let _ = c.defers.pop() }
+        c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
+        c.fn_body.clear(); c.fn_body.push(sv_body)
+        c.next_reg = sv_reg
+        c.next_lbl = sv_lbl
+        c.cur_ret_ty = sv_rty
+        c.cur_ret_elem = sv_rel
+        c.terminated = sv_term
+        c.block_depth = sv_bdepth
+
+        let _ = eat_kind(mut c, TK_COMMA)
+    }
+    let _ = eat_kind(mut c, TK_RBRACE)
+
+    // Spawn all arms concurrently, then join EVERY arm so all loser defers finish before returning!
+    let task_regs: Vec<u32> = Vec.new()
+    let si: u64 = 0u64
+    while si < arm_ids.len() {
+        let tr: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(tr.to_u64())
+        c.fn_body.push(" = call ptr @sh_task_spawn(ptr @__sh_race_"); c.fn_body.push_u64(arm_ids[si].to_u64())
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(r_cn.to_u64()); c.fn_body.push(")\n")
+        task_regs.push(tr)
+        si = si + 1u64
+    }
+    let ji: u64 = 0u64
+    while ji < task_regs.len() {
+        let jtmp: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(jtmp.to_u64())
+        c.fn_body.push(" = call ptr @sh_task_join(ptr %v"); c.fn_body.push_u64(task_regs[ji].to_u64()); c.fn_body.push(")\n")
+        ji = ji + 1u64
+    }
+
+    if is_race && arm_ret_ty != TY_VOID {
+        let rbp: u32 = fresh_reg(mut c)
+        let rr: u32 = fresh_reg(mut c)
+        let rts: str = llvm_ty_str(mut c, arm_ret_ty)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(rbp.to_u64())
+        c.fn_body.push(" = getelementptr inbounds %RaceState, ptr %v"); c.fn_body.push_u64(rs_r.to_u64()); c.fn_body.push(", i32 0, i32 3\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(rr.to_u64())
+        c.fn_body.push(" = load "); c.fn_body.push(rts)
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(rbp.to_u64()); c.fn_body.push(", align 8\n")
+        return Val { reg: rr, ty: arm_ret_ty, elem: arm_ret_elem }
+    }
+    Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+}
+
+pub fn emit_with_timeout(mut c: Compiler) -> Val {
+    let _ = eat_kind(mut c, TK_LPAREN)
+    let dur_v: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
+    let _ = eat_kind(mut c, TK_RPAREN)
+
+    let par_cn: u32 = fresh_reg(mut c)
+    let t_cn: u32 = fresh_reg(mut c)
+    let sv_slot: u32 = emit_alloca_slot(mut c, TY_CANCEL)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(par_cn.to_u64())
+    c.fn_body.push(" = load ptr, ptr @__sh_cur_cancel, align 8\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(par_cn.to_u64())
+    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(sv_slot.to_u64()); c.fn_body.push(", align 8\n")
+    c.fn_body.push("  %v"); c.fn_body.push_u64(t_cn.to_u64())
+    c.fn_body.push(" = call ptr @sh_cancel_new(ptr %v"); c.fn_body.push_u64(par_cn.to_u64()); c.fn_body.push(")\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(t_cn.to_u64())
+    c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
+
+    // Spawn a timer watchdog task that sleeps dur_ns and cancels t_cn if still active
+    let tid: u32 = c.next_clo
+    c.next_clo = c.next_clo + 1u32
+    let env_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(env_r.to_u64())
+    c.fn_body.push(" = call ptr @malloc(i64 16)\n")
+    c.fn_body.push("  store i64 %v"); c.fn_body.push_u64(dur_v.reg.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64()); c.fn_body.push(", align 8\n")
+    let tp_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(tp_r.to_u64())
+    c.fn_body.push(" = getelementptr inbounds i8, ptr %v"); c.fn_body.push_u64(env_r.to_u64()); c.fn_body.push(", i64 8\n")
+    c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(t_cn.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(tp_r.to_u64()); c.fn_body.push(", align 8\n")
+
+    c.defs_ir.push("define internal ptr @__sh_to_"); c.defs_ir.push_u64(tid.to_u64()); c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+    c.defs_ir.push("  %ep0 = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 1\n")
+    c.defs_ir.push("  %ep = load ptr, ptr %ep0, align 8\n")
+    c.defs_ir.push("  %cnp = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 2\n")
+    c.defs_ir.push("  %cn = load ptr, ptr %cnp, align 8\n")
+    c.defs_ir.push("  store ptr %cn, ptr @__sh_cur_cancel, align 8\n")
+    c.defs_ir.push("  %dur = load i64, ptr %ep, align 8\n")
+    c.defs_ir.push("  call void @sh_sleep_ns(i64 %dur)\n")
+    c.defs_ir.push("  call void @sh_cancel_trigger(ptr %cn)\n")
+    c.defs_ir.push("  ret ptr null\n}\n\n")
+
+    let wt_r: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(wt_r.to_u64())
+    c.fn_body.push(" = call ptr @sh_task_spawn(ptr @__sh_to_"); c.fn_body.push_u64(tid.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(t_cn.to_u64()); c.fn_body.push(")\n")
+
+    let bv: Val = emit_block(mut c, true)
+    if !c.terminated {
+        c.fn_body.push("  call void @sh_cancel_trigger(ptr %v"); c.fn_body.push_u64(t_cn.to_u64()); c.fn_body.push(")\n")
+        let jt: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(jt.to_u64())
+        c.fn_body.push(" = call ptr @sh_task_join(ptr %v"); c.fn_body.push_u64(wt_r.to_u64()); c.fn_body.push(")\n")
+        let rest_cn: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(rest_cn.to_u64())
+        c.fn_body.push(" = load ptr, ptr %loc_"); c.fn_body.push_u64(sv_slot.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(rest_cn.to_u64())
+        c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
+    }
+    bv
+}
+
 
 

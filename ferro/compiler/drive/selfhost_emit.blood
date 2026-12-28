@@ -102,6 +102,61 @@ pub fn emit_coerce(mut c: Compiler, v: Val, target: u32) -> Val {
         c.fn_body.push("\n")
         return Val { reg: r, ty: target, elem: TY_VOID }
     }
+    if v.ty == TY_BOOL && is_int_ty(target) {
+        let r: u32 = fresh_reg(mut c)
+        let dt: str = llvm_ty_str(mut c, target)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = zext i1 %v"); c.fn_body.push_u64(v.reg.to_u64())
+        c.fn_body.push(" to "); c.fn_body.push(dt); c.fn_body.push("\n")
+        return Val { reg: r, ty: target, elem: TY_VOID }
+    }
+    if is_int_ty(v.ty) && target == TY_BOOL {
+        let r: u32 = fresh_reg(mut c)
+        let st: str = llvm_ty_str(mut c, v.ty)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = icmp ne "); c.fn_body.push(st)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+        return Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
+    }
+    if is_option_ty(v.ty) && is_option_ty(target) && v.ty != target {
+        let src_oi: OptionInfo = c.options[(v.ty - TY_OPTION_BASE).to_u64()]
+        let dst_oi: OptionInfo = c.options[(target - TY_OPTION_BASE).to_u64()]
+        let sts: str = llvm_ty_str(mut c, v.ty)
+        let dts: str = llvm_ty_str(mut c, target)
+        let tg: u32 = fresh_reg(mut c)
+        let sv: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(tg.to_u64())
+        c.fn_body.push(" = extractvalue "); c.fn_body.push(sts); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(sv.to_u64())
+        c.fn_body.push(" = extractvalue "); c.fn_body.push(sts); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+        let r0: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r0.to_u64())
+        c.fn_body.push(" = insertvalue "); c.fn_body.push(dts); c.fn_body.push(" zeroinitializer, i8 %v"); c.fn_body.push_u64(tg.to_u64()); c.fn_body.push(", 0\n")
+        if is_int_ty(src_oi.inner) && is_int_ty(dst_oi.inner) {
+            let cv: Val = emit_coerce(mut c, Val { reg: sv, ty: src_oi.inner, elem: TY_VOID }, dst_oi.inner)
+            let dits: str = llvm_ty_str(mut c, dst_oi.inner)
+            let r1: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r1.to_u64())
+            c.fn_body.push(" = insertvalue "); c.fn_body.push(dts); c.fn_body.push(" %v"); c.fn_body.push_u64(r0.to_u64())
+            c.fn_body.push(", "); c.fn_body.push(dits); c.fn_body.push(" %v"); c.fn_body.push_u64(cv.reg.to_u64()); c.fn_body.push(", 1\n")
+            return Val { reg: r1, ty: target, elem: dst_oi.inner }
+        }
+        return Val { reg: r0, ty: target, elem: dst_oi.inner }
+    }
+    if (v.ty == TY_VEC || v.ty == TY_BYTES || v.ty == TY_STR) && target == TY_SLICE {
+        let p0: u32 = fresh_reg(mut c)
+        let l0: u32 = fresh_reg(mut c)
+        let s0: u32 = fresh_reg(mut c)
+        let s1: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(p0.to_u64()); c.fn_body.push(" = extractvalue %Buf %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(l0.to_u64()); c.fn_body.push(" = extractvalue %Buf %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(s0.to_u64()); c.fn_body.push(" = insertvalue %Slice undef, ptr %v"); c.fn_body.push_u64(p0.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(" = insertvalue %Slice %v"); c.fn_body.push_u64(s0.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l0.to_u64()); c.fn_body.push(", 1\n")
+        return Val { reg: s1, ty: TY_SLICE, elem: v.elem }
+    }
+    if (v.ty == TY_TOKEN && target == TY_U64) || (v.ty == TY_U64 && target == TY_TOKEN) {
+        return Val { reg: v.reg, ty: target, elem: TY_VOID }
+    }
     v
 }
 
@@ -138,6 +193,18 @@ pub fn emit_bool_const(mut c: Compiler, b: bool) -> Val {
 
 pub fn emit_buf_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     let slot: u32 = emit_alloca_slot(mut c, TY_STR)
+    if v.ty == TY_SLICE {
+        let p0: u32 = fresh_reg(mut c)
+        let l0: u32 = fresh_reg(mut c)
+        let b0: u32 = fresh_reg(mut c)
+        let b1: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(p0.to_u64()); c.fn_body.push(" = extractvalue %Slice %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(l0.to_u64()); c.fn_body.push(" = extractvalue %Slice %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(b0.to_u64()); c.fn_body.push(" = insertvalue %Buf zeroinitializer, ptr %v"); c.fn_body.push_u64(p0.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(b1.to_u64()); c.fn_body.push(" = insertvalue %Buf %v"); c.fn_body.push_u64(b0.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l0.to_u64()); c.fn_body.push(", 1\n")
+        c.fn_body.push("  store %Buf %v"); c.fn_body.push_u64(b1.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+        return slot
+    }
     c.fn_body.push("  store %Buf %v")
     c.fn_body.push_u64(v.reg.to_u64())
     c.fn_body.push(", ptr %loc_")
@@ -422,8 +489,34 @@ pub fn emit_place_ptr(mut c: Compiler) -> PlaceRef {
                     c.fn_body.push("\n")
                     cur = PlaceRef { reg: nr, ty: fld.ty, elem: fld.elem, is_ptr_reg: true }
                 }
+            } else if cur.ty == TY_POLLEV {
+                let fidx: u64 = if src_eq_lit(c.src, fnm.start, fnm.end, "token") { 0u64 }
+                    else if src_eq_lit(c.src, fnm.start, fnm.end, "readable") { 1u64 }
+                    else { 2u64 }
+                let fty: u32 = if fidx == 0u64 { TY_TOKEN } else { TY_BOOL }
+                let nr: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(nr.to_u64())
+                c.fn_body.push(" = getelementptr inbounds %PollEv, ptr "); push_place_name(mut c.fn_body, cur)
+                c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fidx); c.fn_body.push("\n")
+                cur = PlaceRef { reg: nr, ty: fty, elem: TY_VOID, is_ptr_reg: true }
+            } else if cur.ty == TY_TOKEN && src_eq_lit(c.src, fnm.start, fnm.end, "raw") {
+                cur = PlaceRef { reg: cur.reg, ty: TY_U64, elem: TY_VOID, is_ptr_reg: cur.is_ptr_reg }
+            } else if cur.ty == TY_I32 && src_eq_lit(c.src, fnm.start, fnm.end, "kind") {
+                cur = PlaceRef { reg: cur.reg, ty: TY_I32, elem: TY_VOID, is_ptr_reg: cur.is_ptr_reg }
             }
         } else if peek_kind(mut c) == TK_LBRACK {
+            // Do not consume slice syntax `x[a..b]` as a place; leave it for emit_postfix
+            let is_slice_idx: bool = false
+            let so: u64 = 1u64
+            let sd: u64 = 1u64
+            while sd > 0u64 && peek_kind_at(mut c, so) != TK_EOF {
+                let sk: u8 = peek_kind_at(mut c, so)
+                if sk == TK_LBRACK { sd = sd + 1u64 }
+                else if sk == TK_RBRACK { sd = sd - 1u64 }
+                else if sk == TK_DOTDOT && sd == 1u64 { is_slice_idx = true; break }
+                so = so + 1u64
+            }
+            if is_slice_idx { break }
             let _ = bump_tok(mut c)
             let idx_v: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
             let _ = eat_kind(mut c, TK_RBRACK)
@@ -497,6 +590,13 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
     if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "IpFamily") || src_eq_lit(c.src, sub_tok.start, sub_tok.end, "SockKind") {
         return emit_int_const(mut c, 1u64, TY_U32)
     }
+    if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "IoKind") {
+        let code: u64 = if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "WouldBlock") { 35u64 }
+            else if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "Interrupted") { 4u64 }
+            else if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "TimedOut") { 60u64 }
+            else { 0u64 }
+        return emit_int_const(mut c, code, TY_I32)
+    }
     let gen_ty: u32 = TY_U64
     let gen_elem: u32 = TY_VOID
     if eat_kind(mut c, TK_LT) {
@@ -504,7 +604,74 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         gen_ty = gts.ty
         gen_elem = gts.elem
         while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
-        let _ = eat_kind(mut c, TK_GT)
+        let _ = eat_gt(mut c)
+    }
+    // Special mut-place std calls (mutate caller's place in-place)
+    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "mem") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "replace") {
+        let _ = eat_kind(mut c, TK_LPAREN)
+        let _ = eat_kind(mut c, TK_MUT)
+        let dst_p: PlaceRef = emit_place_ptr(mut c)
+        let _ = eat_kind(mut c, TK_COMMA)
+        let _ = eat_kind(mut c, TK_MOVE)
+        let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
+        c.exp_ty = dst_p.ty; c.exp_elem = dst_p.elem
+        let nv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), dst_p.ty)
+        c.exp_ty = sv_et; c.exp_elem = sv_ee
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let old_v: Val = load_place(mut c, dst_p)
+        let ts: str = llvm_ty_str(mut c, dst_p.ty)
+        c.fn_body.push("  store "); c.fn_body.push(ts)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(nv.reg.to_u64())
+        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p); c.fn_body.push(", align 8\n")
+        return old_v
+    }
+    if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Net") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "recv_upto") {
+        let _ = eat_kind(mut c, TK_LPAREN)
+        let fd: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_I32)
+        let _ = eat_kind(mut c, TK_COMMA)
+        let _ = eat_kind(mut c, TK_MUT)
+        let dst_p: PlaceRef = emit_place_ptr(mut c)
+        let _ = eat_kind(mut c, TK_COMMA)
+        let max_n: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = call i64 @sh_net_recv_upto(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64())
+        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p)
+        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(max_n.reg.to_u64()); c.fn_body.push(")\n")
+        return Val { reg: r, ty: TY_U64, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Poll") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "wait") {
+        let _ = eat_kind(mut c, TK_LPAREN)
+        let _ = eat_kind(mut c, TK_MUT)
+        let kq: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_I32)
+        let _ = eat_kind(mut c, TK_COMMA)
+        let _ = eat_kind(mut c, TK_MUT)
+        let ev_p: PlaceRef = emit_place_ptr(mut c)
+        let _ = eat_kind(mut c, TK_COMMA)
+        let oty: u32 = intern_option_ty(mut c, TY_U64, TY_VOID)
+        let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
+        c.exp_ty = oty; c.exp_elem = TY_U64
+        let to_opt: Val = emit_expr(mut c, 0u8)
+        c.exp_ty = sv_et; c.exp_elem = sv_ee
+        let _ = eat_kind(mut c, TK_RPAREN)
+        let ots: str = llvm_ty_str(mut c, to_opt.ty)
+        let tg: u32 = fresh_reg(mut c)
+        let has_to: u32 = fresh_reg(mut c)
+        let to_v: u32 = fresh_reg(mut c)
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(tg.to_u64())
+        c.fn_body.push(" = extractvalue "); c.fn_body.push(ots); c.fn_body.push(" %v"); c.fn_body.push_u64(to_opt.reg.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(has_to.to_u64())
+        c.fn_body.push(" = icmp ne i8 %v"); c.fn_body.push_u64(tg.to_u64()); c.fn_body.push(", 0\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(to_v.to_u64())
+        c.fn_body.push(" = extractvalue "); c.fn_body.push(ots); c.fn_body.push(" %v"); c.fn_body.push_u64(to_opt.reg.to_u64()); c.fn_body.push(", 1\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = call i64 @sh_poll_wait(i32 %v"); c.fn_body.push_u64(kq.reg.to_u64())
+        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, ev_p)
+        c.fn_body.push(", i1 %v"); c.fn_body.push_u64(has_to.to_u64())
+        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(to_v.to_u64()); c.fn_body.push(")\n")
+        return Val { reg: r, ty: TY_U64, elem: TY_VOID }
     }
     // Handle struct literals under std.sys.* (e.g., std.sys.ListenOptions { backlog: 16 }, std.sys.Token { raw: slot })
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "sys") && peek_kind(mut c) == TK_LBRACE {
@@ -517,6 +684,10 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             let _ = eat_kind(mut c, TK_COMMA)
         }
         let _ = eat_kind(mut c, TK_RBRACE)
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "Token") {
+            let f64v: Val = emit_coerce(mut c, fv, TY_U64)
+            return Val { reg: f64v.reg, ty: TY_TOKEN, elem: TY_VOID }
+        }
         return fv
     }
     let _ = eat_kind(mut c, TK_LPAREN)
@@ -599,6 +770,24 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             c.fn_body.push(" = call i32 @sh_net_accept_nb(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64()); c.fn_body.push(")\n")
             return Val { reg: r, ty: TY_I32, elem: TY_VOID }
         }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "connect_start") {
+            let a64: Val = emit_coerce(mut c, args[0u64], TY_U64)
+            let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+            c.fn_body.push(" = call { i8, i32 } @sh_net_connect_start(i64 %v"); c.fn_body.push_u64(a64.reg.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: r, ty: TY_CONNECT_START, elem: TY_I32 }
+        }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "send_from") {
+            let fd: Val = emit_coerce(mut c, args[0u64], TY_I32)
+            let bp: u32 = emit_buf_tmp_ptr(mut c, args[1u64])
+            let off: Val = emit_coerce(mut c, args[2u64], TY_U64)
+            let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+            c.fn_body.push(" = call i64 @sh_net_send_from(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64())
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(bp.to_u64())
+            c.fn_body.push(", i64 %v"); c.fn_body.push_u64(off.reg.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: r, ty: TY_U64, elem: TY_VOID }
+        }
         if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "connect_finish") {
             let fd: Val = emit_coerce(mut c, args[0u64], TY_I32)
             c.fn_body.push("  call void @sh_net_connect_finish(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64()); c.fn_body.push(")\n")
@@ -641,9 +830,17 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         }
     }
 
+    if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Interest") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "of") {
+        return emit_coerce(mut c, args[0u64], TY_I32)
+    }
     if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Stdio") {
         let bp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
-        let fd: u64 = if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "write_err") { 2u64 } else { 1u64 }
+        let is_err: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "write_err") || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "eprintln")
+        let add_nl: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "eprintln") || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "println")
+        let fd: u64 = if is_err { 2u64 } else { 1u64 }
+        if add_nl {
+            c.fn_body.push("  call void @sh_str_push_byte(ptr %loc_"); c.fn_body.push_u64(bp.to_u64()); c.fn_body.push(", i8 10)\n")
+        }
         c.fn_body.push("  call void @sh_write_fd(i32 ")
         c.fn_body.push_u64(fd)
         c.fn_body.push(", ptr %loc_")
@@ -836,6 +1033,21 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         return Val { reg: r, ty: TY_STR, elem: TY_U8 }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "bytes") {
+        if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Bytes") {
+            if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "new") {
+                let r: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+                c.fn_body.push(" = insertvalue %Buf zeroinitializer, ptr null, 0\n")
+                return Val { reg: r, ty: TY_BYTES, elem: TY_U8 }
+            }
+            if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "with_capacity") {
+                let cap_v: Val = emit_coerce(mut c, args[0u64], TY_U64)
+                let r: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+                c.fn_body.push(" = call %Buf @sh_vec_with_cap(i64 %v"); c.fn_body.push_u64(cap_v.reg.to_u64()); c.fn_body.push(", i64 1)\n")
+                return Val { reg: r, ty: TY_BYTES, elem: TY_U8 }
+            }
+        }
         if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "from_str") || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "of_str") {
             let sp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
             let r: u32 = fresh_reg(mut c)
@@ -1182,7 +1394,7 @@ pub fn emit_user_call_self(mut c: Compiler, fn_idx: u64, p: PlaceRef) -> Val {
 pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     if p.ty >= TY_STRUCT_BASE && p.ty < TY_ARRAY_BASE {
         let st: StructInfo = c.structs[(p.ty - TY_STRUCT_BASE).to_u64()]
-        let mfi: i64 = find_method_fn(mut c, st.name_s, st.name_e, mtok.start, mtok.end)
+        let mfi: i64 = find_method_in_ns(mut c, st.ns_s, st.ns_e, st.name_s, st.name_e, mtok.start, mtok.end)
         if mfi >= 0i64 {
             return emit_user_call_self(mut c, mfi.to_u64(), p)
         }
@@ -1191,12 +1403,13 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     let args: Vec<Val> = Vec.new()
     while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
         let _ = eat_kind(mut c, TK_MUT)
+        let _ = eat_kind(mut c, TK_MOVE)
         args.push(emit_expr(mut c, 0u8))
         let _ = eat_kind(mut c, TK_COMMA)
     }
     let _ = eat_kind(mut c, TK_RPAREN)
 
-    if src_eq_lit(c.src, mtok.start, mtok.end, "len") {
+    if src_eq_lit(c.src, mtok.start, mtok.end, "len") || src_eq_lit(c.src, mtok.start, mtok.end, "len_linear") {
         let lp: u32 = fresh_reg(mut c)
         let r: u32 = fresh_reg(mut c)
         let ct: str = if p.ty == TY_SLICE { "%Slice" } else { "%Buf" }
@@ -1215,7 +1428,7 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
         c.fn_body.push(", i64 %v"); c.fn_body.push_u64(idx.reg.to_u64()); c.fn_body.push(")\n")
         return Val { reg: r, ty: TY_U8, elem: TY_VOID }
     }
-    if src_eq_lit(c.src, mtok.start, mtok.end, "push") {
+    if src_eq_lit(c.src, mtok.start, mtok.end, "push") || src_eq_lit(c.src, mtok.start, mtok.end, "push_linear") {
         if p.ty == TY_STR {
             let sp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
             c.fn_body.push("  call void @sh_str_push_str(ptr "); push_place_name(mut c.fn_body, p)
@@ -1467,12 +1680,52 @@ pub fn emit_scalar_method(mut c: Compiler, v: Val, mtok: LexTok, args: Vec<Val>)
         let el_ty: u32 = if v.ty == TY_BYTES { TY_U8 } else { v.elem }
         return Val { reg: r, ty: TY_SLICE, elem: el_ty }
     }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "with") && args.len() >= 1u64 {
+        let rhs: Val = emit_coerce(mut c, args[0u64], v.ty)
+        let r: u32 = fresh_reg(mut c)
+        let ts: str = llvm_ty_str(mut c, v.ty)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = or "); c.fn_body.push(ts)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64())
+        c.fn_body.push(", %v"); c.fn_body.push_u64(rhs.reg.to_u64()); c.fn_body.push("\n")
+        return Val { reg: r, ty: v.ty, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "with_path") {
+        return v
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "is_interrupted") {
+        let r: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+        c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 4\n")
+        return Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "is_empty") {
+        let ln: u32 = fresh_reg(mut c); let r: u32 = fresh_reg(mut c)
+        let ct: str = if v.ty == TY_SLICE { "%Slice" } else { "%Buf" }
+        c.fn_body.push("  %v"); c.fn_body.push_u64(ln.to_u64()); c.fn_body.push(" = extractvalue "); c.fn_body.push(ct); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = icmp eq i64 %v"); c.fn_body.push_u64(ln.to_u64()); c.fn_body.push(", 0\n")
+        return Val { reg: r, ty: TY_BOOL, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "clone") {
+        if v.ty == TY_STR {
+            let bp: u32 = emit_buf_tmp_ptr(mut c, v)
+            let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+            c.fn_body.push(" = call %Buf @sh_bytes_from_str(ptr %loc_"); c.fn_body.push_u64(bp.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: r, ty: TY_STR, elem: TY_U8 }
+        }
+        return v
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "borrow") {
+        return v
+    }
     record_err_tok(mut c, "unresolved method call", mtok)
     v
 }
 
 pub fn emit_if_expr(mut c: Compiler, need_val: bool) -> Val {
     let _ = eat_kind(mut c, TK_IF)
+    let saved_cond_locs: u64 = c.locals.len()
     let cond: Val = emit_expr(mut c, 0u8)
     let l_then: u32 = fresh_lbl(mut c)
     let l_else: u32 = fresh_lbl(mut c)
@@ -1482,10 +1735,11 @@ pub fn emit_if_expr(mut c: Compiler, need_val: bool) -> Val {
     c.fn_body.push(", label %L"); c.fn_body.push_u64(l_then.to_u64())
     c.fn_body.push(", label %L"); c.fn_body.push_u64(l_else.to_u64()); c.fn_body.push("\n")
 
-    // Then branch
+    // Then branch (pattern-bound locals from `if x is .Some(v)` stay in scope here)
     c.fn_body.push("L"); c.fn_body.push_u64(l_then.to_u64()); c.fn_body.push(":\n")
     c.terminated = false
     let tv: Val = emit_block(mut c, need_val)
+    while c.locals.len() > saved_cond_locs { let _ = c.locals.pop() }
     let then_term: bool = c.terminated
     let res_ty: u32 = if need_val && tv.ty != TY_VOID { tv.ty } else { TY_VOID }
     let res_elem: u32 = tv.elem
@@ -1720,7 +1974,9 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         let _ = bump_tok(mut c)
         let vt: LexTok = bump_tok(mut c)
         if src_eq_lit(c.src, vt.start, vt.end, "None") {
-            let oty: u32 = if is_option_ty(c.exp_ty) { c.exp_ty } else { intern_option_ty(mut c, TY_U64, TY_VOID) }
+            let oty: u32 = if is_option_ty(c.exp_ty) { c.exp_ty }
+                else if is_option_ty(c.cur_ret_ty) { c.cur_ret_ty }
+                else { intern_option_ty(mut c, TY_U64, TY_VOID) }
             return emit_option_none(mut c, oty)
         }
         if src_eq_lit(c.src, vt.start, vt.end, "Some") {
@@ -1744,8 +2000,17 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             }
             return emit_result_ctor(mut c, is_err, iv, rty)
         }
+        if src_eq_lit(c.src, vt.start, vt.end, "Readable") {
+            return emit_int_const(mut c, 1u64, TY_I32)
+        }
+        if src_eq_lit(c.src, vt.start, vt.end, "Writable") {
+            return emit_int_const(mut c, 2u64, TY_I32)
+        }
         record_err_tok(mut c, "unknown contextual variant", vt)
         return emit_int_const(mut c, 0u64, TY_U64)
+    }
+    if k == TK_RETURN || k == TK_BREAK || k == TK_CONTINUE {
+        return emit_stmt(mut c, false, false)
     }
     if k == TK_MATCH {
         return emit_match_expr(mut c)
@@ -1775,6 +2040,8 @@ pub fn emit_primary(mut c: Compiler) -> Val {
     }
     if k == TK_TRY {
         let _ = bump_tok(mut c)
+        let saved_outer_exp_ty: u32 = c.exp_ty
+        let saved_outer_exp_el: u32 = c.exp_elem
         let l_catch: u32 = fresh_lbl(mut c)
         let l_end: u32 = fresh_lbl(mut c)
         let saved_in: bool = c.in_try
@@ -1783,43 +2050,107 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         c.in_try = true
         c.try_catch_lbl = l_catch
         c.try_block_depth = c.block_depth + 1u32
+        let is_blk: bool = peek_kind(mut c) == TK_LBRACE
+        if !is_blk { c.exp_ty = TY_VOID; c.exp_elem = TY_VOID }
         c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
-        let tv: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        let tv: Val = if is_blk { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
         c.in_try = saved_in
         c.try_catch_lbl = saved_lbl
         c.try_block_depth = saved_tbd
-        let rty: u32 = if tv.ty != TY_VOID { tv.ty } else { c.exp_ty }
-        let relem: u32 = if tv.ty != TY_VOID { tv.elem } else { c.exp_elem }
-        let rslot: u32 = if rty != TY_VOID { emit_alloca_slot(mut c, rty) } else { 0u32 }
-        if !c.terminated {
-            if rty != TY_VOID && tv.ty != TY_VOID {
-                let cv: Val = emit_coerce(mut c, tv, rty)
-                let rts: str = llvm_ty_str(mut c, rty)
-                c.fn_body.push("  store "); c.fn_body.push(rts)
-                c.fn_body.push(" %v"); c.fn_body.push_u64(cv.reg.to_u64())
-                c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+        c.exp_ty = saved_outer_exp_ty
+        c.exp_elem = saved_outer_exp_el
+
+        if eat_kind(mut c, TK_CATCH) {
+            let rty: u32 = if tv.ty != TY_VOID { tv.ty } else { c.exp_ty }
+            let relem: u32 = if tv.ty != TY_VOID { tv.elem } else { c.exp_elem }
+            let rslot: u32 = if rty != TY_VOID { emit_alloca_slot(mut c, rty) } else { 0u32 }
+            if !c.terminated {
+                let ef: u32 = fresh_reg(mut c)
+                let l_ok: u32 = fresh_lbl(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(ef.to_u64())
+                c.fn_body.push(" = load i1, ptr @__sh_err_flag, align 1\n")
+                c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(l_catch.to_u64())
+                c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
+                if rty != TY_VOID && tv.ty != TY_VOID {
+                    let cv: Val = emit_coerce(mut c, tv, rty)
+                    let rts: str = llvm_ty_str(mut c, rty)
+                    c.fn_body.push("  store "); c.fn_body.push(rts)
+                    c.fn_body.push(" %v"); c.fn_body.push_u64(cv.reg.to_u64())
+                    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+                }
+                c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
             }
+            c.fn_body.push("L"); c.fn_body.push_u64(l_catch.to_u64()); c.fn_body.push(":\n")
+            c.terminated = false
+            emit_catch_arms_into(mut c, l_end, rslot, rty)
+            c.fn_body.push("L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push(":\n")
+            c.terminated = false
+            if rty != TY_VOID {
+                let rr: u32 = fresh_reg(mut c)
+                let rts: str = llvm_ty_str(mut c, rty)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(rr.to_u64())
+                c.fn_body.push(" = load "); c.fn_body.push(rts)
+                c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+                return Val { reg: rr, ty: rty, elem: relem }
+            }
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
+
+        // Expression `try <expr>` without `catch` -> Option<T> (when expected) or Result<T, i32>
+        let as_opt: bool = is_option_ty(saved_outer_exp_ty)
+        let ok_ty: u32 = if tv.ty != TY_VOID { tv.ty } else { TY_U8 }
+        let ok_el: u32 = if tv.ty != TY_VOID { tv.elem } else { TY_VOID }
+        let wrap_ty: u32 = if as_opt {
+            saved_outer_exp_ty
+        } else {
+            intern_result_ty(mut c, ok_ty, ok_el, TY_I32, TY_VOID)
+        }
+        let wts: str = llvm_ty_str(mut c, wrap_ty)
+        let rslot: u32 = emit_alloca_slot(mut c, wrap_ty)
+        if !c.terminated {
+            let ef: u32 = fresh_reg(mut c)
+            let l_ok: u32 = fresh_lbl(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(ef.to_u64())
+            c.fn_body.push(" = load i1, ptr @__sh_err_flag, align 1\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_catch.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
+            let ok_v: Val = if tv.ty != TY_VOID { tv } else { emit_int_const(mut c, 0u64, TY_U8) }
+            let wv: Val = if as_opt {
+                emit_option_some(mut c, ok_v, wrap_ty)
+            } else {
+                emit_result_ctor(mut c, false, ok_v, wrap_ty)
+            }
+            c.fn_body.push("  store "); c.fn_body.push(wts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(wv.reg.to_u64())
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
             c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
         }
         c.fn_body.push("L"); c.fn_body.push_u64(l_catch.to_u64()); c.fn_body.push(":\n")
         c.terminated = false
-        if eat_kind(mut c, TK_CATCH) {
-            emit_catch_arms_into(mut c, l_end, rslot, rty)
+        c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
+        let ev_w: Val = if as_opt {
+            emit_option_none(mut c, wrap_ty)
         } else {
-            c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
-            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
+            let er_i: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(er_i.to_u64())
+            c.fn_body.push(" = load i32, ptr @__sh_err_buf, align 4\n")
+            emit_result_ctor(mut c, true, Val { reg: er_i, ty: TY_I32, elem: TY_VOID }, wrap_ty)
         }
+        c.fn_body.push("  store "); c.fn_body.push(wts)
+        c.fn_body.push(" %v"); c.fn_body.push_u64(ev_w.reg.to_u64())
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
         c.fn_body.push("L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push(":\n")
         c.terminated = false
-        if rty != TY_VOID {
-            let rr: u32 = fresh_reg(mut c)
-            let rts: str = llvm_ty_str(mut c, rty)
-            c.fn_body.push("  %v"); c.fn_body.push_u64(rr.to_u64())
-            c.fn_body.push(" = load "); c.fn_body.push(rts)
-            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
-            return Val { reg: rr, ty: rty, elem: relem }
-        }
-        return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        let rr: u32 = fresh_reg(mut c)
+        c.fn_body.push("  %v"); c.fn_body.push_u64(rr.to_u64())
+        c.fn_body.push(" = load "); c.fn_body.push(wts)
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+        return Val { reg: rr, ty: wrap_ty, elem: ok_ty }
     }
     if k == TK_FAIL {
         return emit_fail_expr(mut c)
@@ -1832,7 +2163,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
 
     if k == TK_IDENT {
         let t: LexTok = peek_tok(mut c)
-        // Contextual structured concurrency blocks: scope { ... }, fork { ... }
+        // Contextual structured concurrency blocks: scope { ... }, fork { ... }, race_ok { ... }, all { ... }
         if src_eq_lit(c.src, t.start, t.end, "scope") && peek_kind_at(mut c, 1u64) == TK_LBRACE {
             let _ = bump_tok(mut c)
             return emit_scope_expr(mut c)
@@ -1840,6 +2171,18 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         if src_eq_lit(c.src, t.start, t.end, "fork") && peek_kind_at(mut c, 1u64) == TK_LBRACE {
             let _ = bump_tok(mut c)
             return emit_fork_expr(mut c)
+        }
+        if src_eq_lit(c.src, t.start, t.end, "race_ok") && peek_kind_at(mut c, 1u64) == TK_LBRACE {
+            let _ = bump_tok(mut c)
+            return emit_race_or_all(mut c, true)
+        }
+        if src_eq_lit(c.src, t.start, t.end, "all") && peek_kind_at(mut c, 1u64) == TK_LBRACE {
+            let _ = bump_tok(mut c)
+            return emit_race_or_all(mut c, false)
+        }
+        if src_eq_lit(c.src, t.start, t.end, "with_timeout") && peek_kind_at(mut c, 1u64) == TK_LPAREN {
+            let _ = bump_tok(mut c)
+            return emit_with_timeout(mut c)
         }
         // cli.try_parse_env_as<T>(name, ver) and cli.report(u)
         if src_eq_lit(c.src, t.start, t.end, "cli") && peek_kind_at(mut c, 1u64) == TK_DOT {
@@ -1873,16 +2216,58 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             }
             return emit_std_call(mut c, m1, m1, m2)
         }
-        // Vec.new() / Vec.with_capacity<T>(n) / Bytes.new() / Bytes.with_capacity(n)
+        // Vec.new() / Vec.new_linear<T>() / Vec.drain_with<T>(move v) { move x => ... } / Vec.with_capacity<T>(n) / Bytes.*
         if (src_eq_lit(c.src, t.start, t.end, "Vec") || src_eq_lit(c.src, t.start, t.end, "Bytes")) && peek_kind_at(mut c, 1u64) == TK_DOT {
             let is_bytes: bool = src_eq_lit(c.src, t.start, t.end, "Bytes")
             let _ = bump_tok(mut c); let _ = bump_tok(mut c)
             let ctor: LexTok = bump_tok(mut c)
             let el_ty: u32 = if is_bytes { TY_U8 } else { TY_U64 }
+            let el_el: u32 = TY_VOID
             if eat_kind(mut c, TK_LT) {
                 let ts: TypeSpec = parse_type_spec(mut c)
                 el_ty = ts.ty
-                let _ = eat_kind(mut c, TK_GT)
+                el_el = ts.elem
+                let _ = eat_gt(mut c)
+            }
+            if src_eq_lit(c.src, ctor.start, ctor.end, "drain_with") {
+                let _ = eat_kind(mut c, TK_LPAREN)
+                let _ = eat_kind(mut c, TK_MOVE)
+                let vp: PlaceRef = emit_place_ptr(mut c)
+                let _ = eat_kind(mut c, TK_RPAREN)
+                let _ = eat_kind(mut c, TK_LBRACE)
+                let _ = eat_kind(mut c, TK_MOVE)
+                let xnm: LexTok = bump_tok(mut c)
+                let _ = eat_kind(mut c, TK_FATARROW)
+                let len_p: u32 = fresh_reg(mut c); let len_v: u32 = fresh_reg(mut c)
+                let dp: u32 = fresh_reg(mut c); let islot: u32 = emit_alloca_slot(mut c, TY_U64)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(dp.to_u64()); c.fn_body.push(" = load ptr, ptr "); push_place_name(mut c.fn_body, vp); c.fn_body.push(", align 8\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(len_p.to_u64()); c.fn_body.push(" = getelementptr inbounds %Buf, ptr "); push_place_name(mut c.fn_body, vp); c.fn_body.push(", i32 0, i32 1\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(len_v.to_u64()); c.fn_body.push(" = load i64, ptr %v"); c.fn_body.push_u64(len_p.to_u64()); c.fn_body.push(", align 8\n")
+                c.fn_body.push("  store i64 0, ptr %loc_"); c.fn_body.push_u64(islot.to_u64()); c.fn_body.push(", align 8\n")
+                let lh: u32 = fresh_lbl(mut c); let lb: u32 = fresh_lbl(mut c); let le: u32 = fresh_lbl(mut c)
+                c.fn_body.push("  br label %L"); c.fn_body.push_u64(lh.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(lh.to_u64()); c.fn_body.push(":\n")
+                let ci: u32 = fresh_reg(mut c); let cc: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(ci.to_u64()); c.fn_body.push(" = load i64, ptr %loc_"); c.fn_body.push_u64(islot.to_u64()); c.fn_body.push(", align 8\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(cc.to_u64()); c.fn_body.push(" = icmp ult i64 %v"); c.fn_body.push_u64(ci.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(len_v.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cc.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(lb.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(le.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(lb.to_u64()); c.fn_body.push(":\n")
+                let ets: str = llvm_ty_str(mut c, el_ty)
+                let ep: u32 = fresh_reg(mut c); let xv: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(ets); c.fn_body.push(", ptr %v"); c.fn_body.push_u64(dp.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(ci.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("  %v"); c.fn_body.push_u64(xv.to_u64()); c.fn_body.push(" = load "); c.fn_body.push(ets); c.fn_body.push(", ptr %v"); c.fn_body.push_u64(ep.to_u64()); c.fn_body.push(", align 8\n")
+                let sv_locs: u64 = c.locals.len()
+                bind_val_local(mut c, xnm, Val { reg: xv, ty: el_ty, elem: el_el })
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let _ = emit_stmt(mut c, false, false)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+                while c.locals.len() > sv_locs { let _ = c.locals.pop() }
+                let ni: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(ni.to_u64()); c.fn_body.push(" = add i64 %v"); c.fn_body.push_u64(ci.to_u64()); c.fn_body.push(", 1\n")
+                c.fn_body.push("  store i64 %v"); c.fn_body.push_u64(ni.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(islot.to_u64()); c.fn_body.push(", align 8\n")
+                c.fn_body.push("  br label %L"); c.fn_body.push_u64(lh.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(le.to_u64()); c.fn_body.push(":\n")
+                c.fn_body.push("  call void @sh_str_clear(ptr "); push_place_name(mut c.fn_body, vp); c.fn_body.push(")\n")
+                c.terminated = false
+                return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
             }
             let _ = eat_kind(mut c, TK_LPAREN)
             let cap_v: Val = if peek_kind(mut c) != TK_RPAREN {
@@ -1917,103 +2302,67 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             let _ = eat_kind(mut c, TK_RPAREN)
             return emit_option_some(mut c, iv, ts.ty)
         }
-        // EnumName.Variant[(...) | { ... }]
-        let ei: i64 = find_enum_idx(mut c, t.start, t.end)
-        if ei >= 0i64 && peek_kind_at(mut c, 1u64) == TK_DOT {
-            let _ = bump_tok(mut c); let _ = bump_tok(mut c)
-            let vt: LexTok = bump_tok(mut c)
+        // EnumName.Variant[(...) | { ... }] (check variant BEFORE consuming tokens so EnumName.method(...) works!)
+        let ei: i64 = find_enum_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, t.start, t.end)
+        if ei >= 0i64 && peek_kind_at(mut c, 1u64) == TK_DOT && peek_kind_at(mut c, 2u64) == TK_IDENT {
+            let vt: LexTok = c.toks[c.pos + 2u64]
             let evi: i64 = find_enum_var(mut c, ei.to_u32(), vt.start, vt.end)
             if evi >= 0i64 {
+                c.pos = c.pos + 3u64
                 return emit_enum_ctor(mut c, ei.to_u32(), evi.to_u64())
+            }
+        }
+        // Namespace-qualified expressions: ns.Struct { ... }, ns.Enum.Var, ns.Type.method(...), ns.CONST
+        if peek_kind_at(mut c, 1u64) == TK_DOT && peek_kind_at(mut c, 2u64) == TK_IDENT && find_local_idx(mut c, t.start, t.end) < 0i64 {
+            let t1: LexTok = c.toks[c.pos + 2u64]
+            // ns.Enum.Variant[(...) | { ... }]
+            if peek_kind_at(mut c, 3u64) == TK_DOT && peek_kind_at(mut c, 4u64) == TK_IDENT {
+                let t2: LexTok = c.toks[c.pos + 4u64]
+                let nei: i64 = find_enum_in_ns(mut c, t.start, t.end, t1.start, t1.end)
+                if nei >= 0i64 {
+                    let evi: i64 = find_enum_var(mut c, nei.to_u32(), t2.start, t2.end)
+                    if evi >= 0i64 {
+                        c.pos = c.pos + 5u64
+                        return emit_enum_ctor(mut c, nei.to_u32(), evi.to_u64())
+                    }
+                }
+                // ns.Type.method(...) or ns.Service.op(...)
+                if peek_kind_at(mut c, 5u64) == TK_LPAREN {
+                    let nmfi: i64 = find_method_in_ns(mut c, t.start, t.end, t1.start, t1.end, t2.start, t2.end)
+                    if nmfi >= 0i64 {
+                        c.pos = c.pos + 5u64
+                        return emit_user_call(mut c, nmfi.to_u64())
+                    }
+                    let nlfi: i64 = find_layer_op_fn(mut c, t1.start, t1.end, t2.start, t2.end)
+                    if nlfi >= 0i64 {
+                        c.pos = c.pos + 5u64
+                        return emit_user_call(mut c, nlfi.to_u64())
+                    }
+                }
+            }
+            // ns.Struct { ... }
+            if peek_kind_at(mut c, 3u64) == TK_LBRACE {
+                let nsi: i64 = find_struct_in_ns(mut c, t.start, t.end, t1.start, t1.end)
+                if nsi >= 0i64 {
+                    c.pos = c.pos + 2u64
+                    return emit_struct_lit_body(mut c, nsi.to_u32())
+                }
+            }
+            // ns.CONST (not followed by `.` or `(`)
+            if peek_kind_at(mut c, 3u64) != TK_DOT && peek_kind_at(mut c, 3u64) != TK_LPAREN {
+                let nki: i64 = find_const_in_ns(mut c, t.start, t.end, t1.start, t1.end)
+                if nki >= 0i64 {
+                    c.pos = c.pos + 3u64
+                    let ci: ConstInfo = c.consts[nki.to_u64()]
+                    if ci.ty == TY_F64 { return emit_float_lit(mut c, ci.lit_s, ci.lit_e, ci.is_neg) }
+                    return emit_int_const(mut c, ci.val, ci.ty)
+                }
             }
         }
         // Struct literal: RegisteredStructName { field: expr, shorthand, defaults }
         let si: i64 = find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, t.start, t.end)
         if si >= 0i64 && peek_kind_at(mut c, 1u64) == TK_LBRACE {
-            let _ = bump_tok(mut c); let _ = bump_tok(mut c)
-            let st_ty: u32 = TY_STRUCT_BASE + si.to_u32()
-            let st_info: StructInfo = c.structs[si.to_u64()]
-            let slot: u32 = emit_alloca_slot(mut c, st_ty)
-            let sts: str = llvm_ty_str(mut c, st_ty)
-            c.fn_body.push("  store "); c.fn_body.push(sts)
-            c.fn_body.push(" zeroinitializer, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
-            let supplied: u64 = 0u64
-            while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-                let fnm: LexTok = bump_tok(mut c)
-                let fi: i64 = find_field_idx(mut c, si.to_u32(), fnm.start, fnm.end)
-                if eat_kind(mut c, TK_COLON) {
-                    if fi >= 0i64 {
-                        let fld: FieldInfo = c.fields[fi.to_u64()]
-                        if fld.idx < 64u32 { supplied = supplied | (1u64 << fld.idx.to_u64()) }
-                        let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
-                        c.exp_ty = fld.ty; c.exp_elem = fld.elem
-                        let fv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), fld.ty)
-                        c.exp_ty = sv_et; c.exp_elem = sv_ee
-                        let fp: u32 = fresh_reg(mut c)
-                        let fts: str = llvm_ty_str(mut c, fld.ty)
-                        c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
-                        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
-                        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
-                        c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
-                        c.fn_body.push("  store "); c.fn_body.push(fts)
-                        c.fn_body.push(" %v"); c.fn_body.push_u64(fv.reg.to_u64())
-                        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
-                    } else {
-                        let _ = emit_expr(mut c, 0u8)
-                    }
-                } else if fi >= 0i64 {
-                    // Field init shorthand `{ x, y }`
-                    let fld: FieldInfo = c.fields[fi.to_u64()]
-                    if fld.idx < 64u32 { supplied = supplied | (1u64 << fld.idx.to_u64()) }
-                    let l_i: i64 = find_local_idx(mut c, fnm.start, fnm.end)
-                    if l_i >= 0i64 {
-                        let lc: LocalInfo = c.locals[l_i.to_u64()]
-                        let lv0: Val = load_place(mut c, PlaceRef { reg: lc.slot, ty: lc.ty, elem: lc.elem, is_ptr_reg: false })
-                        let fv: Val = emit_coerce(mut c, lv0, fld.ty)
-                        let fp: u32 = fresh_reg(mut c)
-                        let fts: str = llvm_ty_str(mut c, fld.ty)
-                        c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
-                        c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
-                        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
-                        c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
-                        c.fn_body.push("  store "); c.fn_body.push(fts)
-                        c.fn_body.push(" %v"); c.fn_body.push_u64(fv.reg.to_u64())
-                        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
-                    }
-                }
-                let _ = eat_kind(mut c, TK_COMMA)
-            }
-            let _ = eat_kind(mut c, TK_RBRACE)
-            // Populate omitted fields that have default value expressions!
-            let df_i: u64 = 0u64
-            while df_i < st_info.field_count.to_u64() {
-                let fld: FieldInfo = c.fields[st_info.field_start.to_u64() + df_i]
-                let is_set: bool = fld.idx < 64u32 && ((supplied & (1u64 << fld.idx.to_u64())) != 0u64)
-                if !is_set && fld.def_e > fld.def_s {
-                    let saved_p: u64 = c.pos
-                    let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
-                    c.pos = fld.def_s.to_u64()
-                    c.exp_ty = fld.ty; c.exp_elem = fld.elem
-                    let dv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), fld.ty)
-                    c.exp_ty = sv_et; c.exp_elem = sv_ee
-                    c.pos = saved_p
-                    let fp: u32 = fresh_reg(mut c)
-                    let fts: str = llvm_ty_str(mut c, fld.ty)
-                    c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
-                    c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
-                    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
-                    c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
-                    c.fn_body.push("  store "); c.fn_body.push(fts)
-                    c.fn_body.push(" %v"); c.fn_body.push_u64(dv.reg.to_u64())
-                    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
-                }
-                df_i = df_i + 1u64
-            }
-            let lr: u32 = fresh_reg(mut c)
-            c.fn_body.push("  %v"); c.fn_body.push_u64(lr.to_u64())
-            c.fn_body.push(" = load "); c.fn_body.push(sts)
-            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
-            return Val { reg: lr, ty: st_ty, elem: TY_VOID }
+            return emit_struct_lit_body(mut c, si.to_u32())
         }
         // Static capability call, namespace-qualified call, or static Type.method call
         if peek_kind_at(mut c, 1u64) == TK_DOT && peek_kind_at(mut c, 2u64) == TK_IDENT && peek_kind_at(mut c, 3u64) == TK_LPAREN {
@@ -2072,6 +2421,94 @@ pub fn emit_primary(mut c: Compiler) -> Val {
     emit_int_const(mut c, 0u64, TY_U64)
 }
 
+pub fn emit_struct_lit_body(mut c: Compiler, si_u: u32) -> Val {
+    let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+    let st_ty: u32 = TY_STRUCT_BASE + si_u
+    let st_info: StructInfo = c.structs[si_u.to_u64()]
+    let slot: u32 = emit_alloca_slot(mut c, st_ty)
+    let sts: str = llvm_ty_str(mut c, st_ty)
+    c.fn_body.push("  store "); c.fn_body.push(sts)
+    c.fn_body.push(" zeroinitializer, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+    let supplied: u64 = 0u64
+    while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        let fnm: LexTok = bump_tok(mut c)
+        let fi: i64 = find_field_idx(mut c, si_u, fnm.start, fnm.end)
+        if eat_kind(mut c, TK_COLON) {
+            if fi >= 0i64 {
+                let fld: FieldInfo = c.fields[fi.to_u64()]
+                if fld.idx < 64u32 { supplied = supplied | (1u64 << fld.idx.to_u64()) }
+                let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
+                c.exp_ty = fld.ty; c.exp_elem = fld.elem
+                let fv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), fld.ty)
+                c.exp_ty = sv_et; c.exp_elem = sv_ee
+                let fp: u32 = fresh_reg(mut c)
+                let fts: str = llvm_ty_str(mut c, fld.ty)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
+                c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
+                c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
+                c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("  store "); c.fn_body.push(fts)
+                c.fn_body.push(" %v"); c.fn_body.push_u64(fv.reg.to_u64())
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            } else {
+                let _ = emit_expr(mut c, 0u8)
+            }
+        } else if fi >= 0i64 {
+            let fld: FieldInfo = c.fields[fi.to_u64()]
+            if fld.idx < 64u32 { supplied = supplied | (1u64 << fld.idx.to_u64()) }
+            let l_i: i64 = find_local_idx(mut c, fnm.start, fnm.end)
+            if l_i >= 0i64 {
+                let lc: LocalInfo = c.locals[l_i.to_u64()]
+                let lv0: Val = load_place(mut c, PlaceRef { reg: lc.slot, ty: lc.ty, elem: lc.elem, is_ptr_reg: false })
+                let fv: Val = emit_coerce(mut c, lv0, fld.ty)
+                let fp: u32 = fresh_reg(mut c)
+                let fts: str = llvm_ty_str(mut c, fld.ty)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
+                c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
+                c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
+                c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
+                c.fn_body.push("  store "); c.fn_body.push(fts)
+                c.fn_body.push(" %v"); c.fn_body.push_u64(fv.reg.to_u64())
+                c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+            }
+        }
+        let _ = eat_kind(mut c, TK_COMMA)
+    }
+    let _ = eat_kind(mut c, TK_RBRACE)
+    let df_i: u64 = 0u64
+    while df_i < st_info.field_count.to_u64() {
+        let fld: FieldInfo = c.fields[st_info.field_start.to_u64() + df_i]
+        let is_set: bool = fld.idx < 64u32 && ((supplied & (1u64 << fld.idx.to_u64())) != 0u64)
+        if !is_set && fld.def_e > fld.def_s {
+            let saved_p: u64 = c.pos
+            let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
+            let sv_ns_s: u32 = c.cur_ns_s; let sv_ns_e: u32 = c.cur_ns_e
+            c.pos = fld.def_s.to_u64()
+            c.exp_ty = fld.ty; c.exp_elem = fld.elem
+            c.cur_ns_s = st_info.ns_s; c.cur_ns_e = st_info.ns_e
+            let dv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), fld.ty)
+            c.cur_ns_s = sv_ns_s; c.cur_ns_e = sv_ns_e
+            c.exp_ty = sv_et; c.exp_elem = sv_ee
+            c.pos = saved_p
+            let fp: u32 = fresh_reg(mut c)
+            let fts: str = llvm_ty_str(mut c, fld.ty)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(fp.to_u64())
+            c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(sts)
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64())
+            c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("  store "); c.fn_body.push(fts)
+            c.fn_body.push(" %v"); c.fn_body.push_u64(dv.reg.to_u64())
+            c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
+        }
+        df_i = df_i + 1u64
+    }
+    let lr: u32 = fresh_reg(mut c)
+    c.fn_body.push("  %v"); c.fn_body.push_u64(lr.to_u64())
+    c.fn_body.push(" = load "); c.fn_body.push(sts)
+    c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+    Val { reg: lr, ty: st_ty, elem: TY_VOID }
+}
+
 pub fn emit_postfix(mut c: Compiler) -> Val {
     let cur: Val = emit_primary(mut c)
     while true {
@@ -2079,10 +2516,20 @@ pub fn emit_postfix(mut c: Compiler) -> Val {
             let _ = bump_tok(mut c)
             let mtok: LexTok = bump_tok(mut c)
             if peek_kind(mut c) == TK_LPAREN {
+                if is_struct_ty(cur.ty) {
+                    let st: StructInfo = c.structs[(cur.ty - TY_STRUCT_BASE).to_u64()]
+                    let mfi: i64 = find_method_in_ns(mut c, st.ns_s, st.ns_e, st.name_s, st.name_e, mtok.start, mtok.end)
+                    if mfi >= 0i64 {
+                        let tmp: u32 = emit_val_tmp_ptr(mut c, cur)
+                        cur = emit_user_call_self(mut c, mfi.to_u64(), PlaceRef { reg: tmp, ty: cur.ty, elem: cur.elem, is_ptr_reg: false })
+                        continue
+                    }
+                }
                 let _ = bump_tok(mut c)
                 let args: Vec<Val> = Vec.new()
                 while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                     let _ = eat_kind(mut c, TK_MUT)
+                    let _ = eat_kind(mut c, TK_MOVE)
                     args.push(emit_expr(mut c, 0u8))
                     let _ = eat_kind(mut c, TK_COMMA)
                 }
@@ -2101,6 +2548,20 @@ pub fn emit_postfix(mut c: Compiler) -> Val {
                     c.fn_body.push(", "); c.fn_body.push_u64(fld.idx.to_u64()); c.fn_body.push("\n")
                     cur = Val { reg: r, ty: fld.ty, elem: fld.elem }
                 }
+            } else if cur.ty == TY_POLLEV {
+                let fidx: u64 = if src_eq_lit(c.src, mtok.start, mtok.end, "token") { 0u64 }
+                    else if src_eq_lit(c.src, mtok.start, mtok.end, "readable") { 1u64 }
+                    else { 2u64 }
+                let fty: u32 = if fidx == 0u64 { TY_TOKEN } else { TY_BOOL }
+                let r: u32 = fresh_reg(mut c)
+                c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+                c.fn_body.push(" = extractvalue %PollEv %v"); c.fn_body.push_u64(cur.reg.to_u64())
+                c.fn_body.push(", "); c.fn_body.push_u64(fidx); c.fn_body.push("\n")
+                cur = Val { reg: r, ty: fty, elem: TY_VOID }
+            } else if cur.ty == TY_TOKEN && src_eq_lit(c.src, mtok.start, mtok.end, "raw") {
+                cur = Val { reg: cur.reg, ty: TY_U64, elem: TY_VOID }
+            } else if cur.ty == TY_I32 && src_eq_lit(c.src, mtok.start, mtok.end, "kind") {
+                cur = Val { reg: cur.reg, ty: TY_I32, elem: TY_VOID }
             }
         } else if peek_kind(mut c) == TK_LBRACK {
             let _ = bump_tok(mut c)
@@ -2116,6 +2577,18 @@ pub fn emit_postfix(mut c: Compiler) -> Val {
                     c.fn_body.push(", i64 %v"); c.fn_body.push_u64(idx_v.reg.to_u64())
                     c.fn_body.push(", i64 %v"); c.fn_body.push_u64(hi_v.reg.to_u64()); c.fn_body.push(")\n")
                     cur = Val { reg: sr, ty: TY_STR, elem: TY_U8 }
+                } else {
+                    let ct: str = if cur.ty == TY_SLICE { "%Slice" } else { "%Buf" }
+                    let el_ty: u32 = if cur.ty == TY_BYTES { TY_U8 } else { cur.elem }
+                    let ets: str = llvm_ty_str(mut c, el_ty)
+                    let dp: u32 = fresh_reg(mut c); let np: u32 = fresh_reg(mut c); let nl: u32 = fresh_reg(mut c)
+                    let s0: u32 = fresh_reg(mut c); let s1: u32 = fresh_reg(mut c)
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(dp.to_u64()); c.fn_body.push(" = extractvalue "); c.fn_body.push(ct); c.fn_body.push(" %v"); c.fn_body.push_u64(cur.reg.to_u64()); c.fn_body.push(", 0\n")
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(np.to_u64()); c.fn_body.push(" = getelementptr inbounds "); c.fn_body.push(ets); c.fn_body.push(", ptr %v"); c.fn_body.push_u64(dp.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(idx_v.reg.to_u64()); c.fn_body.push("\n")
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(nl.to_u64()); c.fn_body.push(" = sub i64 %v"); c.fn_body.push_u64(hi_v.reg.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(idx_v.reg.to_u64()); c.fn_body.push("\n")
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(s0.to_u64()); c.fn_body.push(" = insertvalue %Slice undef, ptr %v"); c.fn_body.push_u64(np.to_u64()); c.fn_body.push(", 0\n")
+                    c.fn_body.push("  %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(" = insertvalue %Slice %v"); c.fn_body.push_u64(s0.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(nl.to_u64()); c.fn_body.push(", 1\n")
+                    cur = Val { reg: s1, ty: TY_SLICE, elem: el_ty }
                 }
             } else {
                 let _ = eat_kind(mut c, TK_RBRACK)
@@ -2537,7 +3010,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             let ann: TypeSpec = if has_ty { parse_type_spec(mut c) } else { TypeSpec { ty: TY_VOID, elem: TY_VOID } }
             let _ = eat_kind(mut c, TK_EQ)
             let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
-            if has_ty { c.exp_ty = ann.ty; c.exp_elem = ann.elem }
+            if has_ty { c.exp_ty = ann.ty; c.exp_elem = ann.elem } else { c.exp_ty = TY_VOID; c.exp_elem = TY_VOID }
             let tv: Val = emit_expr(mut c, 0u8)
             c.exp_ty = sv_et; c.exp_elem = sv_ee
             let _ = eat_kind(mut c, TK_SEMI)
@@ -2563,7 +3036,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         let ann: TypeSpec = if has_ty { parse_type_spec(mut c) } else { TypeSpec { ty: TY_VOID, elem: TY_VOID } }
         let _ = eat_kind(mut c, TK_EQ)
         let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
-        if has_ty { c.exp_ty = ann.ty; c.exp_elem = ann.elem }
+        if has_ty { c.exp_ty = ann.ty; c.exp_elem = ann.elem } else { c.exp_ty = TY_VOID; c.exp_elem = TY_VOID }
         let iv: Val = emit_expr(mut c, 0u8)
         c.exp_ty = sv_et; c.exp_elem = sv_ee
         let _ = eat_kind(mut c, TK_SEMI)
@@ -2638,7 +3111,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             let top: u64 = c.loops.len() - 1u64
             let lp: LoopInfo = c.loops[top]
             let nk: u8 = peek_kind(mut c)
-            if nk != TK_SEMI && nk != TK_RBRACE && nk != TK_EOF {
+            if nk != TK_SEMI && nk != TK_RBRACE && nk != TK_COMMA && nk != TK_EOF {
                 let bv: Val = emit_expr(mut c, 0u8)
                 if !lp.has_val && bv.ty != TY_VOID {
                     let rslot: u32 = emit_alloca_slot(mut c, bv.ty)
@@ -2691,6 +3164,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         let l_ext: u32 = fresh_lbl(mut c)
         c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_hdr.to_u64()); c.fn_body.push("\n")
         c.fn_body.push("L"); c.fn_body.push_u64(l_hdr.to_u64()); c.fn_body.push(":\n")
+        let saved_wlocs: u64 = c.locals.len()
         let cv: Val = emit_expr(mut c, 0u8)
         c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cv.reg.to_u64())
         c.fn_body.push(", label %L"); c.fn_body.push_u64(l_bdy.to_u64())
@@ -2699,6 +3173,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         c.loops.push(LoopInfo { cont_lbl: l_hdr, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false })
         c.terminated = false
         let _ = emit_block(mut c, false)
+        while c.locals.len() > saved_wlocs { let _ = c.locals.pop() }
         let _ = c.loops.pop()
         if !c.terminated {
             c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_hdr.to_u64()); c.fn_body.push("\n")
@@ -2903,33 +3378,33 @@ pub fn emit_all_fns(mut c: Compiler) {
             }
 
             let rts: str = llvm_ty_str(mut c, fi.ret_ty)
-            c.defs_ir.push("define ")
-            if !fi.is_main { c.defs_ir.push("internal ") }
-            c.defs_ir.push(rts)
-            c.defs_ir.push(" @")
+            let fn_hdr: str = "define "
+            if !fi.is_main { fn_hdr.push("internal ") }
+            fn_hdr.push(rts)
+            fn_hdr.push(" @")
             if fi.is_main {
-                c.defs_ir.push("ferro_user_main")
+                fn_hdr.push("ferro_user_main")
             } else {
-                c.defs_ir.push("fn_")
-                c.defs_ir.push_u64(fi.idx_id.to_u64())
-                c.defs_ir.push("_")
-                push_src_span(mut c.defs_ir, c.src, fi.name_s, fi.name_e)
+                fn_hdr.push("fn_")
+                fn_hdr.push_u64(fi.idx_id.to_u64())
+                fn_hdr.push("_")
+                push_src_span(mut fn_hdr, c.src, fi.name_s, fi.name_e)
             }
-            c.defs_ir.push("(")
+            fn_hdr.push("(")
             let pi: u64 = 0u64
             while pi < fi.param_count.to_u64() {
-                if pi > 0u64 { c.defs_ir.push(", ") }
+                if pi > 0u64 { fn_hdr.push(", ") }
                 let prm: ParamInfo = c.params[fi.param_start.to_u64() + pi]
                 let pslot: u32 = fresh_reg(mut c)
                 if prm.is_mut {
-                    c.defs_ir.push("ptr %p_")
-                    c.defs_ir.push_u64(pslot.to_u64())
+                    fn_hdr.push("ptr %p_")
+                    fn_hdr.push_u64(pslot.to_u64())
                     c.locals.push(LocalInfo { name_s: prm.name_s, name_e: prm.name_e, slot: pslot, ty: prm.ty, elem: prm.elem, is_ref: true })
                 } else {
                     let pts: str = llvm_ty_str(mut c, prm.ty)
-                    c.defs_ir.push(pts)
-                    c.defs_ir.push(" %p_")
-                    c.defs_ir.push_u64(pslot.to_u64())
+                    fn_hdr.push(pts)
+                    fn_hdr.push(" %p_")
+                    fn_hdr.push_u64(pslot.to_u64())
                     let aslot: u32 = emit_alloca_slot(mut c, prm.ty)
                     c.fn_body.push("  store "); c.fn_body.push(pts)
                     c.fn_body.push(" %p_"); c.fn_body.push_u64(pslot.to_u64())
@@ -2938,7 +3413,7 @@ pub fn emit_all_fns(mut c: Compiler) {
                 }
                 pi = pi + 1u64
             }
-            c.defs_ir.push(") {\nentry:\n")
+            fn_hdr.push(") {\nentry:\n")
 
             let tail: Val = emit_block(mut c, fi.ret_ty != TY_VOID)
             if !c.terminated {
@@ -2953,6 +3428,7 @@ pub fn emit_all_fns(mut c: Compiler) {
                     c.fn_body.push("  ret "); c.fn_body.push(rts); c.fn_body.push(" "); c.fn_body.push(zs); c.fn_body.push("\n")
                 }
             }
+            c.defs_ir.push(fn_hdr)
             c.defs_ir.push(c.fn_allocas)
             c.defs_ir.push("  br label %bb_start\nbb_start:\n")
             c.defs_ir.push(c.fn_body)

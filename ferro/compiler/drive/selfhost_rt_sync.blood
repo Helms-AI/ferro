@@ -6,6 +6,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("; --- POSIX Pthread Concurrency, Channel, CancelNode & Std Helpers ---\n")
     out.push("%CancelNode = type { [64 x i8], [48 x i8], i8, ptr }\n")
     out.push("%TaskObj = type { ptr, ptr, ptr, ptr, [16 x i64], [128 x i8] }\n")
+    out.push("%RaceState = type { ptr, i32, i32, [128 x i8] }\n")
     out.push("%Chan = type { [64 x i8], [48 x i8], ptr, i64, i64, i64, i64, i8 }\n\n")
 
     out.push("declare i32 @pthread_create(ptr, ptr, ptr, ptr)\n")

@@ -17,12 +17,12 @@ pub fn print_help() {
 }
 
 pub fn main() -> u8 {
-    let argc: u64 = std.sys.Env.argc()
+    let argc: u64 = std.sys.Env.raw_argc()
     if argc < 2u64 {
         print_help()
         return 0u8
     }
-    let cmd: str = std.sys.Env.arg(1u64)
+    let cmd: str = std.sys.Env.raw_arg(1u64)
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         print_help()
         return 0u8
@@ -35,7 +35,7 @@ pub fn main() -> u8 {
         let metric_only: bool = false
         let i: u64 = 2u64
         while i < argc {
-            if std.sys.Env.arg(i) == "--metric" { metric_only = true }
+            if std.sys.Env.raw_arg(i) == "--metric" { metric_only = true }
             i = i + 1u64
         }
         return cmd_ratchet(metric_only)
@@ -44,7 +44,7 @@ pub fn main() -> u8 {
         let metric_only: bool = false
         let i: u64 = 2u64
         while i < argc {
-            if std.sys.Env.arg(i) == "--metric" { metric_only = true }
+            if std.sys.Env.raw_arg(i) == "--metric" { metric_only = true }
             i = i + 1u64
         }
         return cmd_real_app_ratchet(metric_only)
@@ -53,13 +53,13 @@ pub fn main() -> u8 {
         return cmd_loc()
     }
     if cmd == "new" {
-        let dir: str = if argc >= 3u64 { std.sys.Env.arg(2u64) } else { "app" }
+        let dir: str = if argc >= 3u64 { std.sys.Env.raw_arg(2u64) } else { "app" }
         let pkg: str = dir
-        if argc >= 5u64 && std.sys.Env.arg(3u64) == "--name" { pkg = std.sys.Env.arg(4u64) }
+        if argc >= 5u64 && std.sys.Env.raw_arg(3u64) == "--name" { pkg = std.sys.Env.raw_arg(4u64) }
         return cmd_new(dir, pkg)
     }
     if cmd == "check" {
-        let target: str = if argc >= 3u64 { std.sys.Env.arg(2u64) } else { "." }
+        let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(2u64) } else { "." }
         return cmd_check(target)
     }
     if cmd == "build" {
@@ -68,12 +68,12 @@ pub fn main() -> u8 {
         let emit_ll: str = ""
         let i: u64 = 2u64
         while i < argc {
-            let a: str = std.sys.Env.arg(i)
+            let a: str = std.sys.Env.raw_arg(i)
             if a == "-o" && i + 1u64 < argc {
-                out_path = std.sys.Env.arg(i + 1u64)
+                out_path = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
             } else if a == "--emit-llvm" && i + 1u64 < argc {
-                emit_ll = std.sys.Env.arg(i + 1u64)
+                emit_ll = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
             } else if a == "--release" || a == "--dev" {
                 i = i + 1u64
@@ -88,7 +88,7 @@ pub fn main() -> u8 {
         let target: str = "."
         let i: u64 = 2u64
         while i < argc {
-            let a: str = std.sys.Env.arg(i)
+            let a: str = std.sys.Env.raw_arg(i)
             if !(a == "--release") && !(a == "--dev") { target = a }
             i = i + 1u64
         }
@@ -99,9 +99,9 @@ pub fn main() -> u8 {
         let filt: str = ""
         let i: u64 = 2u64
         while i < argc {
-            let a: str = std.sys.Env.arg(i)
+            let a: str = std.sys.Env.raw_arg(i)
             if a == "-k" && i + 1u64 < argc {
-                filt = std.sys.Env.arg(i + 1u64)
+                filt = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
             } else {
                 target = a
@@ -111,7 +111,7 @@ pub fn main() -> u8 {
         return cmd_test(target, filt)
     }
     if cmd == "fmt" {
-        let target: str = if argc >= 3u64 { std.sys.Env.arg(argc - 1u64) } else { "." }
+        let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(argc - 1u64) } else { "." }
         return cmd_check(target)
     }
     std.sys.Stdio.write_err("ferro: unknown command `${cmd}`\n")
