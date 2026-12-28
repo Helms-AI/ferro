@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "ratchet.campaign@1",
+  "slug": "ferro-full-parity",
+  "title": "Ferro Full-Monorepo Speed, Half-LOC \u0026 Self-Hosting Parity Ratchet",
+  "goal": "Continuously audit read-only blood/ against ferro/ and drive composite debt (uncovered modules + \u003e50% LOC penalties + uncovered/slower benchmarks + non-Ferro .rs/.c bootstrap files) monotonically from 332 down to 0, printing a Where-Are-We \u0026 How-Long-To-Completion report on every iteration.",
+  "targetArchitecture": "100% self-hosted pure Ferro (.blood) across std/, compiler/, pkg/, apps/, and tools/ with direct extern FFI to libc/pthreads/libLLVM.dylib, zero .rs or .c files, \u003c= 50% of Blood production LOC per module, and \u003e 1.00x execution speed vs Blood 0.0.25 across all 48 golden benchmarks.",
+  "status": "active",
+  "decisions": [
+    {
+      "topic": "Coverage Scope",
+      "choice": "Full monorepo parity across blood/std (67), blood/compiler (35), blood/pkg (91), blood/apps (24), blood/tools (13), and all 48 golden benchmarks",
+      "rationale": "Continuously scans read-only blood/ against ferro/ dynamically so zero modules or benchmarks can be overlooked."
+    },
+    {
+      "topic": "Speed Gate",
+      "choice": "Head-to-head Ferro vs official Blood 0.0.25 --release ABBA timing (fallback rustc 1.99 -O3 / V8 WASM reference)",
+      "rationale": "Every benchmark only clears speed debt when ferro_ns \u003c baseline_ns (\u003e 1.000x speedup) with exact golden checksum parity."
+    },
+    {
+      "topic": "Half-LOC Gate",
+      "choice": "Strict per-module \u003c= 50% LOC of original blood/ unit (OverHalfLoc incurs +2 penalty debt)",
+      "rationale": "Guarantees every Ferro module uses at most half the lines of code of Blood while executing faster."
+    },
+    {
+      "topic": "Self-Hosting Boundary",
+      "choice": "Zero .rs and zero .c/.h/.ll files at completion (100% self-hosted pure Ferro with direct extern FFI to libc, pthreads, and libLLVM.dylib)",
+      "rationale": "Counts every non-Ferro bootstrap file as debt until Stage-2 self-hosted Ferro deletes Cargo.toml, crates/, and rt/."
+    },
+    {
+      "topic": "Iteration Cadence",
+      "choice": "Fast canonical ~/.worktrees/ferro/* slices merged to main + pushed + wt_cleanup, printing Where-Are-We \u0026 ETA report every iteration",
+      "rationale": "Maximizes iteration throughput while preserving atomic worktree isolation and monotonic ratchet verification."
+    }
+  ],
+  "ratchet": {
+    "name": "ferro_full_parity_debt",
+    "kind": "command",
+    "description": "Composite integer debt: uncovered_modules(230) + over_50pct_loc_penalties + uncovered_benchmarks + slower_than_blood_benchmarks + non_ferro_bootstrap_files(39) -\u003e 0",
+    "command": "if [ -x ferro/target/release/ferro ]; then ferro/target/release/ferro ratchet --metric; else cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- ratchet --metric; fi",
+    "baseline": 332,
+    "currentCeiling": 332,
+    "target": 0
+  },
+  "adapter": {
+    "repoName": "ferro",
+    "baseBranch": "main",
+    "worktreeRoot": "/Users/ryan/.worktrees/ferro",
+    "worktreeProvider": "git",
+    "verifyCommands": [
+      "cargo test --release --manifest-path ferro/Cargo.toml",
+      "cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- loc",
+      "cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- ratchet"
+    ],
+    "hasWorkshopDev": false,
+    "hasNorthstar": false,
+    "hasRulebook": false
+  },
+  "slices": [
+    {
+      "id": "s01-bvr-fair-timer-and-simd-speed",
+      "phase": "Phase 1: Beat Blood 0.0.25 Speed",
+      "title": "Beat Blood 0.0.25 across BVR kernels with fair fixture split \u0026 ARM64 Crypto/NEON",
+      "goal": "Align fixture-outside-timer BVR harness with blood/bench/bvr/suite.blood and add ARMv8 Crypto hardware SHA-256 + NEON SIMD UTF-8/BLAKE3/Vec fast paths so \u003e= 12 additional BVR kernels beat official Blood 0.0.25 --release (\u003e1.00x).",
+      "scope": [
+        "ferro/bench/kernels/*.blood",
+        "ferro/rt/ferro_hash.c",
+        "ferro/rt/ferro_rt.c",
+        "ferro/bench/receipts.tsv"
+      ],
+      "expectedCeiling": 320,
+      "status": "pending"
+    },
+    {
+      "id": "s02-pure-ferro-core-std-pack-1",
+      "phase": "Phase 2: Pure-Ferro std/ \u003c= 50% LOC",
+      "title": "Pure-Ferro core std/ modules pack 1 (12 modules, \u003c= 50% LOC, tested)",
+      "goal": "Implement 12 foundational std/ modules (option, result, ord, copy, tuple, bits, slice, arena, num, math, asserts, perf) in pure Ferro (.blood) with inline tests and \u003c= 50% of Blood LOC.",
+      "scope": [
+        "ferro/std/*.blood"
+      ],
+      "expectedCeiling": 308,
+      "status": "pending"
+    },
+    {
+      "id": "s03-pure-ferro-std-collections-and-bvr",
+      "phase": "Phase 2: Pure-Ferro std/ \u0026 Uncovered BVR",
+      "title": "Pure-Ferro std/ collections \u0026 encoding pack + uncovered BVR rows faster than Blood",
+      "goal": "Implement 10 pure-Ferro std/ modules (bytes, vec, enc, text, unicode, hash, hash_fast, rand, sort, iter) at \u003c= 50% LOC plus uncovered BVR kernels (hex_encode, hex_decode, str_split_lines, arena_alloc_20k) faster than Blood 0.0.25.",
+      "scope": [
+        "ferro/std/*.blood",
+        "ferro/bench/kernels/*.blood",
+        "ferro/bench/receipts.tsv"
+      ],
+      "expectedCeiling": 294,
+      "status": "pending"
+    },
+    {
+      "id": "s04-complete-std-and-48-benchmarks",
+      "phase": "Phase 2: Complete std/ \u0026 48/48 Benchmarks",
+      "title": "Complete all 67 pure-Ferro std/ modules and 48/48 faster golden benchmarks",
+      "goal": "Complete remaining 45 pure-Ferro std/ modules at \u003c= 50% LOC and bring all 48/48 golden BVR + WASM + 1BRC benchmarks strictly faster (\u003e1.00x) than Blood 0.0.25.",
+      "scope": [
+        "ferro/std/**",
+        "ferro/bench/kernels/*.blood",
+        "ferro/bench/receipts.tsv"
+      ],
+      "expectedCeiling": 220,
+      "status": "pending"
+    },
+    {
+      "id": "s05-pure-ferro-pkg-tier1",
+      "phase": "Phase 3: Pure-Ferro pkg/ \u003c= 50% LOC",
+      "title": "Pure-Ferro pkg/ Tier 1 (50 format, crypto, net, db \u0026 compression packages)",
+      "goal": "Implement 50 core pkg/ formats, networking, storage, and compression packages in pure Ferro at \u003c= 50% LOC with tests.",
+      "scope": [
+        "ferro/pkg/**"
+      ],
+      "expectedCeiling": 170,
+      "status": "pending"
+    },
+    {
+      "id": "s06-pure-ferro-pkg-tier2",
+      "phase": "Phase 3: Pure-Ferro pkg/ \u003c= 50% LOC",
+      "title": "Pure-Ferro pkg/ Tier 2 (41 TUI, UI, media, math \u0026 parser packages)",
+      "goal": "Implement remaining 41 pkg/ UI, TUI, media, math, and language-tooling packages in pure Ferro at \u003c= 50% LOC with tests.",
+      "scope": [
+        "ferro/pkg/**"
+      ],
+      "expectedCeiling": 129,
+      "status": "pending"
+    },
+    {
+      "id": "s07-pure-ferro-apps-and-tools",
+      "phase": "Phase 4: Pure-Ferro apps/ \u0026 tools/",
+      "title": "Pure-Ferro apps/ (24 tools) and tools/ (13 suites) at \u003c= 50% LOC",
+      "goal": "Implement all 24 apps/ CLI utilities and 13 tools/ suites in pure Ferro at \u003c= 50% LOC with tests.",
+      "scope": [
+        "ferro/apps/**",
+        "ferro/tools/**"
+      ],
+      "expectedCeiling": 92,
+      "status": "pending"
+    },
+    {
+      "id": "s08-self-host-compiler-frontend",
+      "phase": "Phase 5: Self-Host Ferro Compiler",
+      "title": "Self-host compiler frontend in pure Ferro \u0026 delete Rust frontend crates",
+      "goal": "Self-host compiler frontend (def, diag, print, syntax, resolve, check, derive, comptime, lint, rewrite, find, lsp) in pure Ferro at \u003c= 50% LOC and delete Rust frontend crates.",
+      "scope": [
+        "ferro/compiler/**",
+        "ferro/crates/**"
+      ],
+      "deletePaths": [
+        "ferro/crates/ferro-syntax",
+        "ferro/crates/ferro-resolve",
+        "ferro/crates/ferro-check"
+      ],
+      "expectedCeiling": 67,
+      "status": "pending"
+    },
+    {
+      "id": "s09-self-host-compiler-mir-and-query",
+      "phase": "Phase 5: Self-Host Ferro Compiler",
+      "title": "Self-host MIR, prover \u0026 query store in pure Ferro \u0026 delete Rust middle-end crates",
+      "goal": "Self-host Unified MIR, ownership verifier, SPFA prover, and content-addressed query/store engine in pure Ferro at \u003c= 50% LOC and delete Rust middle-end crates.",
+      "scope": [
+        "ferro/compiler/**",
+        "ferro/crates/**"
+      ],
+      "deletePaths": [
+        "ferro/crates/ferro-mir",
+        "ferro/crates/ferro-query"
+      ],
+      "expectedCeiling": 44,
+      "status": "pending"
+    },
+    {
+      "id": "s10-self-host-backend-zero-rs-zero-c",
+      "phase": "Phase 6: Lock Pure-Ferro Self-Host at Zero",
+      "title": "Complete Stage-2 pure-Ferro self-host, delete all .rs/.c files, and lock ratchet at 0",
+      "goal": "Self-host libLLVM/WASM32 backend \u0026 CLI driver in pure Ferro with direct extern FFI to libc, pthreads, and libLLVM.dylib, verify Stage-2 fixed-point self-build, delete remaining Rust/C files, and lock ratchet at 0.",
+      "scope": [
+        "ferro/compiler/**",
+        "ferro/crates/**",
+        "ferro/rt/**"
+      ],
+      "deletePaths": [
+        "ferro/Cargo.toml",
+        "ferro/crates",
+        "ferro/rt"
+      ],
+      "expectedCeiling": 0,
+      "status": "pending"
+    }
+  ],
+  "createdAt": "2026-12-28T09:49:20.416774Z",
+  "updatedAt": "2026-12-28T09:49:20.416774Z"
+}

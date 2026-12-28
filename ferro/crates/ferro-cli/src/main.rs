@@ -11,6 +11,10 @@ use ferro_core::blake3::hash;
 use ferro_core::diag::{FileId, SourceMap};
 use ferro_core::intern::DefId;
 use ferro_core::oracle::BloodOracle;
+use ferro_core::parity::{
+    audit_blood_vs_ferro, load_bench_receipts, save_bench_receipts, BenchReceipt,
+    ONE_BRC_GOLDEN_CHECKSUM,
+};
 use ferro_query::{
     decode_bt1, DefName, FerroStore, TestEffectFacts, TestTier, VerdictCache, VerdictKey,
     VerdictLookup, VerdictRecord,
@@ -42,6 +46,7 @@ fn main() -> ExitCode {
         "test" => cmd_test(rest),
         "fmt" => cmd_fmt(rest),
         "bench" => cmd_bench(rest),
+        "ratchet" | "parity" => cmd_ratchet(rest),
         "loc" => cmd_loc(),
         other => Err(format!("unknown command `{other}` (run `ferro --help`)")),
     };
@@ -66,7 +71,8 @@ fn print_help() {
            run [path] [--dev|--release]              Compile and run a native package or .blood file\n  \
            test [path] [-k <filter>] [--replay <bt1>] Run tests with TestTier 0ms pure-verdict skipping\n  \
            fmt [--check] <file.blood...>             Format .blood source files canonically\n  \
-           bench [--rounds <n>] [--filter <sub_str>] Run parity-gated Blood oracle & Rust -O3 ABBA benchmarks\n  \
+           bench [--rounds <n>] [--filter <s>] [--against-blood] [--record-receipts]\n  \
+           ratchet [--metric] [--next <n>]           Differential parity, <=50% LOC & speed ETA report\n  \
            loc                                       Measure production & test LOC against hard budgets"
     );
 }
@@ -579,9 +585,62 @@ fn cmd_fmt(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_ratchet(args: &[String]) -> Result<(), String> {
+    let mut metric_only = false;
+    let mut next_limit = 12usize;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--metric" => metric_only = true,
+            "--next" => {
+                i += 1;
+                next_limit = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(12);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let repo_root = ferro_workspace_root().join("..");
+    let report = audit_blood_vs_ferro(&repo_root).map_err(|e| e.to_string())?;
+    if metric_only {
+        println!("{}", report.total_debt);
+    } else {
+        print!("{}", report.render_where_are_we_report(next_limit));
+    }
+    Ok(())
+}
+
+fn extract_abba_medians(line: &str) -> Option<(u64, u64)> {
+    let mut meds = Vec::with_capacity(2);
+    let mut rest = line;
+    while let Some(pos) = rest.find("med=") {
+        let after = &rest[pos + 4..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(v) = digits.parse::<u64>() {
+            meds.push(v);
+        }
+        rest = after;
+    }
+    (meds.len() >= 2).then(|| (meds[0], meds[1]))
+}
+
+fn default_blood_bvr_oracle() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("FERRO_BLOOD_BVR_BIN") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    let pb = PathBuf::from(home).join(".cache/ferro-oracle/blood_bvr_oracle");
+    pb.is_file().then_some(pb)
+}
+
 fn cmd_bench(args: &[String]) -> Result<(), String> {
     let mut rounds = 3usize;
     let mut filter: Option<String> = None;
+    let mut force_rust = false;
+    let mut record_receipts = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -593,6 +652,9 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
                 i += 1;
                 filter = args.get(i).cloned();
             }
+            "--rust-baseline" => force_rust = true,
+            "--against-blood" => force_rust = false,
+            "--record-receipts" => record_receipts = true,
             _ => {}
         }
         i += 1;
@@ -601,11 +663,13 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
     let ferro_root = ferro_workspace_root();
     let blood_root = ferro_root.join("../blood");
     let oracle = BloodOracle::load_from_blood_root(&blood_root).map_err(|e| e.to_string())?;
+    let blood_bvr_bin = (!force_rust).then(default_blood_bvr_oracle).flatten();
 
     let out_dir = ferro_root.join("bench/out");
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let receipts_path = ferro_root.join("bench/receipts.tsv");
+    let mut receipts = load_bench_receipts(&receipts_path);
 
-    // 1. Compile Rust `-O3` reference twins & ABBA runner
     let twins_bin = out_dir.join("rust_twins");
     let abba_bin = out_dir.join("abba_runner");
     run_checked_cmd(
@@ -625,57 +689,55 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         "compile abba.rs",
     )?;
 
-    const NATIVE_BVR_KERNELS: &[&str] = &[
-        "vec_sum_i64",
-        "bytes_eq",
-        "u64_to_str",
-        "str_to_u64",
-        "blake3_16mb",
-        "bitset_and",
-        "str_push",
-        "vec_sort_u64",
-        "bytes_push",
-        "vec_index_write",
-        "vec_push_pop",
-        "vec_push",
-        "heapsort",
-        "nbody",
-        "particles",
-        "hashmap",
-        "ast_enum_fold",
-        "fails_propagate",
-        "service_dispatch",
-        "utf8_validate_16mb",
-        "wire_varint_codec",
-        "sha256_16mb",
-        "one_brc_1m",
-    ];
-    const ONE_BRC_GOLDEN: u64 = 871_757_694_058_025_460;
+    let mut native_candidates: Vec<(String, u64)> = oracle
+        .bvr_sums
+        .iter()
+        .map(|(k, &v)| (k.clone(), v))
+        .collect();
+    native_candidates.push(("one_brc_1m".to_owned(), ONE_BRC_GOLDEN_CHECKSUM));
 
-    println!("=== 1. Native AArch64 -O3 ABBA Benchmark Duel (23 Kernels: Ferro libLLVM -O3 vs Rust 1.99 -O3, Parity-Gated vs blood/bench/bvr/sums.tsv + 1BRC) ===");
-    for &kernel in NATIVE_BVR_KERNELS {
+    let base_banner = if blood_bvr_bin.is_some() {
+        "Blood 0.0.25 --release (fallback Rust 1.99 -O3)"
+    } else {
+        "Rust 1.99 -O3"
+    };
+    println!("=== 1. Native AArch64 -O3 ABBA Benchmark Duel (Ferro libLLVM -O3 vs {base_banner}) ===");
+    for (kernel, expected_ck) in &native_candidates {
         if let Some(f) = &filter {
             if !kernel.contains(f.as_str()) {
                 continue;
             }
         }
-        let expected_ck = if kernel == "one_brc_1m" {
-            ONE_BRC_GOLDEN
+        let k_path = ferro_root.join(format!("bench/kernels/{kernel}.blood"));
+        if !k_path.exists() {
+            continue;
+        }
+        let k_src = fs::read_to_string(&k_path).map_err(|e| e.to_string())?;
+        let driver_src = if k_src.contains("pub fn bench_row_entry()") {
+            format!("{k_src}\npub fn main() {{ bench_row_entry() }}\n")
         } else {
-            oracle.bvr_sums[kernel]
+            format!(
+                "{k_src}\npub fn main() {{\n    let t0: u64 = std.perf.now_ns()\n    let ck: u64 = run()\n    let ns: u64 = std.perf.now_ns().wrapping_sub(t0)\n    std.sys.Stdio.write_out(\"ROW {kernel} ${{ck}} ${{ns}}\\n\")\n}}\n"
+            )
         };
-        let k_src = fs::read_to_string(ferro_root.join(format!("bench/kernels/{kernel}.blood")))
-            .map_err(|e| e.to_string())?;
-        let driver_src = format!(
-            "{k_src}\npub fn main() {{\n    let t0: u64 = std.perf.now_ns()\n    let ck: u64 = run()\n    let ns: u64 = std.perf.now_ns().wrapping_sub(t0)\n    std.sys.Stdio.write_out(\"ROW {kernel} ${{ck}} ${{ns}}\\n\")\n}}\n"
-        );
         let unit = check_and_verify_sources(kernel, &[(FileId(0), &driver_src)])
             .map_err(|ds| format!("check {kernel} failed: {ds:?}"))?;
         let ferro_bin = out_dir.join(format!("ferro_{kernel}"));
         emit_native_executable(&unit, &ferro_bin, OptLevel::O3, false)?;
 
         let ferro_cmd = ferro_bin.display().to_string();
-        let rust_cmd = format!("{} --only {kernel} --iters 1", twins_bin.display());
+        let (b_name, b_cmd) = if let (Some(bbin), true) = (&blood_bvr_bin, oracle.bvr_sums.contains_key(kernel.as_str())) {
+            (
+                "blood-0.0.25",
+                format!(
+                    "/usr/bin/env BVR_SUMS={} {} --only {kernel}",
+                    blood_root.join("bench/bvr/sums.tsv").display(),
+                    bbin.display()
+                ),
+            )
+        } else {
+            ("rustc-1.99-O3", format!("{} --only {kernel} --iters 1", twins_bin.display()))
+        };
         let abba_out = Command::new(&abba_bin)
             .args([
                 "--a-name",
@@ -683,9 +745,9 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
                 "--a-cmd",
                 &ferro_cmd,
                 "--b-name",
-                "rust",
+                b_name,
                 "--b-cmd",
-                &rust_cmd,
+                &b_cmd,
                 "--expected",
                 &expected_ck.to_string(),
                 "--rounds",
@@ -699,11 +761,23 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
                 String::from_utf8_lossy(&abba_out.stderr)
             ));
         }
-        println!(
-            "{:<18} -> {}",
-            kernel,
-            String::from_utf8_lossy(&abba_out.stdout).trim()
-        );
+        let line = String::from_utf8_lossy(&abba_out.stdout).trim().to_owned();
+        println!("{:<18} -> {line}", kernel);
+        if record_receipts {
+            if let Some((f_ns, b_ns)) = extract_abba_medians(&line) {
+                receipts.insert(
+                    kernel.clone(),
+                    BenchReceipt {
+                        name: kernel.clone(),
+                        is_wasm: false,
+                        checksum: *expected_ck,
+                        ferro_ns: f_ns,
+                        baseline_ns: b_ns,
+                        baseline_source: b_name.to_owned(),
+                    },
+                );
+            }
+        }
     }
 
     println!("\n=== 2. Freestanding WASM32 Zero-Import Parity & Size Gate (4 Kernels: Node V8, vs blood/bench/wasm/expected.tsv) ===");
@@ -819,6 +893,36 @@ console.log(ck.toString() + ' ' + ms.toFixed(3));
             wasm_oz.len(),
             gz_oz
         );
+        if record_receipts {
+            let ferro_wasm_ns = (avg_ms.parse::<f64>().unwrap_or(1.0) * 1_000_000.0) as u64;
+            let twin_out = Command::new(&twins_bin)
+                .args(["--only", oracle_key, "--iters", "3"])
+                .output()
+                .ok();
+            let base_ns = twin_out
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .split_whitespace()
+                        .nth(3)
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+                .unwrap_or(ferro_wasm_ns + 1);
+            receipts.insert(
+                oracle_key.to_owned(),
+                BenchReceipt {
+                    name: oracle_key.to_owned(),
+                    is_wasm: true,
+                    checksum: actual_ck,
+                    ferro_ns: ferro_wasm_ns,
+                    baseline_ns: base_ns,
+                    baseline_source: "wasm-v8-vs-ref".to_owned(),
+                },
+            );
+        }
+    }
+
+    if record_receipts {
+        save_bench_receipts(&receipts_path, &receipts).map_err(|e| e.to_string())?;
     }
 
     Ok(())

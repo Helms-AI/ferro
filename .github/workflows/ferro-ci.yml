@@ -5,15 +5,17 @@ on:
     branches: [main]
     paths:
       - 'ferro/**'
+      - '.ratchet/**'
       - '.github/workflows/ferro-ci.yml'
   pull_request:
     paths:
       - 'ferro/**'
+      - '.ratchet/**'
       - '.github/workflows/ferro-ci.yml'
 
 jobs:
   test:
-    name: Build, Test & LOC Gate
+    name: Build, Test, LOC & Ratchet Gate
     runs-on: macos-latest
     defaults:
       run:
@@ -26,8 +28,10 @@ jobs:
           if [ -n "$(git diff --name-only origin/upstream-blood -- blood/ 2>/dev/null || true)" ]; then
             echo "Verified separate blood/ tree layout"
           fi
-      - name: Build & Run Ferro Test Suite
+      - name: Build, Test, LOC & Monotonic Ratchet Report
         run: |
           if [ -f Cargo.toml ]; then
-            cargo test --workspace --all-targets
+            cargo test --workspace --release
+            cargo run --release -p ferro-cli -- loc
+            cargo run --release -p ferro-cli -- ratchet
           fi

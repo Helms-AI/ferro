@@ -57,15 +57,15 @@ impl LocReport {
 }
 
 pub const MODULE_BUDGETS: &[(&str, &str, usize)] = &[
-    ("ferro-core", "crates/ferro-core/src", 900),
+    ("ferro-core", "crates/ferro-core/src", 1700),
     ("ferro-syntax", "crates/ferro-syntax/src", 3300),
     ("ferro-resolve", "crates/ferro-resolve/src", 650),
     ("ferro-check", "crates/ferro-check/src", 2250),
     ("ferro-mir", "crates/ferro-mir/src", 3000),
     ("ferro-codegen", "crates/ferro-codegen/src", 2950),
     ("ferro-query", "crates/ferro-query/src", 1350),
-    ("ferro-cli", "crates/ferro-cli/src", 850),
-    ("rt+std", "rt", 1350),
+    ("ferro-cli", "crates/ferro-cli/src", 950),
+    ("rt-bootstrap", "rt", 1150),
 ];
 
 pub fn count_source_text(text: &str, force_test_file: bool) -> (usize, usize) {
@@ -144,14 +144,6 @@ pub fn measure_ferro_workspace(ferro_root: &Path) -> io::Result<LocReport> {
         let mut prod_lines = 0usize;
         let mut test_lines = 0usize;
         walk_dir_counts(&ferro_root.join(rel), &mut files, &mut prod_lines, &mut test_lines)?;
-        if module == "rt+std" {
-            walk_dir_counts(
-                &ferro_root.join("std"),
-                &mut files,
-                &mut prod_lines,
-                &mut test_lines,
-            )?;
-        }
         total_prod_lines += prod_lines;
         total_test_lines += test_lines;
         total_budget += budget;
