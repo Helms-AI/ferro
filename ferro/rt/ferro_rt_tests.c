@@ -292,6 +292,80 @@ static void test_stage0_host_intrinsics(void) {
     ferro_rt_bytes_to_str(&bts, (const uint8_t *)"slice", 5);
     assert(ferro_str_len(&bts) == 5 && memcmp(ferro_str_data(&bts), "slice", 5) == 0);
     ferro_str_drop(&bts);
+
+    // init_args consistency when argv is NULL
+    ferro_rt_init_args(3, NULL);
+    assert(ferro_rt_env_argc() == 0ULL);
+    ferro_rt_init_args(3, fake_argv);
+    assert(ferro_rt_env_argc() == 3ULL);
+
+    // Embedded NUL bytes must fail cleanly instead of silently truncating
+    FerroStr nul_env = ferro_str_from_static((const uint8_t *)"PATH\0IGNORED", 12);
+    FerroStr nul_out = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_var(&nul_out, &nul_env);
+    assert(ferro_str_len(&nul_out) == 0);
+    ferro_str_drop(&nul_out);
+
+    FerroStr nul_path = ferro_str_from_static((const uint8_t *)"/tmp\0/evil", 10);
+    assert(!ferro_rt_fs_exists(&nul_path));
+    assert(!ferro_rt_fs_is_dir(&nul_path));
+    assert(!ferro_rt_fs_write_str(&nul_path, &content));
+    assert(!ferro_rt_fs_mkdir_all(&nul_path));
+    assert(!ferro_rt_fs_remove(&nul_path));
+    FerroStr nul_read = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_fs_read_str(&nul_read, &nul_path);
+    assert(ferro_str_len(&nul_read) == 0);
+    ferro_str_drop(&nul_read);
+    FerroStr nul_list = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_fs_list_dir(&nul_list, &nul_path);
+    assert(ferro_str_len(&nul_list) == 0);
+    ferro_str_drop(&nul_list);
+
+    FerroStr nul_cmd = ferro_str_from_static((const uint8_t *)"true\0; exit 9", 13);
+    assert(ferro_rt_process_exec_sh(&nul_cmd) == -1);
+    FerroStr nul_cap = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_process_capture_sh(&nul_cap, &nul_cmd);
+    assert(ferro_str_len(&nul_cap) == 0);
+    ferro_str_drop(&nul_cap);
+
+    // mkdir_all trailing slash, file-as-parent rejection, and list_dir on regular file
+    FerroStr trail_dir = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail/x/y/", 27);
+    FerroStr trail_y = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail/x/y", 26);
+    FerroStr trail_x = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail/x", 24);
+    FerroStr trail_root = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail", 22);
+    FerroStr block_file = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail/blocker", 30);
+    FerroStr blocked_sub = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_trail/blocker/sub", 34);
+    assert(ferro_rt_fs_mkdir_all(&trail_dir));
+    assert(ferro_rt_fs_is_dir(&trail_y));
+    assert(ferro_rt_fs_write_str(&block_file, &content));
+    assert(!ferro_rt_fs_mkdir_all(&blocked_sub));
+    FerroStr file_list = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_fs_list_dir(&file_list, &block_file);
+    assert(ferro_str_len(&file_list) == 0);
+    ferro_str_drop(&file_list);
+    assert(ferro_rt_fs_remove(&block_file));
+    assert(ferro_rt_fs_remove(&trail_y));
+    assert(ferro_rt_fs_remove(&trail_x));
+    assert(ferro_rt_fs_remove(&trail_root));
+
+    // capture_sh with nonzero exit and >8 KiB output
+    FerroStr cmd_nz = ferro_str_from_static((const uint8_t *)"printf 'partial'; exit 3", 24);
+    FerroStr cap_nz = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_process_capture_sh(&cap_nz, &cmd_nz);
+    assert(ferro_str_len(&cap_nz) == 7 && memcmp(ferro_str_data(&cap_nz), "partial", 7) == 0);
+    ferro_str_drop(&cap_nz);
+
+    FerroStr cmd_big = ferro_str_from_static((const uint8_t *)"yes A | head -n 5000", 20);
+    FerroStr cap_big = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_process_capture_sh(&cap_big, &cmd_big);
+    assert(ferro_str_len(&cap_big) == 10000);
+    ferro_str_drop(&cap_big);
+
+    // str_push_byte on static literal (cap == 0) must promote cleanly
+    FerroStr static_s = ferro_str_from_static((const uint8_t *)"hi", 2);
+    ferro_rt_str_push_byte(&static_s, '!');
+    assert(ferro_str_len(&static_s) == 3 && memcmp(ferro_str_data(&static_s), "hi!", 3) == 0);
+    ferro_str_drop(&static_s);
 }
 
 int main(void) {

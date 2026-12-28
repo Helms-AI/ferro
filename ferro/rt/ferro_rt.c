@@ -2305,9 +2305,11 @@ static char **g_ferro_argv = NULL;
 
 static char *ferro_str_to_cstr(const FerroStr *s, char *stack_buf, size_t stack_cap) {
     size_t n = ferro_str_len(s);
+    const uint8_t *data = ferro_str_data(s);
+    if (n > 0U && memchr(data, '\0', n) != NULL) return NULL;
     char *dst = (n + 1U <= stack_cap) ? stack_buf : (char *)malloc(n + 1U);
     if (!dst) return NULL;
-    if (n > 0U) memcpy(dst, ferro_str_data(s), n);
+    if (n > 0U) memcpy(dst, data, n);
     dst[n] = '\0';
     return dst;
 }
@@ -2319,8 +2321,13 @@ static int ferro_cmp_cstr_ptr(const void *a, const void *b) {
 }
 
 void ferro_rt_init_args(int argc, char **argv) {
-    g_ferro_argc = argc > 0 ? argc : 0;
-    g_ferro_argv = argv;
+    if (argc > 0 && argv != NULL) {
+        g_ferro_argc = argc;
+        g_ferro_argv = argv;
+    } else {
+        g_ferro_argc = 0;
+        g_ferro_argv = NULL;
+    }
 }
 
 uint64_t ferro_rt_env_argc(void) {
@@ -2347,12 +2354,30 @@ void ferro_rt_env_var(FerroStr *out, const FerroStr *name) {
 }
 
 void ferro_rt_env_cwd(FerroStr *out) {
-    char buf[4096];
-    if (getcwd(buf, sizeof(buf))) {
-        *out = ferro_str_from_bytes((const uint8_t *)buf, strlen(buf));
-    } else {
-        *out = ferro_str_from_bytes(NULL, 0);
+    char sbuf[4096];
+    if (getcwd(sbuf, sizeof(sbuf))) {
+        *out = ferro_str_from_bytes((const uint8_t *)sbuf, strlen(sbuf));
+        return;
     }
+    if (errno != ERANGE) {
+        *out = ferro_str_from_bytes(NULL, 0);
+        return;
+    }
+    size_t cap = sizeof(sbuf) * 2U;
+    while (cap <= (1U << 20)) {
+        char *hbuf = (char *)malloc(cap);
+        if (!hbuf) break;
+        if (getcwd(hbuf, cap)) {
+            *out = ferro_str_from_bytes((const uint8_t *)hbuf, strlen(hbuf));
+            free(hbuf);
+            return;
+        }
+        int err = errno;
+        free(hbuf);
+        if (err != ERANGE) break;
+        cap *= 2U;
+    }
+    *out = ferro_str_from_bytes(NULL, 0);
 }
 
 void ferro_rt_write_stderr(const FerroStr *s) {
