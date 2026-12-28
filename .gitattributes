@@ -17,6 +17,6 @@
 *.btok binary
 *.metallib binary
 *.br binary
-editors/tree-sitter/src/parser.c linguist-generated
-editors/tree-sitter/src/*.json linguist-generated
-editors/tree-sitter/src/tree_sitter/* linguist-generated
+
+# Mark frozen Blood reference oracle as vendored for repository language stats
+blood/** linguist-vendored

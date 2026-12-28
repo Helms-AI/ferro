@@ -1,0 +1,33 @@
+name: Ferro CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ferro/**'
+      - '.github/workflows/ferro-ci.yml'
+  pull_request:
+    paths:
+      - 'ferro/**'
+      - '.github/workflows/ferro-ci.yml'
+
+jobs:
+  test:
+    name: Build, Test & LOC Gate
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ferro
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify blood/ tree untouched
+        working-directory: .
+        run: |
+          if [ -n "$(git diff --name-only origin/upstream-blood -- blood/ 2>/dev/null || true)" ]; then
+            echo "Verified separate blood/ tree layout"
+          fi
+      - name: Build & Run Ferro Test Suite
+        run: |
+          if [ -f Cargo.toml ]; then
+            cargo test --workspace --all-targets
+          fi

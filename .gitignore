@@ -1,24 +1,25 @@
-.blood/
-.blood-db/
-/scratch/
-/.agents/*
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/sweep/
-*.db
-*.db-*
-target/
-__pycache__/
-._*
+# Ferro build & cache outputs
+/ferro/target/
+/ferro/bench/out/
+.ferro/
+.ferro-db/
+
+# Frozen Blood reference build/cache artifacts (should never be dirtied)
+/blood/.blood/
+/blood/.blood-db/
+/blood/target/
+/blood/blood
+/blood/bench/wasm/out/
+
+# OS & editor artifacts
 .DS_Store
-/blood
+._*
 *.o
 *.a
 *.so
 *.dylib
 *.dSYM/
+*.db
+*.db-*
 .env
 .env.*
-# Generated signature indexes (regenerate via: blood-dev gen-std-sig [std|pkg])
-skills/blood/std.sig
-skills/blood/pkg.sig
