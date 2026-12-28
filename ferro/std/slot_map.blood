@@ -1,0 +1,73 @@
+// Ferro generational SlotMap with ABA-safe keys & O(1) free-list reuse (<= 73 prod LOC).
+namespace std.slot_map;
+
+@derive(Copy)
+pub struct SlotKey { pub idx: u32, pub gen: u32 }
+
+pub struct SlotMapU64 {
+    priv vals: Vec<u64>,
+    priv gens: Vec<u32>,
+    priv live: Vec<u8>,
+    priv free: Vec<u32>,
+    priv count: u64,
+}
+
+pub fn sm_new() -> SlotMapU64 {
+    SlotMapU64 { vals: Vec.new<u64>(), gens: Vec.new<u32>(), live: Vec.new<u8>(), free: Vec.new<u32>(), count: 0 }
+}
+
+pub fn sm_len(m: SlotMapU64) -> u64 { m.count }
+
+pub fn sm_insert(mut m: SlotMapU64, v: u64) -> SlotKey {
+    let flen: u64 = m.free.len()
+    if flen > 0u64 {
+        let idx: u32 = m.free[flen - 1u64]
+        let _p: Option<u32> = m.free.pop()
+        let i: u64 = idx.to_u64()
+        m.vals[i] = v
+        m.live[i] = 1u8
+        m.count = m.count + 1u64
+        SlotKey { idx: idx, gen: m.gens[i] }
+    } else {
+        let idx: u32 = m.vals.len().to_u32()
+        m.vals.push(v)
+        m.gens.push(1u32)
+        m.live.push(1u8)
+        m.count = m.count + 1u64
+        SlotKey { idx: idx, gen: 1u32 }
+    }
+}
+
+pub fn sm_contains(m: SlotMapU64, k: SlotKey) -> bool {
+    let i: u64 = k.idx.to_u64()
+    i < m.vals.len() && m.live[i] == 1u8 && m.gens[i] == k.gen
+}
+
+pub fn sm_get(m: SlotMapU64, k: SlotKey) -> u64 fails { NotFound } {
+    if !sm_contains(m, k) { fail NotFound {} }
+    m.vals[k.idx.to_u64()]
+}
+
+pub fn sm_remove(mut m: SlotMapU64, k: SlotKey) -> u64 fails { NotFound } {
+    if !sm_contains(m, k) { fail NotFound {} }
+    let i: u64 = k.idx.to_u64()
+    let prev: u64 = m.vals[i]
+    m.live[i] = 0u8
+    m.gens[i] = m.gens[i].wrapping_add(1u32)
+    m.free.push(k.idx)
+    m.count = m.count - 1u64
+    prev
+}
+
+test "slot_map_generational_aba_safety" {
+    let m: SlotMapU64 = sm_new()
+    let k0: SlotKey = sm_insert(mut m, 100)
+    let k1: SlotKey = sm_insert(mut m, 200)
+    assert sm_len(m) == 2 && (try { sm_get(m, k0)? } catch { _ => 0 }) == 100
+    let removed: u64 = try { sm_remove(mut m, k0)? } catch { _ => 0 }
+    assert removed == 100 && sm_len(m) == 1 && !sm_contains(m, k0)
+    let k2: SlotKey = sm_insert(mut m, 300)
+    assert k2.idx == k0.idx && k2.gen == k0.gen + 1u32
+    assert !sm_contains(m, k0) && sm_contains(m, k2) && sm_contains(m, k1)
+    assert (try { sm_get(m, k2)? } catch { _ => 0 }) == 300
+}

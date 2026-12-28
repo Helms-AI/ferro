@@ -1,0 +1,91 @@
+// Ferro binary max-heap priority queue with O(N) Floyd heapify & O(log N) push/pop (<= 135 prod LOC).
+namespace std.heap;
+
+pub struct BinaryHeapU64 {
+    priv data: Vec<u64>,
+}
+
+pub fn heap_new() -> BinaryHeapU64 { BinaryHeapU64 { data: Vec.new<u64>() } }
+pub fn heap_with_capacity(cap: u64) -> BinaryHeapU64 { BinaryHeapU64 { data: Vec.with_capacity<u64>(cap) } }
+pub fn heap_len(h: BinaryHeapU64) -> u64 { h.data.len() }
+pub fn heap_is_empty(h: BinaryHeapU64) -> bool { h.data.len() == 0u64 }
+
+pub fn heap_peek(h: BinaryHeapU64) -> u64 fails { NotFound } {
+    if h.data.len() == 0u64 { fail NotFound {} }
+    h.data[0]
+}
+
+fn sift_up(mut h: BinaryHeapU64, pos0: u64) {
+    let pos: u64 = pos0
+    while pos > 0u64 {
+        let parent: u64 = (pos - 1u64) >> 1
+        if h.data[pos] <= h.data[parent] { return }
+        let tmp: u64 = h.data[pos]
+        h.data[pos] = h.data[parent]
+        h.data[parent] = tmp
+        pos = parent
+    }
+}
+
+fn sift_down(mut h: BinaryHeapU64, start: u64, end: u64) {
+    let root: u64 = start
+    while root * 2u64 + 1u64 < end {
+        let child: u64 = root * 2u64 + 1u64
+        let best: u64 = root
+        if h.data[best] < h.data[child] { best = child }
+        if child + 1u64 < end && h.data[best] < h.data[child + 1u64] { best = child + 1u64 }
+        if best == root { return }
+        let tmp: u64 = h.data[root]
+        h.data[root] = h.data[best]
+        h.data[best] = tmp
+        root = best
+    }
+}
+
+pub fn heap_push(mut h: BinaryHeapU64, val: u64) {
+    let idx: u64 = h.data.len()
+    h.data.push(val)
+    sift_up(mut h, idx)
+}
+
+pub fn heap_pop(mut h: BinaryHeapU64) -> u64 fails { NotFound } {
+    let n: u64 = h.data.len()
+    if n == 0u64 { fail NotFound {} }
+    let top: u64 = h.data[0]
+    let last: u64 = h.data[n - 1u64]
+    let _p: Option<u64> = h.data.pop()
+    if n > 1u64 {
+        h.data[0] = last
+        sift_down(mut h, 0u64, n - 1u64)
+    }
+    top
+}
+
+pub fn heap_from_slice(xs: [u64]) -> BinaryHeapU64 {
+    let h: BinaryHeapU64 = heap_with_capacity(xs.len())
+    for i in 0..xs.len() { h.data.push(xs[i]) }
+    let i: u64 = h.data.len() / 2u64
+    while i > 0u64 {
+        i = i - 1u64
+        sift_down(mut h, i, h.data.len())
+    }
+    h
+}
+
+test "binary_heap_push_pop_and_heapify" {
+    let h: BinaryHeapU64 = heap_new()
+    assert heap_is_empty(h)
+    heap_push(mut h, 15); heap_push(mut h, 42); heap_push(mut h, 7); heap_push(mut h, 99); heap_push(mut h, 23)
+    assert heap_len(h) == 5 && (try { heap_peek(h)? } catch { _ => 0 }) == 99
+    let p0: u64 = try { heap_pop(mut h)? } catch { _ => 0 }
+    let p1: u64 = try { heap_pop(mut h)? } catch { _ => 0 }
+    let p2: u64 = try { heap_pop(mut h)? } catch { _ => 0 }
+    assert p0 == 99 && p1 == 42 && p2 == 23 && heap_len(h) == 2
+    provide { Arena } {
+        let arr: [u64] = std.slice.new<u64>(5, 0u64)
+        arr[0] = 3; arr[1] = 100; arr[2] = 50; arr[3] = 200; arr[4] = 1
+        let h2: BinaryHeapU64 = heap_from_slice(arr)
+        assert (try { heap_pop(mut h2)? } catch { _ => 0 }) == 200
+        assert (try { heap_pop(mut h2)? } catch { _ => 0 }) == 100
+    }
+}

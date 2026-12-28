@@ -1,0 +1,43 @@
+// Ferro core Show formatting primitives & scalar comparators (<= 48 prod LOC).
+namespace std.core;
+
+pub fn show_bool(x: bool, mut s: str) {
+    if x { s.push("true") } else { s.push("false") }
+}
+
+pub fn show_u64(x: u64, mut s: str) { s.push_u64(x) }
+
+pub fn show_i64(x: i64, mut s: str) {
+    if x < 0i64 {
+        s.push("-")
+        s.push_u64((0i64 - x).to_u64())
+    } else {
+        s.push_u64(x.to_u64())
+    }
+}
+
+pub fn show_pair_u64(a: u64, b: u64, mut s: str) {
+    s.push("(")
+    s.push_u64(a)
+    s.push(", ")
+    s.push_u64(b)
+    s.push(")")
+}
+
+pub fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+pub fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+test "core_show_and_order" {
+    let s: str = ""
+    show_bool(true, mut s)
+    s.push(":")
+    show_bool(false, mut s)
+    assert s == "true:false"
+    let n: str = ""
+    show_i64(-42i64, mut n)
+    assert n == "-42"
+    let p: str = ""
+    show_pair_u64(3, 7, mut p)
+    assert p == "(3, 7)" && min_u64(9, 4) == 4 && max_u64(9, 4) == 9 && clamp_u64(12, 1, 10) == 10
+}

@@ -1,0 +1,101 @@
+// Ferro RFC 2781 UTF-8 <-> UTF-16LE codec with full surrogate-pair validation (<= 326 prod LOC).
+namespace std.utf16;
+
+pub fn is_high_surrogate(u: u16) -> bool { u >= 0xd800u16 && u <= 0xdbffu16 }
+pub fn is_low_surrogate(u: u16) -> bool { u >= 0xdc00u16 && u <= 0xdfffu16 }
+pub fn is_surrogate(u: u16) -> bool { u >= 0xd800u16 && u <= 0xdfffu16 }
+
+pub fn combine_surrogates(hi: u16, lo: u16) -> u64 {
+    0x10000u64 + (((hi.to_u64() - 0xd800u64) << 10u64) | (lo.to_u64() - 0xdc00u64))
+}
+
+pub fn encode_utf8_to_utf16(src: [u8]) -> Vec<u16> fails { Malformed } {
+    let out: Vec<u16> = Vec.with_capacity<u16>(src.len())
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b0: u64 = src[i].to_u64()
+        let cp: u64 = if b0 < 0x80u64 {
+            i = i + 1u64
+            b0
+        } else if (b0 & 0xe0u64) == 0xc0u64 && i + 1u64 < n {
+            let b1: u64 = src[i + 1u64].to_u64()
+            if (b1 & 0xc0u64) != 0x80u64 { fail Malformed {} }
+            i = i + 2u64
+            ((b0 & 0x1fu64) << 6u64) | (b1 & 0x3fu64)
+        } else if (b0 & 0xf0u64) == 0xe0u64 && i + 2u64 < n {
+            let b1: u64 = src[i + 1u64].to_u64(); let b2: u64 = src[i + 2u64].to_u64()
+            if (b1 & 0xc0u64) != 0x80u64 || (b2 & 0xc0u64) != 0x80u64 { fail Malformed {} }
+            i = i + 3u64
+            ((b0 & 0x0fu64) << 12u64) | ((b1 & 0x3fu64) << 6u64) | (b2 & 0x3fu64)
+        } else if (b0 & 0xf8u64) == 0xf0u64 && i + 3u64 < n {
+            let b1: u64 = src[i + 1u64].to_u64(); let b2: u64 = src[i + 2u64].to_u64(); let b3: u64 = src[i + 3u64].to_u64()
+            if (b1 & 0xc0u64) != 0x80u64 || (b2 & 0xc0u64) != 0x80u64 || (b3 & 0xc0u64) != 0x80u64 { fail Malformed {} }
+            i = i + 4u64
+            ((b0 & 0x07u64) << 18u64) | ((b1 & 0x3fu64) << 12u64) | ((b2 & 0x3fu64) << 6u64) | (b3 & 0x3fu64)
+        } else {
+            fail Malformed {}
+        }
+        if cp <= 0xffffu64 {
+            out.push(cp.to_u16())
+        } else {
+            let sub: u64 = cp - 0x10000u64
+            out.push((0xd800u64 + (sub >> 10u64)).to_u16())
+            out.push((0xdc00u64 + (sub & 0x3ffu64)).to_u16())
+        }
+    }
+    out
+}
+
+pub fn decode_utf16_to_utf8(units: [u16]) -> Bytes fails { Malformed } {
+    let out: Bytes = Bytes.with_capacity(units.len() * 2u64)
+    let i: u64 = 0u64
+    let n: u64 = units.len()
+    while i < n {
+        let u: u16 = units[i]
+        i = i + 1u64
+        let cp: u64 = if is_high_surrogate(u) {
+            if i >= n { fail Malformed {} }
+            let lo: u16 = units[i]
+            if !is_low_surrogate(lo) { fail Malformed {} }
+            i = i + 1u64
+            combine_surrogates(u, lo)
+        } else if is_low_surrogate(u) {
+            fail Malformed {}
+        } else {
+            u.to_u64()
+        }
+        if cp < 0x80u64 {
+            out.push_byte(cp.to_u8())
+        } else if cp < 0x800u64 {
+            out.push_byte((0xc0u64 | (cp >> 6u64)).to_u8())
+            out.push_byte((0x80u64 | (cp & 0x3fu64)).to_u8())
+        } else if cp < 0x10000u64 {
+            out.push_byte((0xe0u64 | (cp >> 12u64)).to_u8())
+            out.push_byte((0x80u64 | ((cp >> 6u64) & 0x3fu64)).to_u8())
+            out.push_byte((0x80u64 | (cp & 0x3fu64)).to_u8())
+        } else {
+            out.push_byte((0xf0u64 | (cp >> 18u64)).to_u8())
+            out.push_byte((0x80u64 | ((cp >> 12u64) & 0x3fu64)).to_u8())
+            out.push_byte((0x80u64 | ((cp >> 6u64) & 0x3fu64)).to_u8())
+            out.push_byte((0x80u64 | (cp & 0x3fu64)).to_u8())
+        }
+    }
+    out
+}
+
+test "utf16_ascii_bmp_and_surrogate_roundtrip" {
+    let src: Bytes = Bytes.with_capacity(16u64)
+    src.push_byte(65u8)
+    src.push_byte(0xc3u8); src.push_byte(0xa9u8)
+    src.push_byte(0xe2u8); src.push_byte(0x82u8); src.push_byte(0xacu8)
+    src.push_byte(0xf0u8); src.push_byte(0x9fu8); src.push_byte(0x98u8); src.push_byte(0x80u8)
+    let u16s: Vec<u16> = try { encode_utf8_to_utf16(src.view_of())? } catch { _ => Vec.new<u16>() }
+    assert u16s.len() == 5u64 && u16s[0] == 65u16 && u16s[1] == 0x00e9u16 && u16s[2] == 0x20acu16
+    assert u16s[3] == 0xd83du16 && u16s[4] == 0xde00u16
+    let back: Bytes = try { decode_utf16_to_utf8(u16s.view_of())? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(src.view_of(), back.view_of())
+    let bad: Vec<u16> = Vec.new<u16>(); bad.push(0xd800u16)
+    let rejected: bool = try { let _x: Bytes = decode_utf16_to_utf8(bad.view_of())?; false } catch { _ => true }
+    assert rejected
+}

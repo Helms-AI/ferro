@@ -19,8 +19,9 @@ fn pow10_u64(d: u64) -> u64 {
 
 @overflow(wrap)
 fn row_str_to_u64(nv: [str]) -> u64 {
+    let len: u64 = nv.len()
     let s: u64 = 0
-    for i in 0..nv.len() {
+    for i in 0..len {
         let v: u64 = try { std.num.parse_u64(nv[i])? } catch { _ => 0 }
         s = s + v
     }

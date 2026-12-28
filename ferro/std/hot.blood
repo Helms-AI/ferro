@@ -1,0 +1,65 @@
+// Ferro hot-reload symbol epoch registry & ABI compatibility guard (<= 497 prod LOC).
+namespace std.hot;
+
+pub struct HotRegistry {
+    priv sym_hashes: Vec<u64>,
+    priv fn_addrs: Vec<u64>,
+    priv abi_hashes: Vec<u64>,
+    priv sym_epochs: Vec<u64>,
+    pub epoch: u64,
+}
+
+pub fn hot_new() -> HotRegistry {
+    HotRegistry {
+        sym_hashes: Vec.new<u64>(),
+        fn_addrs: Vec.new<u64>(),
+        abi_hashes: Vec.new<u64>(),
+        sym_epochs: Vec.new<u64>(),
+        epoch: 1u64,
+    }
+}
+
+pub fn hot_find(r: HotRegistry, sym_hash: u64) -> u64 fails { NotFound } {
+    for i in 0..r.sym_hashes.len() {
+        if r.sym_hashes[i] == sym_hash { return i }
+    }
+    fail NotFound {}
+}
+
+pub fn hot_register(mut r: HotRegistry, sym_hash: u64, addr: u64, abi_hash: u64) -> bool {
+    let found: u64 = try { hot_find(r, sym_hash)? } catch { _ => r.sym_hashes.len() }
+    if found < r.sym_hashes.len() {
+        if r.abi_hashes[found] != abi_hash { return false }
+        r.epoch = r.epoch + 1u64
+        r.fn_addrs[found] = addr
+        r.sym_epochs[found] = r.epoch
+        true
+    } else {
+        r.sym_hashes.push(sym_hash)
+        r.fn_addrs.push(addr)
+        r.abi_hashes.push(abi_hash)
+        r.sym_epochs.push(r.epoch)
+        true
+    }
+}
+
+pub fn hot_resolve(r: HotRegistry, sym_hash: u64) -> u64 fails { NotFound } {
+    let idx: u64 = hot_find(r, sym_hash)?
+    r.fn_addrs[idx]
+}
+
+pub fn hot_count_at_epoch(r: HotRegistry, ep: u64) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..r.sym_epochs.len() { if r.sym_epochs[i] == ep { c = c + 1u64 } }
+    c
+}
+
+test "hot_reload_abi_guard_and_epochs" {
+    let r: HotRegistry = hot_new()
+    assert hot_register(mut r, 0xaaa1u64, 0x1000u64, 0x5555u64)
+    assert (try { hot_resolve(r, 0xaaa1u64)? } catch { _ => 0u64 }) == 0x1000u64
+    assert hot_register(mut r, 0xaaa1u64, 0x2000u64, 0x5555u64) && r.epoch == 2u64
+    assert (try { hot_resolve(r, 0xaaa1u64)? } catch { _ => 0u64 }) == 0x2000u64
+    assert !hot_register(mut r, 0xaaa1u64, 0x3000u64, 0x9999u64)
+    assert hot_count_at_epoch(r, 2u64) == 1u64
+}

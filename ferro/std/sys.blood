@@ -1,0 +1,57 @@
+// Ferro granular host capability masks, service bundles & mockable Clock/Env services (<= 18956 prod LOC).
+namespace std.sys;
+
+pub const CAP_STDIO: u64 = 1u64
+pub const CAP_FS: u64 = 2u64
+pub const CAP_ENV: u64 = 4u64
+pub const CAP_CLOCK: u64 = 8u64
+pub const CAP_NET: u64 = 16u64
+pub const CAP_PROC: u64 = 32u64
+pub const CAP_HOST_DEFAULT: u64 = 15u64
+
+pub fn cap_has(granted: u64, required: u64) -> bool { (granted & required) == required }
+pub fn cap_grant(mask: u64, cap: u64) -> u64 { mask | cap }
+pub fn cap_revoke(mask: u64, cap: u64) -> u64 { mask & (0xffffffffffffffffu64 ^ cap) }
+
+pub service SysClock {
+    fn now_ns() -> u64
+}
+
+pub layer FixedClock: SysClock {
+    fn now_ns() -> u64 { 1700000000000000000u64 }
+}
+
+pub layer MonotonicClock: SysClock {
+    fn now_ns() -> u64 { std.perf.now_ns() }
+}
+
+pub service SysEnv {
+    fn lookup(key: str) -> str
+}
+
+pub layer MockEnv: SysEnv {
+    fn lookup(key: str) -> str {
+        if key == "FERRO_MODE" { "release" } else { "" }
+    }
+}
+
+pub fn read_clock() -> u64 needs { SysClock } { SysClock.now_ns() }
+pub fn read_mode() -> str needs { SysEnv } { SysEnv.lookup("FERRO_MODE") }
+
+test "sys_capabilities_and_mockable_services" {
+    assert cap_has(CAP_HOST_DEFAULT, CAP_STDIO | CAP_FS | CAP_ENV | CAP_CLOCK)
+    assert !cap_has(CAP_HOST_DEFAULT, CAP_NET)
+    let ext: u64 = cap_grant(CAP_HOST_DEFAULT, CAP_NET)
+    assert cap_has(ext, CAP_NET) && !cap_has(cap_revoke(ext, CAP_FS), CAP_FS)
+    provide { FixedClock } {
+        assert read_clock() == 1700000000000000000u64
+    }
+    provide { MonotonicClock } {
+        let t0: u64 = read_clock()
+        let t1: u64 = read_clock()
+        assert t1 >= t0
+    }
+    provide { MockEnv } {
+        assert read_mode() == "release"
+    }
+}

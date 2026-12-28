@@ -1,0 +1,22 @@
+// Ferro workspace diagnostic & VM trace wire schema (<= 22 prod LOC).
+namespace std.ws;
+pub const SEV_ERROR: u8 = 0u8
+pub const SEV_WARNING: u8 = 1u8
+pub const SEV_ADVICE: u8 = 2u8
+pub const STAGE_LOAD: u8 = 0u8
+pub const STAGE_CHECK: u8 = 2u8
+pub const STAGE_LOWER: u8 = 6u8
+@derive(Copy)
+pub struct FileSpan { pub byte_lo: u32, pub byte_hi: u32, pub line: u32, pub col: u32 }
+pub struct Diagnostic { pub code: str, pub stage: u8, pub severity: u8, pub message: str, pub span: FileSpan, pub blocked_callers: u32 }
+@derive(Copy)
+pub struct TraceStep { pub step: u64, pub kind: u8, pub target_bb: u32 }
+pub fn span_len(s: FileSpan) -> u32 { if s.byte_hi >= s.byte_lo { s.byte_hi - s.byte_lo } else { 0u32 } }
+pub fn diag_is_error(d: Diagnostic) -> bool { d.severity == SEV_ERROR }
+pub fn trace_branch(step: u64, to_bb: u32) -> TraceStep { TraceStep { step: step, kind: 1u8, target_bb: to_bb } }
+test "ws_diag_and_trace" {
+    let sp: FileSpan = FileSpan { byte_lo: 10u32, byte_hi: 24u32, line: 3u32, col: 5u32 }
+    let d: Diagnostic = Diagnostic { code: "E0101", stage: STAGE_CHECK, severity: SEV_ERROR, message: "mismatch", span: sp, blocked_callers: 2u32 }
+    let tr: TraceStep = trace_branch(7u64, 4u32)
+    assert span_len(sp) == 14u32 && diag_is_error(d) && d.blocked_callers == 2u32 && tr.target_bb == 4u32
+}

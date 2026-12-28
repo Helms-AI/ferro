@@ -1,0 +1,85 @@
+// Ferro cryptographic primitives: constant-time compare, SHA-256, BLAKE3, RFC 2104 HMAC-SHA256 & RFC 8439 ChaCha20 (<= 5035 prod LOC).
+namespace std.crypto;
+
+pub fn ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u64 = 0u64
+    for i in 0..a.len() { diff = diff | (a[i].to_u64() ^ b[i].to_u64()) }
+    diff == 0u64
+}
+
+pub fn sha256(data: [u8]) -> [u8; 32] { std.hash.sha256(data) }
+pub fn blake3(data: [u8]) -> [u8; 32] { std.hash.blake3(data) }
+
+pub fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
+    let kblk: [u8; 64] = [0u8; 64]
+    if key.len() > 64u64 {
+        let kh: [u8; 32] = std.hash.sha256(key)
+        for i in 0..32u64 { kblk[i] = kh[i] }
+    } else {
+        for i in 0..key.len() { kblk[i] = key[i] }
+    }
+    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
+    for i in 0..64u64 { inner.push_byte((kblk[i].to_u64() ^ 0x36u64).to_u8()) }
+    for i in 0..msg.len() { inner.push_byte(msg[i]) }
+    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
+    let outer: Bytes = Bytes.with_capacity(96u64)
+    for i in 0..64u64 { outer.push_byte((kblk[i].to_u64() ^ 0x5cu64).to_u8()) }
+    for i in 0..32u64 { outer.push_byte(ih[i]) }
+    std.hash.sha256(outer.view_of())
+}
+
+@overflow(wrap)
+fn rotl32(x: u64, n: u64) -> u64 {
+    let v: u64 = x & 0xffffffffu64
+    ((v << n) | (v >> (32u64 - n))) & 0xffffffffu64
+}
+
+@overflow(wrap)
+fn chacha_qr(mut st: [u64; 16], a: u64, b: u64, c: u64, d: u64) {
+    st[a] = (st[a] + st[b]) & 0xffffffffu64; st[d] = rotl32(st[d] ^ st[a], 16u64)
+    st[c] = (st[c] + st[d]) & 0xffffffffu64; st[b] = rotl32(st[b] ^ st[c], 12u64)
+    st[a] = (st[a] + st[b]) & 0xffffffffu64; st[d] = rotl32(st[d] ^ st[a], 8u64)
+    st[c] = (st[c] + st[d]) & 0xffffffffu64; st[b] = rotl32(st[b] ^ st[c], 7u64)
+}
+
+@overflow(wrap)
+pub fn chacha20_block_first_word(key: [u8], counter: u64, nonce: [u8]) -> u64 {
+    let init: [u64; 16] = [0u64; 16]
+    init[0] = 0x61707865u64; init[1] = 0x3320646eu64; init[2] = 0x79622d32u64; init[3] = 0x6b206574u64
+    for i in 0..8u64 {
+        let o: u64 = i * 4u64
+        init[4u64 + i] = key[o].to_u64() | (key[o + 1u64].to_u64() << 8u64) | (key[o + 2u64].to_u64() << 16u64) | (key[o + 3u64].to_u64() << 24u64)
+    }
+    init[12] = counter & 0xffffffffu64
+    for i in 0..3u64 {
+        let o: u64 = i * 4u64
+        init[13u64 + i] = nonce[o].to_u64() | (nonce[o + 1u64].to_u64() << 8u64) | (nonce[o + 2u64].to_u64() << 16u64) | (nonce[o + 3u64].to_u64() << 24u64)
+    }
+    let st: [u64; 16] = init
+    for _r in 0..10u64 {
+        chacha_qr(mut st, 0, 4, 8, 12); chacha_qr(mut st, 1, 5, 9, 13)
+        chacha_qr(mut st, 2, 6, 10, 14); chacha_qr(mut st, 3, 7, 11, 15)
+        chacha_qr(mut st, 0, 5, 10, 15); chacha_qr(mut st, 1, 6, 11, 12)
+        chacha_qr(mut st, 2, 7, 8, 13); chacha_qr(mut st, 3, 4, 9, 14)
+    }
+    (st[0] + init[0]) & 0xffffffffu64
+}
+
+test "crypto_rfc4231_hmac_and_rfc8439_chacha20" {
+    let k: Bytes = std.bytes.from_str("Jefe")
+    let m: Bytes = std.bytes.from_str("what do ya want for nothing?")
+    let mac: [u8; 32] = hmac_sha256(k.view_of(), m.view_of())
+    assert mac[0] == 0x5bu8 && mac[1] == 0xdcu8 && mac[2] == 0xc1u8 && mac[3] == 0x46u8
+    assert mac[30] == 0x38u8 && mac[31] == 0x43u8
+    let b3: [u8; 32] = blake3(k.view_of())
+    let s2: [u8; 32] = sha256(k.view_of())
+    assert b3[0] != s2[0] && ct_eq(k.view_of(), k.view_of()) && !ct_eq(k.view_of(), m.view_of())
+    let ck: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { ck.push_byte(i.to_u8()) }
+    let cn: Bytes = Bytes.with_capacity(12u64)
+    cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0x09u8)
+    cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0x4au8)
+    cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0u8); cn.push_byte(0u8)
+    assert chacha20_block_first_word(ck.view_of(), 1u64, cn.view_of()) == 0xe4e7f110u64
+}

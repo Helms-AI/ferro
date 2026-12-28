@@ -1,0 +1,105 @@
+// Ferro conformance & benchmark kernel: vec_sort_str
+// Golden checksum (blood/bench/bvr/sums.tsv): 7950942634379697200
+namespace bench.kernels.vec_sort_str;
+
+fn str_gt(a: str, b: str) -> bool {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let m: u64 = if na < nb { na } else { nb }
+    for i in 0..m {
+        let ca: u8 = a.byte(i)
+        let cb: u8 = b.byte(i)
+        if ca != cb { return ca > cb }
+    }
+    na > nb
+}
+
+fn qsort_strs(mut v: [str], lo: u64, hi: u64) {
+    if hi <= lo + 20 {
+        for i in (lo + 1)..hi {
+            let key: str = v[i]
+            let j: u64 = i
+            while j > lo && str_gt(v[j - 1], key) {
+                v[j] = v[j - 1]
+                j = j - 1
+            }
+            v[j] = key
+        }
+        return
+    }
+    let mid: u64 = lo + ((hi - lo) >> 1)
+    let piv: str = v[mid]
+    let i: u64 = lo
+    let j: u64 = hi - 1
+    while i <= j {
+        while str_gt(piv, v[i]) { i = i + 1 }
+        while j > lo && str_gt(v[j], piv) { j = j - 1 }
+        if i <= j {
+            let t: str = v[i]
+            v[i] = v[j]
+            v[j] = t
+            i = i + 1
+            if j == 0 { break }
+            j = j - 1
+        }
+    }
+    if lo < j + 1 { qsort_strs(mut v, lo, j + 1) }
+    if i < hi { qsort_strs(mut v, i, hi) }
+}
+
+@overflow(wrap)
+fn row_vec_sort_str(bv: [str]) -> u64 {
+    provide { Arena } {
+        let work: [str] = std.slice.new<str>(256, "")
+        let sum: u64 = 0
+        for _p in 0..(51200u64 / 256) {
+            for i in 0..256u64 { work[i] = bv[i] }
+            qsort_strs(mut work, 0, 256)
+            let word: u64 = 0
+            for i in 0..256u64 {
+                let s: str = work[i]
+                let slen: u64 = s.len()
+                for bi in 0..slen {
+                    word = word * 31 + s.byte(bi).to_u64()
+                }
+                if i < 255 && str_gt(work[i], work[i + 1]) {
+                    word = word + i + 1
+                }
+            }
+            sum = sum + word
+        }
+        sum
+    }
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let base: Vec<str> = Vec.with_capacity<str>(256)
+    for i in 0..256u64 {
+        let k: str = "key_"
+        k.push_u64((i * 2654435761) % 1000003 + 1000000)
+        base.push(k)
+    }
+    row_vec_sort_str(base.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let base: Vec<str> = Vec.with_capacity<str>(256)
+    for i in 0..256u64 {
+        let k: str = "key_"
+        k.push_u64((i * 2654435761) % 1000003 + 1000000)
+        base.push(k)
+    }
+    let bv: [str] = base.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_vec_sort_str(bv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW vec_sort_str ${ck} ${ns}\n")
+}

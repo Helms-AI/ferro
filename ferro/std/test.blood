@@ -1,0 +1,55 @@
+// Ferro test harness: 5-tier purity classifier, suite accounting & deterministic seed mixer (<= 1273 prod LOC).
+namespace std.r#test;
+
+pub const TIER_PURE: u8 = 0u8
+pub const TIER_TARGET_PURE: u8 = 1u8
+pub const TIER_SANDBOXED: u8 = 2u8
+pub const TIER_RUN_DEPENDENT: u8 = 3u8
+pub const TIER_HOST_EFFECTFUL: u8 = 4u8
+
+@derive(Copy)
+pub struct SuiteReport {
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    pub cached: u64,
+}
+
+pub fn suite_new() -> SuiteReport { SuiteReport { passed: 0, failed: 0, skipped: 0, cached: 0 } }
+pub fn record_pass(mut r: SuiteReport, was_cached: bool) {
+    r.passed = r.passed + 1u64
+    if was_cached { r.cached = r.cached + 1u64 }
+}
+pub fn record_fail(mut r: SuiteReport) { r.failed = r.failed + 1u64 }
+pub fn record_skip(mut r: SuiteReport) { r.skipped = r.skipped + 1u64 }
+pub fn suite_ok(r: SuiteReport) -> bool { r.failed == 0u64 }
+
+pub fn classify_tier(reads_host: bool, reads_clock: bool, reads_target: bool, sandboxed_io: bool) -> u8 {
+    if reads_host { TIER_HOST_EFFECTFUL }
+    else if reads_clock { TIER_RUN_DEPENDENT }
+    else if sandboxed_io { TIER_SANDBOXED }
+    else if reads_target { TIER_TARGET_PURE }
+    else { TIER_PURE }
+}
+
+pub fn tier_is_cacheable(tier: u8) -> bool { tier <= TIER_SANDBOXED }
+
+@overflow(wrap)
+pub fn derive_trial_seed(base_seed: u64, test_hash: u64, trial: u64) -> u64 {
+    let x: u64 = (base_seed ^ test_hash) + (trial * 0x9e3779b97f4a7c15u64)
+    let z: u64 = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31u64)
+}
+
+test "test_tiers_suite_and_seeds" {
+    assert classify_tier(false, false, false, false) == TIER_PURE
+    assert classify_tier(false, false, true, false) == TIER_TARGET_PURE
+    assert classify_tier(false, true, false, false) == TIER_RUN_DEPENDENT
+    assert classify_tier(true, false, false, false) == TIER_HOST_EFFECTFUL
+    assert tier_is_cacheable(TIER_PURE) && tier_is_cacheable(TIER_SANDBOXED) && !tier_is_cacheable(TIER_RUN_DEPENDENT)
+    let r: SuiteReport = suite_new()
+    record_pass(mut r, true); record_pass(mut r, false); record_skip(mut r)
+    assert suite_ok(r) && r.passed == 2u64 && r.cached == 1u64 && r.skipped == 1u64
+    assert derive_trial_seed(1u64, 99u64, 0u64) != derive_trial_seed(1u64, 99u64, 1u64)
+}

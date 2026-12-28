@@ -1,0 +1,94 @@
+// Ferro buffered binary I/O cursor for little-endian & big-endian stream reading/writing (<= 177 prod LOC).
+namespace std.io;
+
+@derive(Copy)
+pub struct Cursor {
+    pub pos: u64,
+    pub len: u64,
+}
+
+pub fn cursor_new(len: u64) -> Cursor { Cursor { pos: 0u64, len: len } }
+pub fn cursor_remaining(c: Cursor) -> u64 { if c.len >= c.pos { c.len - c.pos } else { 0u64 } }
+
+pub fn read_u8(buf: [u8], mut c: Cursor) -> u8 fails { Malformed } {
+    if c.pos >= c.len || c.pos >= buf.len() { fail Malformed {} }
+    let b: u8 = buf[c.pos]
+    c.pos = c.pos + 1u64
+    b
+}
+
+pub fn read_u16_le(buf: [u8], mut c: Cursor) -> u16 fails { Malformed } {
+    if cursor_remaining(c) < 2u64 { fail Malformed {} }
+    let v: u64 = buf[c.pos].to_u64() | (buf[c.pos + 1u64].to_u64() << 8u64)
+    c.pos = c.pos + 2u64
+    v.to_u16()
+}
+
+pub fn read_u32_le(buf: [u8], mut c: Cursor) -> u32 fails { Malformed } {
+    if cursor_remaining(c) < 4u64 { fail Malformed {} }
+    let v: u64 = buf[c.pos].to_u64() | (buf[c.pos + 1u64].to_u64() << 8u64) | (buf[c.pos + 2u64].to_u64() << 16u64) | (buf[c.pos + 3u64].to_u64() << 24u64)
+    c.pos = c.pos + 4u64
+    v.to_u32()
+}
+
+pub fn read_u64_le(buf: [u8], mut c: Cursor) -> u64 fails { Malformed } {
+    if cursor_remaining(c) < 8u64 { fail Malformed {} }
+    let v: u64 = std.bytes.load_u64_le(buf, c.pos)
+    c.pos = c.pos + 8u64
+    v
+}
+
+pub fn read_u32_be(buf: [u8], mut c: Cursor) -> u32 fails { Malformed } {
+    if cursor_remaining(c) < 4u64 { fail Malformed {} }
+    let v: u64 = (buf[c.pos].to_u64() << 24u64) | (buf[c.pos + 1u64].to_u64() << 16u64) | (buf[c.pos + 2u64].to_u64() << 8u64) | buf[c.pos + 3u64].to_u64()
+    c.pos = c.pos + 4u64
+    v.to_u32()
+}
+
+pub fn write_u16_le(mut out: Bytes, v: u16) {
+    let w: u64 = v.to_u64()
+    out.push_byte((w & 255u64).to_u8())
+    out.push_byte(((w >> 8u64) & 255u64).to_u8())
+}
+
+pub fn write_u32_le(mut out: Bytes, v: u32) {
+    let w: u64 = v.to_u64()
+    for i in 0..4u64 { out.push_byte(((w >> (i * 8u64)) & 255u64).to_u8()) }
+}
+
+pub fn write_u64_le(mut out: Bytes, v: u64) {
+    for i in 0..8u64 { out.push_byte(((v >> (i * 8u64)) & 255u64).to_u8()) }
+}
+
+pub fn write_u32_be(mut out: Bytes, v: u32) {
+    let w: u64 = v.to_u64()
+    out.push_byte(((w >> 24u64) & 255u64).to_u8())
+    out.push_byte(((w >> 16u64) & 255u64).to_u8())
+    out.push_byte(((w >> 8u64) & 255u64).to_u8())
+    out.push_byte((w & 255u64).to_u8())
+}
+
+pub fn copy_range(mut out: Bytes, src: [u8], off: u64, count: u64) -> u64 {
+    let end: u64 = if off + count <= src.len() { off + count } else { src.len() }
+    let i: u64 = off
+    while i < end { out.push_byte(src[i]); i = i + 1u64 }
+    end - off
+}
+
+test "io_cursor_le_be_roundtrip" {
+    let buf: Bytes = Bytes.with_capacity(32u64)
+    buf.push_byte(0x7fu8)
+    write_u16_le(mut buf, 0x1234u16)
+    write_u32_le(mut buf, 0xdeadbeefu32)
+    write_u64_le(mut buf, 0x0102030405060708u64)
+    write_u32_be(mut buf, 0xcafebabeu32)
+    let bv: [u8] = buf.view_of()
+    let c: Cursor = cursor_new(bv.len())
+    let b: u8 = try { read_u8(bv, mut c)? } catch { _ => 0u8 }
+    let w16: u16 = try { read_u16_le(bv, mut c)? } catch { _ => 0u16 }
+    let w32: u32 = try { read_u32_le(bv, mut c)? } catch { _ => 0u32 }
+    let w64: u64 = try { read_u64_le(bv, mut c)? } catch { _ => 0u64 }
+    let wbe: u32 = try { read_u32_be(bv, mut c)? } catch { _ => 0u32 }
+    assert b == 0x7fu8 && w16 == 0x1234u16 && w32 == 0xdeadbeefu32 && w64 == 0x0102030405060708u64 && wbe == 0xcafebabeu32
+    assert cursor_remaining(c) == 0u64
+}

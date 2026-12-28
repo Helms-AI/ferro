@@ -1,0 +1,54 @@
+// Ferro portable SIMD 4-lane vector & 8-lane SWAR byte ops (<= 536 prod LOC).
+namespace std.simd;
+
+@derive(Copy)
+pub struct F64x4 { pub v0: f64, pub v1: f64, pub v2: f64, pub v3: f64 }
+
+@derive(Copy)
+pub struct U64x4 { pub v0: u64, pub v1: u64, pub v2: u64, pub v3: u64 }
+
+pub fn f64x4_splat(x: f64) -> F64x4 { F64x4 { v0: x, v1: x, v2: x, v3: x } }
+pub fn f64x4_add(a: F64x4, b: F64x4) -> F64x4 { F64x4 { v0: a.v0 + b.v0, v1: a.v1 + b.v1, v2: a.v2 + b.v2, v3: a.v3 + b.v3 } }
+pub fn f64x4_sub(a: F64x4, b: F64x4) -> F64x4 { F64x4 { v0: a.v0 - b.v0, v1: a.v1 - b.v1, v2: a.v2 - b.v2, v3: a.v3 - b.v3 } }
+pub fn f64x4_mul(a: F64x4, b: F64x4) -> F64x4 { F64x4 { v0: a.v0 * b.v0, v1: a.v1 * b.v1, v2: a.v2 * b.v2, v3: a.v3 * b.v3 } }
+pub fn f64x4_fma(a: F64x4, b: F64x4, c: F64x4) -> F64x4 { f64x4_add(f64x4_mul(a, b), c) }
+pub fn f64x4_hsum(a: F64x4) -> f64 { (a.v0 + a.v1) + (a.v2 + a.v3) }
+pub fn f64x4_dot(a: F64x4, b: F64x4) -> f64 { f64x4_hsum(f64x4_mul(a, b)) }
+
+pub fn u64x4_splat(x: u64) -> U64x4 { U64x4 { v0: x, v1: x, v2: x, v3: x } }
+
+@overflow(wrap)
+pub fn u64x4_add(a: U64x4, b: U64x4) -> U64x4 {
+    U64x4 { v0: a.v0 + b.v0, v1: a.v1 + b.v1, v2: a.v2 + b.v2, v3: a.v3 + b.v3 }
+}
+
+pub fn u64x4_xor(a: U64x4, b: U64x4) -> U64x4 {
+    U64x4 { v0: a.v0 ^ b.v0, v1: a.v1 ^ b.v1, v2: a.v2 ^ b.v2, v3: a.v3 ^ b.v3 }
+}
+
+pub fn u64x4_and(a: U64x4, b: U64x4) -> U64x4 {
+    U64x4 { v0: a.v0 & b.v0, v1: a.v1 & b.v1, v2: a.v2 & b.v2, v3: a.v3 & b.v3 }
+}
+
+@overflow(wrap)
+pub fn swar_splat_u8(b: u8) -> u64 { b.to_u64() * 0x0101010101010101u64 }
+
+@overflow(wrap)
+pub fn swar_has_zero_byte(word: u64) -> bool {
+    (((word - 0x0101010101010101u64) & (word ^ 0xffffffffffffffffu64)) & 0x8080808080808080u64) != 0u64
+}
+
+pub fn swar_has_byte(word: u64, target: u8) -> bool {
+    swar_has_zero_byte(word ^ swar_splat_u8(target))
+}
+
+test "simd_f64x4_u64x4_and_swar" {
+    let a: F64x4 = F64x4 { v0: 1.0, v1: 2.0, v2: 3.0, v3: 4.0 }
+    let b: F64x4 = f64x4_splat(2.0)
+    let c: F64x4 = f64x4_fma(a, b, f64x4_splat(1.0))
+    assert f64x4_hsum(c) == 24.0 && f64x4_dot(a, b) == 20.0
+    let u: U64x4 = u64x4_add(u64x4_splat(5u64), U64x4 { v0: 1, v1: 2, v2: 3, v3: 4 })
+    assert u.v0 == 6u64 && u.v3 == 9u64 && u64x4_xor(u, u).v2 == 0u64
+    let w: u64 = 0x4142433b45464748u64
+    assert swar_has_byte(w, 0x3bu8) && !swar_has_byte(w, 0x0au8) && !swar_has_zero_byte(w)
+}

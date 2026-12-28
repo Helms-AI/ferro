@@ -1,0 +1,63 @@
+// Ferro structured logging levels, filtering & service sink (<= 112 prod LOC).
+namespace std.log;
+
+pub const LVL_TRACE: u8 = 0u8
+pub const LVL_DEBUG: u8 = 1u8
+pub const LVL_INFO: u8 = 2u8
+pub const LVL_WARN: u8 = 3u8
+pub const LVL_ERROR: u8 = 4u8
+pub const LVL_OFF: u8 = 5u8
+
+pub fn level_name(lvl: u8) -> str {
+    if lvl == LVL_TRACE { "TRACE" }
+    else if lvl == LVL_DEBUG { "DEBUG" }
+    else if lvl == LVL_INFO { "INFO" }
+    else if lvl == LVL_WARN { "WARN" }
+    else if lvl == LVL_ERROR { "ERROR" }
+    else { "OFF" }
+}
+
+pub fn enabled(lvl: u8, min_lvl: u8) -> bool {
+    min_lvl < LVL_OFF && lvl >= min_lvl
+}
+
+pub fn format_record(lvl: u8, target: str, msg: str) -> str {
+    let out: str = "["
+    out.push(level_name(lvl))
+    out.push("] ")
+    out.push(target)
+    out.push(": ")
+    out.push(msg)
+    out
+}
+
+pub fn format_kv_u64(lvl: u8, target: str, key: str, val: u64) -> str {
+    let out: str = format_record(lvl, target, key)
+    out.push("=")
+    out.push_u64(val)
+    out
+}
+
+pub service LogSink {
+    fn emit(lvl: u8, msg: str) -> u64
+}
+
+pub layer CountLogSink: LogSink {
+    fn emit(lvl: u8, msg: str) -> u64 {
+        if enabled(lvl, LVL_INFO) { msg.len() } else { 0u64 }
+    }
+}
+
+pub fn log_msg(lvl: u8, target: str, msg: str) -> u64 needs { LogSink } {
+    LogSink.emit(lvl, format_record(lvl, target, msg))
+}
+
+test "log_levels_formatting_and_sink" {
+    assert enabled(LVL_ERROR, LVL_INFO) && enabled(LVL_INFO, LVL_INFO) && !enabled(LVL_DEBUG, LVL_INFO) && !enabled(LVL_ERROR, LVL_OFF)
+    assert format_record(LVL_WARN, "net", "retry") == "[WARN] net: retry"
+    assert format_kv_u64(LVL_INFO, "db", "rows", 42u64) == "[INFO] db: rows=42"
+    provide { CountLogSink } {
+        assert log_msg(LVL_DEBUG, "x", "ignored") == 0u64
+        assert log_msg(LVL_INFO, "x", "ok") == 12u64
+    }
+}

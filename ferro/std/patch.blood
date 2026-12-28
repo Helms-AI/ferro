@@ -1,0 +1,31 @@
+// Ferro three-state FieldPatch (Unchanged / Clear / Set) for partial updates (<= 31 prod LOC).
+namespace std.patch;
+pub const PATCH_UNCHANGED: u8 = 0u8
+pub const PATCH_CLEAR: u8 = 1u8
+pub const PATCH_SET: u8 = 2u8
+@derive(Copy)
+pub struct FieldPatchU64 { pub state: u8, pub value: u64 }
+pub fn unchanged() -> FieldPatchU64 { FieldPatchU64 { state: PATCH_UNCHANGED, value: 0 } }
+pub fn clear() -> FieldPatchU64 { FieldPatchU64 { state: PATCH_CLEAR, value: 0 } }
+pub fn set(v: u64) -> FieldPatchU64 { FieldPatchU64 { state: PATCH_SET, value: v } }
+pub fn is_unchanged(p: FieldPatchU64) -> bool { p.state == PATCH_UNCHANGED }
+pub fn is_clear(p: FieldPatchU64) -> bool { p.state == PATCH_CLEAR }
+pub fn is_set(p: FieldPatchU64) -> bool { p.state == PATCH_SET }
+pub fn unwrap_or(p: FieldPatchU64, fallback: u64) -> u64 { if p.state == PATCH_SET { p.value } else { fallback } }
+pub fn map_add(p: FieldPatchU64, d: u64) -> FieldPatchU64 { if p.state == PATCH_SET { set(p.value.wrapping_add(d)) } else { p } }
+pub fn apply(p: FieldPatchU64, mut has_val: bool, mut cur: u64) -> bool {
+    if p.state == PATCH_CLEAR { has_val = false; cur = 0 }
+    else if p.state == PATCH_SET { has_val = true; cur = p.value }
+    has_val
+}
+test "field_patch_three_state" {
+    let u: FieldPatchU64 = unchanged()
+    let c: FieldPatchU64 = clear()
+    let s: FieldPatchU64 = set(42)
+    assert is_unchanged(u) && is_clear(c) && is_set(s) && unwrap_or(s, 0) == 42 && unwrap_or(c, 9) == 9
+    assert map_add(s, 8).value == 50 && is_clear(map_add(c, 8))
+    let present: bool = true; let val: u64 = 10
+    assert apply(u, mut present, mut val) && val == 10
+    assert !apply(c, mut present, mut val) && !present && val == 0
+    assert apply(s, mut present, mut val) && present && val == 42
+}
