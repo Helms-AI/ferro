@@ -1,0 +1,144 @@
+// Ferro sorting & order-statistics: insertion sort, heapsort, introsort & bounds (<= 380 prod LOC).
+namespace std.sort;
+
+pub fn is_sorted_u64(xs: [u64]) -> bool {
+    let n: u64 = xs.len()
+    if n <= 1 { return true }
+    for i in 0..(n - 1) {
+        if xs[i] > xs[i + 1] { return false }
+    }
+    true
+}
+
+pub fn insertion_sort_range(mut xs: [u64], lo: u64, hi: u64) {
+    if hi <= lo + 1 { return }
+    for i in (lo + 1)..hi {
+        let key: u64 = xs[i]
+        let j: u64 = i
+        while j > lo && xs[j - 1] > key {
+            xs[j] = xs[j - 1]
+            j = j - 1
+        }
+        xs[j] = key
+    }
+}
+
+fn sift_down_range(mut xs: [u64], base: u64, root0: u64, count: u64) {
+    loop (root: u64 = root0) {
+        let c0: u64 = 2 * root + 1
+        if c0 >= count { break }
+        let child: u64 = if c0 + 1 < count && xs[base + c0] < xs[base + c0 + 1] { c0 + 1 } else { c0 }
+        let vr: u64 = xs[base + root]
+        let vc: u64 = xs[base + child]
+        if vr >= vc { break }
+        xs[base + root] = vc
+        xs[base + child] = vr
+        continue(child)
+    }
+}
+
+pub fn heapsort_range(mut xs: [u64], lo: u64, hi: u64) {
+    if hi <= lo + 1 { return }
+    let n: u64 = hi - lo
+    loop (i: u64 = n / 2) {
+        if i == 0 { break }
+        sift_down_range(mut xs, lo, i - 1, n)
+        continue(i - 1)
+    }
+    loop (end: u64 = n) {
+        if end <= 1 { break }
+        let end1: u64 = end - 1
+        let t: u64 = xs[lo]
+        xs[lo] = xs[lo + end1]
+        xs[lo + end1] = t
+        sift_down_range(mut xs, lo, 0, end1)
+        continue(end1)
+    }
+}
+
+fn introsort_rec(mut xs: [u64], lo: u64, hi: u64, depth: u64) {
+    if hi <= lo + 20 {
+        insertion_sort_range(mut xs, lo, hi)
+        return
+    }
+    if depth == 0 {
+        heapsort_range(mut xs, lo, hi)
+        return
+    }
+    let mid: u64 = lo + ((hi - lo) >> 1)
+    let last: u64 = hi - 1
+    if xs[mid] < xs[lo] { let t: u64 = xs[lo]; xs[lo] = xs[mid]; xs[mid] = t }
+    if xs[last] < xs[lo] { let t: u64 = xs[lo]; xs[lo] = xs[last]; xs[last] = t }
+    if xs[last] < xs[mid] { let t: u64 = xs[mid]; xs[mid] = xs[last]; xs[last] = t }
+    let piv: u64 = xs[mid]
+    let i: u64 = lo
+    let j: u64 = last
+    while i <= j {
+        while xs[i] < piv { i = i + 1 }
+        while j > lo && xs[j] > piv { j = j - 1 }
+        if i <= j {
+            let t: u64 = xs[i]
+            xs[i] = xs[j]
+            xs[j] = t
+            i = i + 1
+            if j == 0 { break }
+            j = j - 1
+        }
+    }
+    if lo < j + 1 { introsort_rec(mut xs, lo, j + 1, depth - 1) }
+    if i < hi { introsort_rec(mut xs, i, hi, depth - 1) }
+}
+
+pub fn sort_slice_u64(mut xs: [u64]) {
+    let n: u64 = xs.len()
+    if n <= 1 { return }
+    let d: u64 = 32
+    introsort_rec(mut xs, 0, n, d)
+}
+
+pub fn lower_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1)
+        if xs[mid] < target { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn upper_bound_u64(xs: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1)
+        if xs[mid] <= target { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+test "sort_introsort_and_heapsort" {
+    provide { Arena } {
+        let a: [u64] = std.slice.new<u64>(64, 0)
+        for i in 0..64u64 {
+            a[i] = ((i * 37 + 19) % 64) ^ 7
+        }
+        sort_slice_u64(mut a)
+        assert is_sorted_u64(a)
+        assert a[0] == 0 && a[63] == 63
+    }
+}
+
+test "sort_lower_and_upper_bounds" {
+    provide { Arena } {
+        let a: [u64] = std.slice.new<u64>(6, 0)
+        a[0] = 10
+        a[1] = 20
+        a[2] = 20
+        a[3] = 20
+        a[4] = 35
+        a[5] = 50
+        assert lower_bound_u64(a, 20) == 1
+        assert upper_bound_u64(a, 20) == 4
+        assert lower_bound_u64(a, 99) == 6
+    }
+}

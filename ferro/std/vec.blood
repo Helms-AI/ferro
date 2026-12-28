@@ -1,0 +1,133 @@
+// Ferro contiguous growable vector operations & ring-buffer helpers (<= 542 prod LOC).
+namespace std.vec;
+
+pub fn push_slice_u64(mut dst: Vec<u64>, src: [u64]) {
+    for i in 0..src.len() {
+        dst.push(src[i])
+    }
+}
+
+pub fn contains_u64(v: Vec<u64>, needle: u64) -> bool {
+    for i in 0..v.len() {
+        if v[i] == needle { return true }
+    }
+    false
+}
+
+pub fn find_u64(v: Vec<u64>, needle: u64) -> u64 {
+    let n: u64 = v.len()
+    for i in 0..n {
+        if v[i] == needle { return i }
+    }
+    n
+}
+
+pub fn reverse_u64(mut v: Vec<u64>) {
+    let n: u64 = v.len()
+    let i: u64 = 0
+    let j: u64 = n
+    while i + 1 < j {
+        j = j - 1
+        let t: u64 = v[i]
+        v[i] = v[j]
+        v[j] = t
+        i = i + 1
+    }
+}
+
+pub fn dedup_sorted_vec(mut v: Vec<u64>) -> Vec<u64> {
+    v.sort_u64()
+    let out: Vec<u64> = Vec.with_capacity<u64>(v.len())
+    for i in 0..v.len() {
+        if out.len() == 0 || out[out.len() - 1] != v[i] {
+            out.push(v[i])
+        }
+    }
+    out
+}
+
+pub fn retain_ge_u64(v: Vec<u64>, min_val: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(v.len())
+    for i in 0..v.len() {
+        if v[i] >= min_val {
+            out.push(v[i])
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+pub fn sum_vec_u64(v: Vec<u64>) -> u64 {
+    let acc: u64 = 0
+    for i in 0..v.len() {
+        acc = acc + v[i]
+    }
+    acc
+}
+
+pub struct DequeU64 {
+    priv buf: Vec<u64>,
+    priv head: u64,
+    priv count: u64,
+}
+
+pub fn deque_with_capacity(cap0: u64) -> DequeU64 {
+    let cap: u64 = if cap0 < 8 { 8 } else { cap0 }
+    DequeU64 { buf: Vec.filled<u64>(cap, 0), head: 0, count: 0 }
+}
+
+pub fn deque_len(d: DequeU64) -> u64 { d.count }
+
+pub fn deque_push_back(mut d: DequeU64, val: u64) {
+    let cap: u64 = d.buf.len()
+    if d.count == cap {
+        let next_cap: u64 = cap * 2
+        let nb: Vec<u64> = Vec.filled<u64>(next_cap, 0)
+        for i in 0..d.count {
+            nb[i] = d.buf[(d.head + i) % cap]
+        }
+        d.buf = nb
+        d.head = 0
+        cap = next_cap
+    }
+    d.buf[(d.head + d.count) % cap] = val
+    d.count = d.count + 1
+}
+
+pub fn deque_pop_front(mut d: DequeU64) -> u64 {
+    if d.count == 0 { return 0 }
+    let v: u64 = d.buf[d.head]
+    d.head = (d.head + 1) % d.buf.len()
+    d.count = d.count - 1
+    v
+}
+
+test "vec_ops_reverse_dedup_retain" {
+    let v: Vec<u64> = Vec.with_capacity<u64>(6)
+    v.push(30)
+    v.push(10)
+    v.push(20)
+    v.push(10)
+    v.push(30)
+    assert contains_u64(v, 20) && !contains_u64(v, 99)
+    assert find_u64(v, 20) == 2 && sum_vec_u64(v) == 100
+    reverse_u64(mut v)
+    assert v[0] == 30 && v[1] == 10 && v[2] == 20
+    let u: Vec<u64> = dedup_sorted_vec(mut v)
+    assert u.len() == 3 && u[0] == 10 && u[1] == 20 && u[2] == 30
+    let r: Vec<u64> = retain_ge_u64(u, 20)
+    assert r.len() == 2 && r[0] == 20 && r[1] == 30
+}
+
+test "vec_deque_wraparound_and_grow" {
+    let dq: DequeU64 = deque_with_capacity(4)
+    for i in 0..12u64 {
+        deque_push_back(mut dq, i + 100)
+        if i % 2 == 1 {
+            let _p: u64 = deque_pop_front(mut dq)
+        }
+    }
+    assert deque_len(dq) == 6
+    assert deque_pop_front(mut dq) == 106
+    assert deque_pop_front(mut dq) == 107
+}

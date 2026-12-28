@@ -1,0 +1,132 @@
+// Ferro UTF-8 string manipulation, search, formatting & strict integer parsing (<= 2733 prod LOC).
+namespace std.text;
+
+pub fn starts_with(s: str, prefix: str) -> bool {
+    let m: u64 = prefix.len()
+    if s.len() < m { return false }
+    for i in 0..m {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+pub fn ends_with(s: str, suffix: str) -> bool {
+    let n: u64 = s.len()
+    let m: u64 = suffix.len()
+    if n < m { return false }
+    let off: u64 = n - m
+    for i in 0..m {
+        if s.byte(off + i) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+pub fn find_from(s: str, needle: str, start: u64) -> u64 {
+    let n: u64 = s.len()
+    let m: u64 = needle.len()
+    if m == 0 { return if start <= n { start } else { n } }
+    if n < start || n - start < m { return n }
+    let first: u8 = needle.byte(0)
+    let last: u8 = needle.byte(m - 1)
+    let limit: u64 = n - m + 1
+    let i: u64 = start
+    while i < limit {
+        if s.byte(i) == first && s.byte(i + m - 1) == last {
+            let ok: bool = true
+            let k: u64 = 1
+            while k + 1 < m {
+                if s.byte(i + k) != needle.byte(k) {
+                    ok = false
+                    break
+                }
+                k = k + 1
+            }
+            if ok { return i }
+        }
+        i = i + 1
+    }
+    n
+}
+
+pub fn contains(s: str, needle: str) -> bool {
+    find_from(s, needle, 0) < s.len() || needle.len() == 0
+}
+
+pub fn count_lines(s: str) -> u64 {
+    let n: u64 = s.len()
+    if n == 0 { return 0 }
+    let lines: u64 = 0
+    for i in 0..n {
+        if s.byte(i) == 10u8 { lines = lines + 1 }
+    }
+    if s.byte(n - 1) != 10u8 { lines + 1 } else { lines }
+}
+
+pub fn format_u64(v: u64) -> str {
+    let out: str = ""
+    out.push_u64(v)
+    out
+}
+
+pub fn format_i64(v: i64) -> str {
+    let out: str = ""
+    if v < 0i64 {
+        out.push("-")
+        let mag: u64 = if v == -9223372036854775807i64 - 1i64 {
+            9223372036854775808u64
+        } else {
+            (0i64 - v).to_u64()
+        }
+        out.push_u64(mag)
+    } else {
+        out.push_u64(v.to_u64())
+    }
+    out
+}
+
+pub fn parse_u64_strict(s: str) -> u64 fails { Malformed } {
+    let v: u64 = try { std.num.parse_u64(s)? } catch { _ => fail Malformed {} }
+    v
+}
+
+pub fn join_strs(parts: [str], sep: str) -> str {
+    let out: str = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(sep) }
+        out.push(parts[i])
+    }
+    out
+}
+
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let ca: u8 = a.byte(i)
+        let cb: u8 = b.byte(i)
+        let la: u8 = if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        let lb: u8 = if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+        if la != lb { return false }
+    }
+    true
+}
+
+test "text_search_prefix_suffix_and_lines" {
+    let s: str = "ferro::compiler::codegen"
+    assert starts_with(s, "ferro::") && ends_with(s, "::codegen")
+    assert contains(s, "compiler") && !contains(s, "python")
+    assert find_from(s, "::", 0) == 5 && find_from(s, "::", 7) == 15
+    assert count_lines("a\nb\nc") == 3 && count_lines("a\nb\n") == 2 && count_lines("") == 0
+}
+
+test "text_format_parse_join_and_case" {
+    assert format_u64(18446744073709551615u64) == "18446744073709551615"
+    assert format_i64(-42i64) == "-42" && format_i64(0i64) == "0"
+    let n: u64 = try { parse_u64_strict("9876543210")? } catch { _ => 0 }
+    assert n == 9876543210u64
+    let v: Vec<str> = Vec.with_capacity<str>(3)
+    v.push("one")
+    v.push("two")
+    v.push("three")
+    assert join_strs(v.view_of(), ", ") == "one, two, three"
+    assert ascii_eq_ignore_case("Content-Type", "content-type")
+}

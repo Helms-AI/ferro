@@ -868,6 +868,119 @@ bool ferro_rt_bytes_eq(const uint8_t *a, const uint8_t *b, uint64_t len64) {
     return memcmp(a + i, b + i, len - i) == 0;
 }
 
+uint64_t ferro_rt_find_byte(const uint8_t *p, uint64_t len, uint64_t from, uint64_t to, uint8_t b) {
+    size_t end = (size_t)(to < len ? to : len);
+    if (from >= end) return (uint64_t)end;
+    const void *hit = memchr(p + from, (int)b, end - (size_t)from);
+    return hit ? (uint64_t)((const uint8_t *)hit - p) : (uint64_t)end;
+}
+
+uint64_t ferro_rt_bytes_find(const uint8_t *hay, uint64_t hlen, uint64_t from, uint64_t to, const uint8_t *ndl, uint64_t nlen) {
+    size_t end = (size_t)(to < hlen ? to : hlen);
+    size_t m = (size_t)nlen;
+    if (m == 0) return from <= end ? from : (uint64_t)end;
+    if (end < from || end - (size_t)from < m) return (uint64_t)end;
+    if (m == 1) return ferro_rt_find_byte(hay, hlen, from, to, ndl[0]);
+    size_t i = (size_t)from, limit = end - m + 1U;
+    uint8_t first = ndl[0], last = ndl[m - 1U];
+#if defined(__aarch64__)
+    const uint8x16_t vf = vdupq_n_u8(first), vl = vdupq_n_u8(last);
+    for (; i + 16U <= limit; i += 16U) {
+        uint8x16_t eq = vandq_u8(vceqq_u8(vld1q_u8(hay + i), vf), vceqq_u8(vld1q_u8(hay + i + m - 1U), vl));
+        uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
+        while (mask != 0ULL) {
+            unsigned lane = (unsigned)__builtin_ctzll(mask) >> 2U;
+            if (m <= 2U || memcmp(hay + i + lane + 1U, ndl + 1U, m - 2U) == 0) return (uint64_t)(i + lane);
+            mask &= ~(0xFULL << (lane * 4U));
+        }
+    }
+#endif
+    for (; i < limit; i++) {
+        if (hay[i] == first && hay[i + m - 1U] == last && (m <= 2U || memcmp(hay + i + 1U, ndl + 1U, m - 2U) == 0)) {
+            return (uint64_t)i;
+        }
+    }
+    return (uint64_t)end;
+}
+
+void ferro_rt_hex_encode(FerroStr *out, const uint8_t *src, uint64_t len64) {
+    size_t len = (size_t)len64, out_len = len * 2U;
+    if (out_len <= FERRO_STR_SSO_MAX) {
+        uint8_t buf[24];
+        static const char hx[16] = {'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'};
+        for (size_t i = 0; i < len; i++) { buf[i * 2U] = (uint8_t)hx[src[i] >> 4]; buf[i * 2U + 1U] = (uint8_t)hx[src[i] & 15U]; }
+        *out = ferro_str_from_bytes(buf, out_len);
+        return;
+    }
+    if (out->ptr && out->cap > 0 && !ferro_str_is_sso(out) && !ferro_str_is_niche(out)) {
+        if ((size_t)out->cap < out_len) {
+            ferro_buf_free(out->ptr, 1, (size_t)out->cap);
+            out->ptr = (uint8_t *)ferro_buf_alloc(1, out_len);
+            out->cap = (int64_t)out_len;
+        }
+    } else {
+        out->ptr = (uint8_t *)ferro_buf_alloc(1, out_len);
+        out->cap = (int64_t)out_len;
+    }
+    uint8_t *dst = out->ptr;
+    size_t i = 0;
+#if defined(__aarch64__)
+    static const uint8_t k_hex[16] = {'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'};
+    const uint8x16_t lut = vld1q_u8(k_hex), m0f = vdupq_n_u8(0x0FU);
+    for (; i + 16U <= len; i += 16U) {
+        uint8x16_t v = vld1q_u8(src + i);
+        uint8x16x2_t pair = {{vqtbl1q_u8(lut, vshrq_n_u8(v, 4)), vqtbl1q_u8(lut, vandq_u8(v, m0f))}};
+        vst2q_u8(dst + i * 2U, pair);
+    }
+#endif
+    static const char hx[16] = {'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'};
+    for (; i < len; i++) { dst[i * 2U] = (uint8_t)hx[src[i] >> 4]; dst[i * 2U + 1U] = (uint8_t)hx[src[i] & 15U]; }
+    out->len = (int64_t)out_len;
+}
+
+static inline uint8_t hex_nib_scalar(uint8_t c) {
+    if (c >= '0' && c <= '9') return (uint8_t)(c - '0');
+    uint8_t lc = (uint8_t)(c | 0x20U);
+    if (lc >= 'a' && lc <= 'f') return (uint8_t)(lc - 'a' + 10U);
+    return 0xFFU;
+}
+
+bool ferro_rt_hex_decode(void *bytes_slot, const FerroStr *hexs, uint64_t *written_out) {
+    FerroVecRaw *b = (FerroVecRaw *)bytes_slot;
+    const uint8_t *src = ferro_str_data(hexs);
+    size_t slen = ferro_str_len(hexs);
+    if ((slen & 1U) != 0U) return false;
+    size_t half = slen >> 1U;
+    if (half == 0U) { *written_out = 0; return true; }
+    size_t cur = b->len > 0 ? (size_t)b->len : 0U, need = cur + half;
+    if ((size_t)b->cap < need) {
+        b->ptr = (uint8_t *)ferro_buf_realloc(b->ptr, 1, b->cap > 0 ? (size_t)b->cap : 0U, need);
+        b->cap = (int64_t)need;
+    }
+    uint8_t *dst = b->ptr + cur;
+    size_t i = 0;
+#if defined(__aarch64__)
+    const uint8x16_t c30 = vdupq_n_u8('0'), c09 = vdupq_n_u8(9U), c20 = vdupq_n_u8(0x20U), c61 = vdupq_n_u8('a'), c05 = vdupq_n_u8(5U), c0a = vdupq_n_u8(10U), cff = vdupq_n_u8(0xFFU);
+    for (; i + 16U <= half; i += 16U) {
+        uint8x16x2_t p = vld2q_u8(src + i * 2U);
+        uint8x16_t d0 = vsubq_u8(p.val[0], c30), d1 = vsubq_u8(p.val[1], c30);
+        uint8x16_t a0 = vsubq_u8(vorrq_u8(p.val[0], c20), c61), a1 = vsubq_u8(vorrq_u8(p.val[1], c20), c61);
+        uint8x16_t n0 = vbslq_u8(vcleq_u8(d0, c09), d0, vbslq_u8(vcleq_u8(a0, c05), vaddq_u8(a0, c0a), cff));
+        uint8x16_t n1 = vbslq_u8(vcleq_u8(d1, c09), d1, vbslq_u8(vcleq_u8(a1, c05), vaddq_u8(a1, c0a), cff));
+        if (vmaxvq_u8(vorrq_u8(n0, n1)) > 15U) return false;
+        vst1q_u8(dst + i, vorrq_u8(vshlq_n_u8(n0, 4), n1));
+    }
+#endif
+    for (; i < half; i++) {
+        uint8_t hi = hex_nib_scalar(src[i * 2U]), lo = hex_nib_scalar(src[i * 2U + 1U]);
+        if ((hi | lo) > 15U) return false;
+        dst[i] = (uint8_t)((hi << 4U) | lo);
+    }
+    b->len = (int64_t)need;
+    *written_out = (uint64_t)half;
+    return true;
+}
+
 bool ferro_rt_validate_utf8(const uint8_t *s, uint64_t len64) {
     size_t len = (size_t)len64, i = 0;
 #if defined(__aarch64__)

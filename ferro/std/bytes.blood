@@ -1,0 +1,141 @@
+// Ferro byte buffer, endian wire codec, line scanner & substring search (<= 2265 prod LOC).
+namespace std.bytes;
+
+pub fn find_byte(src: [u8], start: u64, to: u64, needle: u8) -> u64 {
+    let end: u64 = if to < src.len() { to } else { src.len() }
+    let i: u64 = start
+    while i < end {
+        if src[i] == needle { return i }
+        i = i + 1
+    }
+    end
+}
+
+pub fn find_subslice(hay: [u8], start: u64, to: u64, needle: [u8]) -> u64 {
+    let end: u64 = if to < hay.len() { to } else { hay.len() }
+    let m: u64 = needle.len()
+    if m == 0 { return if start <= end { start } else { end } }
+    if end < start || end - start < m { return end }
+    let first: u8 = needle[0]
+    let last: u8 = needle[m - 1]
+    let limit: u64 = end - m + 1
+    let i: u64 = start
+    while i < limit {
+        if hay[i] == first && hay[i + m - 1] == last {
+            let ok: bool = true
+            let k: u64 = 1
+            while k + 1 < m {
+                if hay[i + k] != needle[k] {
+                    ok = false
+                    break
+                }
+                k = k + 1
+            }
+            if ok { return i }
+        }
+        i = i + 1
+    }
+    end
+}
+
+pub fn next_line(src: [u8], mut at: u64) -> u64 requires at < src.len() {
+    let start: u64 = at
+    let nl: u64 = find_byte(src, start, src.len(), 10u8)
+    at = if nl == src.len() { nl } else { nl + 1 }
+    if nl > start && src[nl - 1] == 13u8 { nl - 1 } else { nl }
+}
+
+pub fn starts_with(src: [u8], prefix: [u8]) -> bool {
+    let m: u64 = prefix.len()
+    if src.len() < m { return false }
+    for i in 0..m {
+        if src[i] != prefix[i] { return false }
+    }
+    true
+}
+
+pub fn ends_with(src: [u8], suffix: [u8]) -> bool {
+    let n: u64 = src.len()
+    let m: u64 = suffix.len()
+    if n < m { return false }
+    let off: u64 = n - m
+    for i in 0..m {
+        if src[off + i] != suffix[i] { return false }
+    }
+    true
+}
+
+pub fn read_u32_le(src: [u8], off: u64) -> u32 requires off + 4 <= src.len() {
+    let b0: u32 = src[off].to_u32() | (src[off + 1].to_u32() << 8)
+    let b1: u32 = (src[off + 2].to_u32() << 16) | (src[off + 3].to_u32() << 24)
+    b0 | b1
+}
+
+pub fn read_u32_be(src: [u8], off: u64) -> u32 requires off + 4 <= src.len() {
+    let b0: u32 = (src[off].to_u32() << 24) | (src[off + 1].to_u32() << 16)
+    let b1: u32 = (src[off + 2].to_u32() << 8) | src[off + 3].to_u32()
+    b0 | b1
+}
+
+pub fn push_u32_le(mut dst: Bytes, v: u32) {
+    dst.push_byte((v & 255u32).to_u8())
+    dst.push_byte(((v >> 8) & 255u32).to_u8())
+    dst.push_byte(((v >> 16) & 255u32).to_u8())
+    dst.push_byte(((v >> 24) & 255u32).to_u8())
+}
+
+pub fn push_u64_le(mut dst: Bytes, v: u64) {
+    for k in 0..8u64 {
+        dst.push_byte(((v >> (k * 8)) & 255u64).to_u8())
+    }
+}
+
+@derive(Copy)
+pub struct ByteSpan {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+pub fn trim_ascii_bounds(src: [u8]) -> ByteSpan {
+    let lo: u64 = 0
+    let hi: u64 = src.len()
+    while lo < hi && src[lo] <= 32u8 { lo = lo + 1 }
+    while hi > lo && src[hi - 1] <= 32u8 { hi = hi - 1 }
+    ByteSpan { lo: lo, hi: hi }
+}
+
+test "bytes_find_and_prefix_suffix" {
+    let hay: Bytes = std.bytes.from_str("namespace ferro.std.bytes;")
+    let pre: Bytes = std.bytes.from_str("namespace")
+    let suf: Bytes = std.bytes.from_str("bytes;")
+    let mid: Bytes = std.bytes.from_str("ferro")
+    assert starts_with(hay.view_of(), pre.view_of())
+    assert ends_with(hay.view_of(), suf.view_of())
+    assert find_subslice(hay.view_of(), 0, hay.len(), mid.view_of()) == 10
+    assert find_byte(hay.view_of(), 0, hay.len(), 59u8) == 25
+}
+
+test "bytes_next_line_lf_and_crlf" {
+    let txt: Bytes = std.bytes.from_str("alpha\nbeta\r\ngamma")
+    let v: [u8] = txt.view_of()
+    let at: u64 = 0
+    let e0: u64 = next_line(v, mut at)
+    assert e0 == 5 && at == 6
+    let e1: u64 = next_line(v, mut at)
+    assert e1 == 10 && at == 12
+    let e2: u64 = next_line(v, mut at)
+    assert e2 == 17 && at == 17
+}
+
+test "bytes_endian_wire_and_trim" {
+    let b: Bytes = Bytes.with_capacity(16)
+    push_u32_le(mut b, 0x12345678u32)
+    push_u64_le(mut b, 0x0102030405060708u64)
+    let v: [u8] = b.view_of()
+    assert read_u32_le(v, 0) == 0x12345678u32
+    assert read_u32_be(v, 0) == 0x78563412u32
+    assert std.bytes.load_u64_le(v, 4) == 0x0102030405060708u64
+    let pad: Bytes = std.bytes.from_str("  \thi\n ")
+    let sp: ByteSpan = trim_ascii_bounds(pad.view_of())
+    assert sp.lo == 3 && sp.hi == 5
+}

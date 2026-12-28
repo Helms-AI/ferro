@@ -1,0 +1,91 @@
+// Ferro deterministic PRNGs: SplitMix64 & Xoshiro256** with fast bounded sampling (<= 107 prod LOC).
+namespace std.rand;
+
+@derive(Copy)
+pub struct Rng {
+    pub s0: u64,
+    pub s1: u64,
+    pub s2: u64,
+    pub s3: u64,
+}
+
+@overflow(wrap)
+pub fn splitmix64(x0: u64) -> u64 {
+    let z: u64 = x0 + 0x9e3779b97f4a7c15u64
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+fn rotl64(x: u64, k: u64) -> u64 {
+    (x << k) | (x >> (64u64 - k))
+}
+
+@overflow(wrap)
+pub fn seed_from_u64(seed: u64) -> Rng {
+    let a: u64 = splitmix64(seed)
+    let b: u64 = splitmix64(seed + 0x9e3779b97f4a7c15u64)
+    let c: u64 = splitmix64(seed + 0x3c6ef372fe94f82bu64)
+    let d: u64 = splitmix64(seed + 0xa54ff53a5f1d36f1u64)
+    Rng { s0: a, s1: b, s2: c, s3: if d == 0 { 1u64 } else { d } }
+}
+
+@overflow(wrap)
+pub fn next_u64(mut r: Rng) -> u64 {
+    let res: u64 = rotl64(r.s1 * 5u64, 7) * 9u64
+    let t: u64 = r.s1 << 17
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = rotl64(r.s3, 45)
+    res
+}
+
+pub fn next_below(mut r: Rng, bound: u64) -> u64 {
+    if bound <= 1u64 { return 0u64 }
+    next_u64(mut r) % bound
+}
+
+pub fn next_bool(mut r: Rng) -> bool {
+    (next_u64(mut r) & 1u64) != 0u64
+}
+
+pub fn shuffle_u64(mut r: Rng, mut xs: [u64]) {
+    let n: u64 = xs.len()
+    if n <= 1u64 { return }
+    let i: u64 = n - 1u64
+    while i > 0u64 {
+        let j: u64 = next_below(mut r, i + 1u64)
+        let tmp: u64 = xs[i]
+        xs[i] = xs[j]
+        xs[j] = tmp
+        i = i - 1u64
+    }
+}
+
+test "rand_xoshiro256ss_determinism" {
+    let r1: Rng = seed_from_u64(12345)
+    let r2: Rng = seed_from_u64(12345)
+    let r3: Rng = seed_from_u64(12346)
+    let a0: u64 = next_u64(mut r1)
+    let a1: u64 = next_u64(mut r1)
+    assert a0 == next_u64(mut r2) && a1 == next_u64(mut r2)
+    assert a0 != next_u64(mut r3)
+    let b: u64 = next_below(mut r1, 100)
+    assert b < 100
+}
+
+test "rand_shuffle_preserves_sum" {
+    provide { Arena } {
+        let xs: [u64] = std.slice.new<u64>(16, 0)
+        for i in 0..16u64 { xs[i] = i + 1 }
+        let r: Rng = seed_from_u64(99)
+        shuffle_u64(mut r, mut xs)
+        let sum: u64 = 0
+        for i in 0..16u64 { sum = sum + xs[i] }
+        assert sum == 136
+    }
+}
