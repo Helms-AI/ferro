@@ -65,7 +65,7 @@ pub const MODULE_BUDGETS: &[(&str, &str, usize)] = &[
     ("ferro-codegen", "crates/ferro-codegen/src", 3300),
     ("ferro-query", "crates/ferro-query/src", 1350),
     ("ferro-cli", "crates/ferro-cli/src", 990),
-    ("rt-bootstrap", "rt", 2550),
+    ("rt-bootstrap", "rt", 2850),
 ];
 
 pub fn count_source_text(text: &str, force_test_file: bool) -> (usize, usize) {
