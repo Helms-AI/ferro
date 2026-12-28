@@ -28,7 +28,7 @@
     "description": "Remaining failing real-app parity acceptance checks (5 compiler/language + 3 runtime/stdlib + 5 unmodified llm-gateway + 11 unmodified easyracer/fixed-point checks) -\u003e 0",
     "command": "if out=$(ferro/target/release/ferro real-app-ratchet --metric 2\u003e/dev/null); then echo \"$out\"; else echo 24; fi",
     "baseline": 24,
-    "currentCeiling": 13,
+    "currentCeiling": 3,
     "target": 0
   },
   "adapter": {
@@ -152,7 +152,13 @@
         "ferro/pkg/http/**"
       ],
       "expectedCeiling": 5,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s06-pkg-http-client-reactor-and-easyracer",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s06-pkg-http-client-reactor-and-easyracer",
+      "workerName": "coordinator-s06",
+      "actualAfter": 3,
+      "startedAt": "2026-12-28T15:44:49.602771Z",
+      "mergedAt": "2026-12-28T16:08:06.734375Z"
     },
     {
       "id": "s07-pkg-http-server-pipelane-and-llm-gateway",
@@ -180,5 +186,5 @@
     }
   ],
   "createdAt": "2026-12-28T14:44:07.576063Z",
-  "updatedAt": "2026-12-28T15:44:24.484234Z"
+  "updatedAt": "2026-12-28T16:08:06.734375Z"
 }
