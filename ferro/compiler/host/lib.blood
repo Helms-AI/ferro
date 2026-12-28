@@ -1,0 +1,29 @@
+// Ferro compiler.host: Host platform capability model & RAM-aware job concurrency planner.
+namespace compiler.host;
+
+pub const OS_MACOS: u8 = 0u8
+pub const OS_LINUX: u8 = 1u8
+pub const OS_WINDOWS: u8 = 2u8
+
+@derive(Copy)
+pub struct HostSpec { pub os: u8, pub cpu_cores: u32, pub ram_gb: u32, pub has_clang: bool }
+
+pub fn compute_default_jobs(h: HostSpec, mb_per_job: u32) -> u32 {
+    let by_ram: u32 = if mb_per_job > 0u32 { (h.ram_gb * 1024u32) / mb_per_job } else { h.cpu_cores }
+    let jobs: u32 = if h.cpu_cores < by_ram { h.cpu_cores } else { by_ram }
+    if jobs == 0u32 { 1u32 } else { jobs }
+}
+
+pub fn shared_lib_ext_tag(os: u8) -> u8 {
+    if os == OS_MACOS { return 1u8 }
+    if os == OS_LINUX { return 2u8 }
+    3u8
+}
+
+test "compiler_host_jobs" {
+    let big: HostSpec = HostSpec { os: OS_MACOS, cpu_cores: 16u32, ram_gb: 64u32, has_clang: true }
+    assert compute_default_jobs(big, 512u32) == 16u32
+    let tight: HostSpec = HostSpec { os: OS_LINUX, cpu_cores: 16u32, ram_gb: 4u32, has_clang: true }
+    assert compute_default_jobs(tight, 512u32) == 8u32
+    assert shared_lib_ext_tag(OS_MACOS) == 1u8 && shared_lib_ext_tag(OS_LINUX) == 2u8
+}

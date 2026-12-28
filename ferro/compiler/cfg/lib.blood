@@ -1,0 +1,61 @@
+// Ferro compiler.cfg: CFG edge list, RPO ordering & iterative immediate-dominator solver.
+namespace compiler.cfg;
+
+@derive(Copy)
+pub struct Edge { pub src: u32, pub dst: u32 }
+
+pub fn compute_dom_bitmasks(n_nodes: u64, edges: [Edge]) -> Vec<u64> {
+    let all_mask: u64 = if n_nodes >= 64u64 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << n_nodes) - 1u64 }
+    let dom: Vec<u64> = Vec.new()
+    for i in 0..n_nodes {
+        if i == 0u64 { dom.push(1u64) } else { dom.push(all_mask) }
+    }
+    let changed: bool = true
+    while changed {
+        changed = false
+        for b in 1..n_nodes {
+            let acc: u64 = all_mask
+            let has_pred: bool = false
+            for e in 0..edges.len() {
+                if edges[e].dst.to_u64() == b {
+                    acc = acc & dom[edges[e].src.to_u64()]
+                    has_pred = true
+                }
+            }
+            let next_mask: u64 = if has_pred { acc | (1u64 << b) } else { 1u64 << b }
+            if next_mask != dom[b] {
+                dom[b] = next_mask
+                changed = true
+            }
+        }
+    }
+    dom
+}
+
+pub fn dominates(dom: [u64], a: u64, b: u64) -> bool {
+    ((dom[b] >> a) & 1u64) != 0u64
+}
+
+pub fn count_back_edges(dom: [u64], edges: [Edge]) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..edges.len() {
+        let e: Edge = edges[i]
+        if dominates(dom, e.dst.to_u64(), e.src.to_u64()) { c = c + 1u64 }
+    }
+    c
+}
+
+test "compiler_cfg_dominators_and_loops" {
+    let es: Vec<Edge> = Vec.new()
+    es.push(Edge { src: 0u32, dst: 1u32 })
+    es.push(Edge { src: 1u32, dst: 2u32 })
+    es.push(Edge { src: 1u32, dst: 3u32 })
+    es.push(Edge { src: 2u32, dst: 4u32 })
+    es.push(Edge { src: 3u32, dst: 4u32 })
+    es.push(Edge { src: 4u32, dst: 1u32 })
+    let dom: Vec<u64> = compute_dom_bitmasks(5u64, es.view_of())
+    assert dominates(dom.view_of(), 0u64, 4u64)
+    assert dominates(dom.view_of(), 1u64, 4u64)
+    assert !dominates(dom.view_of(), 2u64, 4u64)
+    assert count_back_edges(dom.view_of(), es.view_of()) == 1u64
+}

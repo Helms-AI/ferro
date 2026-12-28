@@ -1,0 +1,66 @@
+// Ferro compiler.print: Canonical AST formatter & indentation-aware emitter.
+namespace compiler.print;
+
+pub fn push_bytes(dst: Bytes, s: [u8]) -> Bytes {
+    let out: Bytes = dst
+    for i in 0..s.len() { out.push(s[i]) }
+    out
+}
+
+pub fn push_indent(dst: Bytes, depth: u64) -> Bytes {
+    let out: Bytes = dst
+    let spaces: u64 = depth * 4u64
+    for _ in 0..spaces { out.push(32u8) }
+    out
+}
+
+pub fn push_u64_dec(dst: Bytes, v: u64) -> Bytes {
+    let out: Bytes = dst
+    if v == 0u64 {
+        out.push(48u8)
+        return out
+    }
+    let tmp: Vec<u8> = Vec.new()
+    let x: u64 = v
+    while x > 0u64 {
+        tmp.push((48u64 + (x % 10u64)).to_u8())
+        x = x / 10u64
+    }
+    let k: u64 = tmp.len()
+    while k > 0u64 {
+        k = k - 1u64
+        out.push(tmp[k])
+    }
+    out
+}
+
+pub fn format_let_int(depth: u64, name: [u8], val: u64) -> Bytes {
+    let out: Bytes = Bytes.new()
+    out = push_indent(out, depth)
+    out = push_bytes(out, std.bytes.from_str("let ").view_of())
+    out = push_bytes(out, name)
+    out = push_bytes(out, std.bytes.from_str(": u64 = ").view_of())
+    out = push_u64_dec(out, val)
+    out = push_bytes(out, std.bytes.from_str("u64\n").view_of())
+    out
+}
+
+pub fn format_binary_paren(parent_prec: u8, my_prec: u8, lhs: [u8], op: u8, rhs: [u8]) -> Bytes {
+    let out: Bytes = Bytes.new()
+    let need_p: bool = my_prec < parent_prec
+    if need_p { out.push(40u8) }
+    out = push_bytes(out, lhs)
+    out.push(32u8); out.push(op); out.push(32u8)
+    out = push_bytes(out, rhs)
+    if need_p { out.push(41u8) }
+    out
+}
+
+test "compiler_print_canonical" {
+    let stmt: Bytes = format_let_int(1u64, std.bytes.from_str("n").view_of(), 42u64)
+    let exp: Bytes = std.bytes.from_str("    let n: u64 = 42u64\n")
+    assert stmt.len() == exp.len()
+    for i in 0..stmt.len() { assert stmt[i] == exp[i] }
+    let e: Bytes = format_binary_paren(7u8, 5u8, std.bytes.from_str("a").view_of(), 43u8, std.bytes.from_str("b").view_of())
+    assert e.len() == 7u64 && e[0u64] == 40u8 && e[6u64] == 41u8
+}

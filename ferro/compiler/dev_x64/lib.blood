@@ -1,0 +1,43 @@
+// Ferro compiler.dev_x64: x86_64 machine code encoder (REX.W, ModR/M, MOV, ADD, SUB, RET).
+namespace compiler.dev_x64;
+
+pub const OP_RET: u8 = 0xC3u8
+pub const OP_NOP: u8 = 0x90u8
+
+pub fn rex_byte(w: bool, r: bool, x: bool, b: bool) -> u8 {
+    let v: u64 = 0x40u64 | (if w { 8u64 } else { 0u64 }) | (if r { 4u64 } else { 0u64 }) | (if x { 2u64 } else { 0u64 }) | (if b { 1u64 } else { 0u64 })
+    v.to_u8()
+}
+
+pub fn modrm(md: u8, reg: u8, rm: u8) -> u8 {
+    let v: u64 = ((md.to_u64() & 3u64) << 6u64) | ((reg.to_u64() & 7u64) << 3u64) | (rm.to_u64() & 7u64)
+    v.to_u8()
+}
+
+pub fn emit_mov_rr64(buf: Bytes, dst: u8, src: u8) -> Bytes {
+    let out: Bytes = buf
+    out.push_byte(rex_byte(true, src >= 8u8, false, dst >= 8u8))
+    out.push_byte(0x89u8)
+    out.push_byte(modrm(3u8, src, dst))
+    out
+}
+
+pub fn emit_add_rr64(buf: Bytes, dst: u8, src: u8) -> Bytes {
+    let out: Bytes = buf
+    out.push_byte(rex_byte(true, src >= 8u8, false, dst >= 8u8))
+    out.push_byte(0x01u8)
+    out.push_byte(modrm(3u8, src, dst))
+    out
+}
+
+test "compiler_dev_x64_encodings" {
+    let b: Bytes = Bytes.new()
+    b = emit_mov_rr64(b, 0u8, 7u8)
+    b = emit_add_rr64(b, 0u8, 6u8)
+    b.push_byte(OP_RET)
+    assert b.len() == 7u64
+    assert b[0u64] == 0x48u8 && b[1u64] == 0x89u8 && b[2u64] == 0xF8u8
+    assert b[3u64] == 0x48u8 && b[4u64] == 0x01u8 && b[5u64] == 0xF0u8
+    assert b[6u64] == 0xC3u8
+    assert rex_byte(true, true, false, true) == 0x4Du8
+}

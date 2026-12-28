@@ -1,0 +1,65 @@
+// Ferro compiler.resolve: No-import namespace symbol table, companion lookup & home sealing.
+namespace compiler.resolve;
+
+pub const VIS_PRIV: u8 = 0u8
+pub const VIS_PUB: u8 = 1u8
+
+@derive(Copy)
+pub struct SymbolEntry {
+    pub ns_hash: u64,
+    pub name_hash: u64,
+    pub def_id: u64,
+    pub vis: u8,
+    pub sealed: bool
+}
+
+pub struct SymTable {
+    pub entries: Vec<SymbolEntry>
+}
+
+pub fn table_new() -> SymTable { SymTable { entries: Vec.new() } }
+
+pub fn fnv_hash(s: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..s.len() { h = (h ^ s[i].to_u64()).wrapping_mul(1099511628211u64) }
+    h
+}
+
+pub fn table_define(tbl: SymTable, ns: u64, name: u64, def_id: u64, vis: u8, sealed: bool) -> SymTable {
+    let t: SymTable = tbl
+    t.entries.push(SymbolEntry { ns_hash: ns, name_hash: name, def_id: def_id, vis: vis, sealed: sealed })
+    t
+}
+
+pub fn resolve_visible(tbl: SymTable, caller_ns: u64, target_ns: u64, name: u64) -> u64 {
+    for i in 0..tbl.entries.len() {
+        let e: SymbolEntry = tbl.entries[i]
+        if e.ns_hash == target_ns && e.name_hash == name {
+            if e.vis == VIS_PUB || caller_ns == target_ns {
+                return e.def_id
+            }
+            return 0u64
+        }
+    }
+    0u64
+}
+
+pub fn can_impl_trait(trait_ns: u64, self_ns: u64, impl_ns: u64, trait_sealed: bool) -> bool {
+    if trait_sealed { return impl_ns == trait_ns }
+    impl_ns == trait_ns || impl_ns == self_ns
+}
+
+test "compiler_resolve_visibility_and_sealing" {
+    let ns_std: u64 = fnv_hash(std.bytes.from_str("std.vec").view_of())
+    let ns_app: u64 = fnv_hash(std.bytes.from_str("app.main").view_of())
+    let nm_push: u64 = fnv_hash(std.bytes.from_str("push").view_of())
+    let nm_grow: u64 = fnv_hash(std.bytes.from_str("grow_raw").view_of())
+    let tbl: SymTable = table_new()
+    tbl = table_define(tbl, ns_std, nm_push, 101u64, VIS_PUB, false)
+    tbl = table_define(tbl, ns_std, nm_grow, 102u64, VIS_PRIV, false)
+    assert resolve_visible(tbl, ns_app, ns_std, nm_push) == 101u64
+    assert resolve_visible(tbl, ns_app, ns_std, nm_grow) == 0u64
+    assert resolve_visible(tbl, ns_std, ns_std, nm_grow) == 102u64
+    assert !can_impl_trait(ns_std, ns_app, ns_app, true)
+    assert can_impl_trait(ns_std, ns_app, ns_app, false)
+}

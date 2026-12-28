@@ -1,0 +1,100 @@
+// Ferro compiler.syntax: Flat-arena lexer + keyword classifier + Pratt precedence table.
+namespace compiler.syntax;
+
+pub const TK_IDENT: u8 = 1u8
+pub const TK_INT: u8 = 2u8
+pub const TK_KW_FN: u8 = 3u8
+pub const TK_KW_LET: u8 = 4u8
+pub const TK_KW_IF: u8 = 5u8
+pub const TK_KW_RETURN: u8 = 6u8
+pub const TK_PLUS: u8 = 10u8
+pub const TK_MINUS: u8 = 11u8
+pub const TK_STAR: u8 = 12u8
+pub const TK_SLASH: u8 = 13u8
+pub const TK_EQEQ: u8 = 14u8
+pub const TK_EQ: u8 = 15u8
+pub const TK_LPAREN: u8 = 20u8
+pub const TK_RPAREN: u8 = 21u8
+pub const TK_LBRACE: u8 = 22u8
+pub const TK_RBRACE: u8 = 23u8
+
+@derive(Copy)
+pub struct Token { pub kind: u8, pub start: u32, pub end: u32 }
+
+@derive(Copy)
+pub struct Prec { pub lbp: u8, pub rbp: u8 }
+
+pub fn infix_prec(kind: u8) -> Prec {
+    if kind == TK_EQEQ { return Prec { lbp: 3u8, rbp: 4u8 } }
+    if kind == TK_PLUS || kind == TK_MINUS { return Prec { lbp: 5u8, rbp: 6u8 } }
+    if kind == TK_STAR || kind == TK_SLASH { return Prec { lbp: 7u8, rbp: 8u8 } }
+    Prec { lbp: 0u8, rbp: 0u8 }
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+fn classify_kw(src: [u8], s: u64, e: u64) -> u8 {
+    let n: u64 = e - s
+    if n == 2u64 && src[s] == 102u8 && src[s + 1u64] == 110u8 { return TK_KW_FN }
+    if n == 2u64 && src[s] == 105u8 && src[s + 1u64] == 102u8 { return TK_KW_IF }
+    if n == 3u64 && src[s] == 108u8 && src[s + 1u64] == 101u8 && src[s + 2u64] == 116u8 { return TK_KW_LET }
+    if n == 6u64 && src[s] == 114u8 && src[s + 1u64] == 101u8 && src[s + 2u64] == 116u8 && src[s + 3u64] == 117u8 && src[s + 4u64] == 114u8 && src[s + 5u64] == 110u8 {
+        return TK_KW_RETURN
+    }
+    TK_IDENT
+}
+
+pub fn lex_tokens(src: [u8]) -> Vec<Token> {
+    let out: Vec<Token> = Vec.new()
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b: u8 = src[i]
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i = i + 1u64
+        } else if b == 47u8 && i + 1u64 < n && src[i + 1u64] == 47u8 {
+            i = i + 2u64
+            while i < n && src[i] != 10u8 { i = i + 1u64 }
+        } else if is_alpha(b) {
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && (is_alpha(src[i]) || is_digit(src[i])) { i = i + 1u64 }
+            out.push(Token { kind: classify_kw(src, s, i), start: s.to_u32(), end: i.to_u32() })
+        } else if is_digit(b) {
+            let s: u64 = i
+            while i < n && is_digit(src[i]) { i = i + 1u64 }
+            out.push(Token { kind: TK_INT, start: s.to_u32(), end: i.to_u32() })
+        } else if b == 61u8 && i + 1u64 < n && src[i + 1u64] == 61u8 {
+            out.push(Token { kind: TK_EQEQ, start: i.to_u32(), end: (i + 2u64).to_u32() })
+            i = i + 2u64
+        } else {
+            let k: u8 = if b == 43u8 { TK_PLUS }
+                else if b == 45u8 { TK_MINUS }
+                else if b == 42u8 { TK_STAR }
+                else if b == 47u8 { TK_SLASH }
+                else if b == 61u8 { TK_EQ }
+                else if b == 40u8 { TK_LPAREN }
+                else if b == 41u8 { TK_RPAREN }
+                else if b == 123u8 { TK_LBRACE }
+                else if b == 125u8 { TK_RBRACE }
+                else { 0u8 }
+            if k != 0u8 { out.push(Token { kind: k, start: i.to_u32(), end: (i + 1u64).to_u32() }) }
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+test "compiler_syntax_lex_and_pratt" {
+    let src: Bytes = std.bytes.from_str("fn add() { let x = 1 + 2 * 3 return x == 7 }")
+    let toks: Vec<Token> = lex_tokens(src.view_of())
+    assert toks[0u64].kind == TK_KW_FN
+    assert toks[1u64].kind == TK_IDENT
+    assert toks[5u64].kind == TK_KW_LET
+    assert infix_prec(TK_STAR).lbp > infix_prec(TK_PLUS).lbp
+    assert infix_prec(TK_PLUS).lbp > infix_prec(TK_EQEQ).lbp
+}

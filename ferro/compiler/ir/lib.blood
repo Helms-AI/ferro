@@ -1,0 +1,55 @@
+// Ferro compiler.ir: Typed high-level IR node arena, SSA value refs & purity classification.
+namespace compiler.ir;
+
+pub const IR_CONST: u8 = 0u8
+pub const IR_ADD: u8 = 1u8
+pub const IR_MUL: u8 = 2u8
+pub const IR_LOAD: u8 = 3u8
+pub const IR_STORE: u8 = 4u8
+pub const IR_CALL_PURE: u8 = 5u8
+pub const IR_CALL_IO: u8 = 6u8
+pub const IR_RET: u8 = 7u8
+
+@derive(Copy)
+pub struct IrNode { pub op: u8, pub lhs: u32, pub rhs: u32, pub imm: u64 }
+
+pub struct IrFunc { pub nodes: Vec<IrNode> }
+
+pub fn func_new() -> IrFunc { IrFunc { nodes: Vec.new() } }
+
+pub fn emit_node(f: IrFunc, op: u8, lhs: u32, rhs: u32, imm: u64) -> IrFunc {
+    let out: IrFunc = f
+    out.nodes.push(IrNode { op: op, lhs: lhs, rhs: rhs, imm: imm })
+    out
+}
+
+pub fn is_pure_op(op: u8) -> bool {
+    op == IR_CONST || op == IR_ADD || op == IR_MUL || op == IR_CALL_PURE
+}
+
+pub fn is_func_pure(f: IrFunc) -> bool {
+    for i in 0..f.nodes.len() {
+        let op: u8 = f.nodes[i].op
+        if op == IR_STORE || op == IR_CALL_IO { return false }
+    }
+    true
+}
+
+pub fn count_terminators(f: IrFunc) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..f.nodes.len() {
+        if f.nodes[i].op == IR_RET { c = c + 1u64 }
+    }
+    c
+}
+
+test "compiler_ir_arena_and_purity" {
+    let f: IrFunc = func_new()
+    f = emit_node(f, IR_CONST, 0u32, 0u32, 7u64)
+    f = emit_node(f, IR_CONST, 0u32, 0u32, 6u64)
+    f = emit_node(f, IR_MUL, 0u32, 1u32, 0u64)
+    f = emit_node(f, IR_RET, 2u32, 0u32, 0u64)
+    assert is_func_pure(f) && count_terminators(f) == 1u64 && is_pure_op(IR_ADD)
+    f = emit_node(f, IR_CALL_IO, 0u32, 0u32, 0u64)
+    assert !is_func_pure(f)
+}

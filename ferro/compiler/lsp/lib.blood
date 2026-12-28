@@ -1,0 +1,57 @@
+// Ferro compiler.lsp: LSP Content-Length framer & UTF-8 byte-offset to UTF-16 column mapper.
+namespace compiler.lsp;
+
+@derive(Copy)
+pub struct LspPos { pub line: u32, pub utf16_col: u32 }
+
+pub fn parse_content_length(hdr: [u8]) -> u64 {
+    let key: Bytes = std.bytes.from_str("Content-Length:")
+    if hdr.len() < key.len() { return 0u64 }
+    for i in 0..key.len() {
+        if hdr[i] != key[i] { return 0u64 }
+    }
+    let p: u64 = key.len()
+    while p < hdr.len() && hdr[p] == 32u8 { p = p + 1u64 }
+    let val: u64 = 0u64
+    while p < hdr.len() && hdr[p] >= 48u8 && hdr[p] <= 57u8 {
+        val = val * 10u64 + (hdr[p] - 48u8).to_u64()
+        p = p + 1u64
+    }
+    val
+}
+
+pub fn byte_offset_to_lsp_pos(src: [u8], byte_off: u64) -> LspPos {
+    let lim: u64 = if byte_off < src.len() { byte_off } else { src.len() }
+    let line: u32 = 0u32
+    let col16: u32 = 0u32
+    let i: u64 = 0u64
+    while i < lim {
+        let b: u8 = src[i]
+        if b == 10u8 {
+            line = line + 1u32
+            col16 = 0u32
+            i = i + 1u64
+        } else if b < 0x80u8 {
+            col16 = col16 + 1u32
+            i = i + 1u64
+        } else if (b & 0xE0u8) == 0xC0u8 {
+            col16 = col16 + 1u32
+            i = i + 2u64
+        } else if (b & 0xF0u8) == 0xE0u8 {
+            col16 = col16 + 1u32
+            i = i + 3u64
+        } else {
+            col16 = col16 + 2u32
+            i = i + 4u64
+        }
+    }
+    LspPos { line: line, utf16_col: col16 }
+}
+
+test "compiler_lsp_header_and_utf16" {
+    let h: Bytes = std.bytes.from_str("Content-Length: 148\r\n\r\n")
+    assert parse_content_length(h.view_of()) == 148u64
+    let doc: Bytes = std.bytes.from_str("let a = 1\nlet b = 2\n")
+    let pos: LspPos = byte_offset_to_lsp_pos(doc.view_of(), 14u64)
+    assert pos.line == 1u32 && pos.utf16_col == 4u32
+}

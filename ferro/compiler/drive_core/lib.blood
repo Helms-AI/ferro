@@ -1,0 +1,37 @@
+// Ferro compiler.drive_core: Incremental pipeline stage coordinator & artifact key mixer.
+namespace compiler.drive_core;
+
+pub const STAGE_PARSE: u8 = 0u8
+pub const STAGE_RESOLVE: u8 = 1u8
+pub const STAGE_CHECK: u8 = 2u8
+pub const STAGE_MIR: u8 = 3u8
+pub const STAGE_CODEGEN: u8 = 4u8
+
+@derive(Copy)
+pub struct StageMetrics { pub touched: u64, pub clean: u64, pub bounds_elided: u64, pub overflow_elided: u64 }
+
+pub fn mix_artifact_key(compiler_hash: u64, unit_hash: u64, opt_level: u8, target_id: u8) -> u64 {
+    let h: u64 = compiler_hash ^ unit_hash.wrapping_mul(0x9E3779B97F4A7C15u64)
+    h = (h ^ opt_level.to_u64()).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    h = (h ^ target_id.to_u64()).wrapping_mul(0x94D049BB133111EBu64)
+    h ^ (h >> 31u64)
+}
+
+pub fn cache_hit_ratio_pct(m: StageMetrics) -> u64 {
+    let total: u64 = m.touched + m.clean
+    if total == 0u64 { return 100u64 }
+    (m.clean * 100u64) / total
+}
+
+pub fn next_stage(stage: u8) -> u8 {
+    if stage < STAGE_CODEGEN { stage + 1u8 } else { STAGE_CODEGEN }
+}
+
+test "compiler_drive_core_pipeline" {
+    let k1: u64 = mix_artifact_key(111u64, 222u64, 3u8, 0u8)
+    let k2: u64 = mix_artifact_key(111u64, 222u64, 0u8, 0u8)
+    assert k1 != k2 && k1 == mix_artifact_key(111u64, 222u64, 3u8, 0u8)
+    let m: StageMetrics = StageMetrics { touched: 1u64, clean: 99u64, bounds_elided: 14u64, overflow_elided: 9u64 }
+    assert cache_hit_ratio_pct(m) == 99u64
+    assert next_stage(STAGE_PARSE) == STAGE_RESOLVE && next_stage(STAGE_CODEGEN) == STAGE_CODEGEN
+}

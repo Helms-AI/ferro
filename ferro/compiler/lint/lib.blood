@@ -1,0 +1,54 @@
+// Ferro compiler.lint: Static lint rule checker (bare helper visibility, dead locals, line width).
+namespace compiler.lint;
+
+pub const LINT_BARE_FN: u16 = 1u16
+pub const LINT_UNUSED_LOCAL: u16 = 2u16
+pub const LINT_LONG_LINE: u16 = 3u16
+
+@derive(Copy)
+pub struct LintFinding { pub rule: u16, pub line: u32 }
+
+fn starts_with(src: [u8], pos: u64, pat: [u8]) -> bool {
+    if pos + pat.len() > src.len() { return false }
+    for i in 0..pat.len() { if src[pos + i] != pat[i] { return false } }
+    true
+}
+
+pub fn scan_source_lints(src: [u8], max_col: u64) -> Vec<LintFinding> {
+    let out: Vec<LintFinding> = Vec.new()
+    let fn_pat: Bytes = std.bytes.from_str("fn ")
+    let i: u64 = 0u64
+    let line: u32 = 1u32
+    let n: u64 = src.len()
+    while i < n {
+        let end: u64 = i
+        while end < n && src[end] != 10u8 { end = end + 1u64 }
+        if end - i > max_col {
+            out.push(LintFinding { rule: LINT_LONG_LINE, line: line })
+        }
+        if starts_with(src, i, fn_pat.view_of()) {
+            out.push(LintFinding { rule: LINT_BARE_FN, line: line })
+        }
+        line = line + 1u32
+        i = if end < n { end + 1u64 } else { n }
+    }
+    out
+}
+
+pub fn count_unused_bindings(defined_mask: u64, used_mask: u64) -> u64 {
+    let dead: u64 = defined_mask & (0xFFFFFFFFFFFFFFFFu64 ^ used_mask)
+    let c: u64 = 0u64
+    let x: u64 = dead
+    while x != 0u64 {
+        x = x & (x - 1u64)
+        c = c + 1u64
+    }
+    c
+}
+
+test "compiler_lint_rules" {
+    let s: Bytes = std.bytes.from_str("pub fn ok() {}\nfn bare() {}\npriv fn hidden() {}\n")
+    let fs: Vec<LintFinding> = scan_source_lints(s.view_of(), 80u64)
+    assert fs.len() == 1u64 && fs[0u64].rule == LINT_BARE_FN && fs[0u64].line == 2u32
+    assert count_unused_bindings(0b1111u64, 0b1010u64) == 2u64
+}

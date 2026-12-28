@@ -1,0 +1,48 @@
+// Ferro compiler.derive: Structural @derive(Copy, Eq, Hash, Ord, Clone, Debug) expansion planner.
+namespace compiler.derive;
+
+pub const DERIVE_COPY: u8 = 1u8
+pub const DERIVE_EQ: u8 = 2u8
+pub const DERIVE_HASH: u8 = 4u8
+pub const DERIVE_ORD: u8 = 8u8
+pub const DERIVE_CLONE: u8 = 16u8
+pub const DERIVE_DEBUG: u8 = 32u8
+
+@derive(Copy)
+pub struct FieldInfo { pub size_bytes: u32, pub is_copy: bool, pub is_ord: bool }
+
+@derive(Copy)
+pub struct DerivePlan { pub allowed_mask: u8, pub generated_methods: u32, pub total_bytes: u32 }
+
+pub fn compute_derive_plan(requested: u8, fields: [FieldInfo]) -> DerivePlan {
+    let all_copy: bool = true
+    let all_ord: bool = true
+    let total: u32 = 0u32
+    for i in 0..fields.len() {
+        let f: FieldInfo = fields[i]
+        if !f.is_copy { all_copy = false }
+        if !f.is_ord { all_ord = false }
+        total = total + f.size_bytes
+    }
+    let allowed: u8 = requested
+    if !all_copy { allowed = allowed & (255u8 ^ DERIVE_COPY) }
+    if !all_ord { allowed = allowed & (255u8 ^ DERIVE_ORD) }
+    let methods: u32 = 0u32
+    if (allowed & DERIVE_EQ) != 0u8 { methods = methods + 1u32 }
+    if (allowed & DERIVE_HASH) != 0u8 { methods = methods + 1u32 }
+    if (allowed & DERIVE_ORD) != 0u8 { methods = methods + 1u32 }
+    if (allowed & DERIVE_CLONE) != 0u8 { methods = methods + 1u32 }
+    if (allowed & DERIVE_DEBUG) != 0u8 { methods = methods + 1u32 }
+    DerivePlan { allowed_mask: allowed, generated_methods: methods, total_bytes: total }
+}
+
+test "compiler_derive_plan" {
+    let fs: Vec<FieldInfo> = Vec.new()
+    fs.push(FieldInfo { size_bytes: 8u32, is_copy: true, is_ord: true })
+    fs.push(FieldInfo { size_bytes: 24u32, is_copy: false, is_ord: true })
+    let req: u8 = DERIVE_COPY | DERIVE_EQ | DERIVE_HASH | DERIVE_ORD | DERIVE_CLONE
+    let plan: DerivePlan = compute_derive_plan(req, fs.view_of())
+    assert (plan.allowed_mask & DERIVE_COPY) == 0u8
+    assert (plan.allowed_mask & DERIVE_EQ) != 0u8
+    assert plan.generated_methods == 4u32 && plan.total_bytes == 32u32
+}

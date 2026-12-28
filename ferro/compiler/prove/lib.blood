@@ -1,0 +1,52 @@
+// Ferro compiler.prove: Interval arithmetic & difference-constraint bounds/overflow elision solver.
+namespace compiler.prove;
+
+@derive(Copy)
+pub struct Interval { pub lo: i64, pub hi: i64 }
+
+@derive(Copy)
+pub struct DiffConstraint { pub var_u: u32, pub var_v: u32, pub weight: i64 }
+
+pub fn interval_add(a: Interval, b: Interval) -> Interval {
+    Interval { lo: a.lo + b.lo, hi: a.hi + b.hi }
+}
+
+pub fn can_elide_bounds(idx: Interval, upper_bound: i64) -> bool {
+    idx.lo >= 0i64 && idx.hi < upper_bound
+}
+
+pub fn can_elide_u64_add_overflow(a_hi: u64, b_hi: u64) -> bool {
+    a_hi <= (0xFFFFFFFFFFFFFFFFu64 - b_hi)
+}
+
+pub fn prove_diff_bound(n_vars: u64, edges: [DiffConstraint], src: u32, dst: u32) -> i64 {
+    let inf: i64 = 1000000000000i64
+    let dist: Vec<i64> = Vec.new()
+    for _ in 0..n_vars { dist.push(inf) }
+    dist[src.to_u64()] = 0i64
+    for _ in 0..n_vars {
+        let relaxed: bool = false
+        for e in 0..edges.len() {
+            let c: DiffConstraint = edges[e]
+            let du: i64 = dist[c.var_u.to_u64()]
+            if du < inf && du + c.weight < dist[c.var_v.to_u64()] {
+                dist[c.var_v.to_u64()] = du + c.weight
+                relaxed = true
+            }
+        }
+        if !relaxed { break }
+    }
+    dist[dst.to_u64()]
+}
+
+test "compiler_prove_bounds_and_diff" {
+    let iv_i: Interval = Interval { lo: 0i64, hi: 99i64 }
+    let iv_off: Interval = Interval { lo: 0i64, hi: 10i64 }
+    let sum: Interval = interval_add(iv_i, iv_off)
+    assert can_elide_bounds(sum, 128i64) && !can_elide_bounds(sum, 100i64)
+    assert can_elide_u64_add_overflow(1000000u64, 5000000u64)
+    let cs: Vec<DiffConstraint> = Vec.new()
+    cs.push(DiffConstraint { var_u: 0u32, var_v: 1u32, weight: -1i64 })
+    cs.push(DiffConstraint { var_u: 1u32, var_v: 2u32, weight: -3i64 })
+    assert prove_diff_bound(3u64, cs.view_of(), 0u32, 2u32) == -4i64
+}

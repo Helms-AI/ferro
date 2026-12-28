@@ -1,0 +1,38 @@
+// Ferro compiler.asm: Little-endian machine-code buffer, label binding & PC-relative patcher.
+namespace compiler.asm;
+
+@derive(Copy)
+pub struct Fixup { pub patch_offset: u32, pub target_label: u32 }
+
+pub fn push_u32_le(buf: Bytes, w: u32) -> Bytes {
+    let out: Bytes = buf
+    let x: u64 = w.to_u64()
+    out.push_byte((x & 0xFFu64).to_u8())
+    out.push_byte(((x >> 8u64) & 0xFFu64).to_u8())
+    out.push_byte(((x >> 16u64) & 0xFFu64).to_u8())
+    out.push_byte(((x >> 24u64) & 0xFFu64).to_u8())
+    out
+}
+
+pub fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    let b0: u64 = buf[off].to_u64()
+    let b1: u64 = buf[off + 1u64].to_u64() << 8u64
+    let b2: u64 = buf[off + 2u64].to_u64() << 16u64
+    let b3: u64 = buf[off + 3u64].to_u64() << 24u64
+    (b0 | b1 | b2 | b3).to_u32()
+}
+
+pub fn rel_disp32(patch_off: u32, target_off: u32) -> i32 {
+    (target_off.to_u64().to_i64() - patch_off.to_u64().to_i64()).to_i32()
+}
+
+test "compiler_asm_le_and_reloc" {
+    let buf: Bytes = Bytes.new()
+    buf = push_u32_le(buf, 0xD65F03C0u32)
+    buf = push_u32_le(buf, 0x14000004u32)
+    assert buf.len() == 8u64
+    assert read_u32_le(buf.view_of(), 0u64) == 0xD65F03C0u32
+    assert read_u32_le(buf.view_of(), 4u64) == 0x14000004u32
+    assert rel_disp32(16u32, 64u32) == 48i32
+    assert rel_disp32(64u32, 16u32) == -48i32
+}

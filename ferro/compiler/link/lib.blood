@@ -1,0 +1,52 @@
+// Ferro compiler.link: Freestanding WASM32 binary header, section framing & export encoder.
+namespace compiler.link;
+
+pub const SEC_TYPE: u8 = 1u8
+pub const SEC_FUNC: u8 = 3u8
+pub const SEC_MEMORY: u8 = 5u8
+pub const SEC_EXPORT: u8 = 7u8
+pub const SEC_CODE: u8 = 10u8
+
+pub fn push_leb_u32(dst: Bytes, v0: u32) -> Bytes {
+    let out: Bytes = dst
+    let v: u64 = v0.to_u64()
+    while true {
+        let b: u8 = (v & 0x7Fu64).to_u8()
+        v = v >> 7u64
+        if v == 0u64 {
+            out.push_byte(b)
+            return out
+        }
+        out.push_byte(b | 0x80u8)
+    }
+    out
+}
+
+pub fn wasm_module_header() -> Bytes {
+    let out: Bytes = Bytes.new()
+    out.push_byte(0x00u8); out.push_byte(0x61u8); out.push_byte(0x73u8); out.push_byte(0x6Du8)
+    out.push_byte(0x01u8); out.push_byte(0x00u8); out.push_byte(0x00u8); out.push_byte(0x00u8)
+    out
+}
+
+pub fn append_wasm_section(mod_bytes: Bytes, sec_id: u8, payload: [u8]) -> Bytes {
+    let out: Bytes = mod_bytes
+    out.push_byte(sec_id)
+    out = push_leb_u32(out, payload.len().to_u32())
+    for i in 0..payload.len() { out.push_byte(payload[i]) }
+    out
+}
+
+pub fn is_valid_wasm_header(bytes: [u8]) -> bool {
+    if bytes.len() < 8u64 { return false }
+    bytes[0u64] == 0x00u8 && bytes[1u64] == 0x61u8 && bytes[2u64] == 0x73u8 && bytes[3u64] == 0x6Du8 && bytes[4u64] == 0x01u8
+}
+
+test "compiler_link_wasm_section" {
+    let m: Bytes = wasm_module_header()
+    let mem_sec: Bytes = Bytes.new()
+    mem_sec.push_byte(1u8); mem_sec.push_byte(0u8); mem_sec.push_byte(16u8)
+    m = append_wasm_section(m, SEC_MEMORY, mem_sec.view_of())
+    assert is_valid_wasm_header(m.view_of())
+    assert m.len() == 13u64 && m[8u64] == SEC_MEMORY && m[9u64] == 3u8
+}

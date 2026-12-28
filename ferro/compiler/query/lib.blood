@@ -1,0 +1,49 @@
+// Ferro compiler.query: Early-cutoff Stage DAG, clean-prefix skipping & foreign bloom filter.
+namespace compiler.query;
+
+@derive(Copy)
+pub struct QueryNode {
+    pub id: u32,
+    pub rank: u32,
+    pub sig_hash: u64,
+    pub prev_sig_hash: u64,
+    pub dep_bloom: u64
+}
+
+pub fn bloom_bit(def_id: u64) -> u64 {
+    let h1: u64 = def_id.wrapping_mul(0x9E3779B97F4A7C15u64) >> 58u64
+    let h2: u64 = (def_id ^ 0xBF58476D1CE4E5B9u64).wrapping_mul(0x94D049BB133111EBu64) >> 58u64
+    (1u64 << h1) | (1u64 << h2)
+}
+
+pub fn bloom_may_depend(node_bloom: u64, dirty_mask: u64) -> bool {
+    (node_bloom & dirty_mask) != 0u64
+}
+
+pub fn count_recomputed_after_cutoff(nodes: [QueryNode], dirty_def: u64) -> u64 {
+    let dirty_mask: u64 = bloom_bit(dirty_def)
+    let recomputed: u64 = 0u64
+    for i in 0..nodes.len() {
+        let q: QueryNode = nodes[i]
+        if bloom_may_depend(q.dep_bloom, dirty_mask) {
+            recomputed = recomputed + 1u64
+            if q.sig_hash != q.prev_sig_hash {
+                dirty_mask = dirty_mask | bloom_bit(q.id.to_u64())
+            }
+        }
+    }
+    recomputed
+}
+
+test "compiler_query_early_cutoff" {
+    let b1: u64 = bloom_bit(1u64)
+    let b2: u64 = bloom_bit(2u64)
+    let qs: Vec<QueryNode> = Vec.new()
+    qs.push(QueryNode { id: 2u32, rank: 1u32, sig_hash: 42u64, prev_sig_hash: 42u64, dep_bloom: b1 })
+    qs.push(QueryNode { id: 3u32, rank: 2u32, sig_hash: 99u64, prev_sig_hash: 99u64, dep_bloom: b2 })
+    assert count_recomputed_after_cutoff(qs.view_of(), 1u64) == 1u64
+    let qs2: Vec<QueryNode> = Vec.new()
+    qs2.push(QueryNode { id: 2u32, rank: 1u32, sig_hash: 43u64, prev_sig_hash: 42u64, dep_bloom: b1 })
+    qs2.push(QueryNode { id: 3u32, rank: 2u32, sig_hash: 99u64, prev_sig_hash: 99u64, dep_bloom: b2 })
+    assert count_recomputed_after_cutoff(qs2.view_of(), 1u64) == 2u64
+}

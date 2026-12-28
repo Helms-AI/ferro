@@ -1,0 +1,36 @@
+// Ferro compiler.dev: Fast dev-mode backend frame allocator & target dispatcher.
+namespace compiler.dev;
+
+pub const ARCH_ARM64: u8 = 0u8
+pub const ARCH_X64: u8 = 1u8
+
+@derive(Copy)
+pub struct FrameLayout { pub spill_bytes: u32, pub total_aligned: u32, pub slot_count: u32 }
+
+pub fn align16(n: u32) -> u32 {
+    (n + 15u32) & 0xFFFFFFF0u32
+}
+
+pub fn build_frame(slot_sizes: [u32], save_lr_fp: bool) -> FrameLayout {
+    let raw: u32 = if save_lr_fp { 16u32 } else { 0u32 }
+    for i in 0..slot_sizes.len() {
+        let s: u32 = if slot_sizes[i] < 8u32 { 8u32 } else { slot_sizes[i] }
+        raw = raw + s
+    }
+    FrameLayout { spill_bytes: raw, total_aligned: align16(raw), slot_count: slot_sizes.len().to_u32() }
+}
+
+pub fn callee_saved_count(arch: u8) -> u32 {
+    if arch == ARCH_ARM64 { return 10u32 }
+    5u32
+}
+
+test "compiler_dev_frame" {
+    let slots: Vec<u32> = Vec.new()
+    slots.push(8u32)
+    slots.push(4u32)
+    slots.push(16u32)
+    let fl: FrameLayout = build_frame(slots.view_of(), true)
+    assert fl.spill_bytes == 48u32 && fl.total_aligned == 48u32 && fl.slot_count == 3u32
+    assert align16(20u32) == 32u32 && callee_saved_count(ARCH_ARM64) == 10u32
+}

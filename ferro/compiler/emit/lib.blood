@@ -1,0 +1,65 @@
+// Ferro compiler.emit: Linear-scan register pressure estimator & SSA instruction text emitter.
+namespace compiler.emit;
+
+@derive(Copy)
+pub struct LiveRange { pub vreg: u32, pub start: u32, pub end: u32 }
+
+pub fn max_register_pressure(ranges: [LiveRange], max_pc: u32) -> u32 {
+    let peak: u32 = 0u32
+    for pc in 0..max_pc {
+        let active: u32 = 0u32
+        for i in 0..ranges.len() {
+            let r: LiveRange = ranges[i]
+            if r.start <= pc && pc <= r.end { active = active + 1u32 }
+        }
+        if active > peak { peak = active }
+    }
+    peak
+}
+
+pub fn push_str(dst: Bytes, s: [u8]) -> Bytes {
+    let out: Bytes = dst
+    for i in 0..s.len() { out.push_byte(s[i]) }
+    out
+}
+
+pub fn push_u32(dst: Bytes, v0: u32) -> Bytes {
+    let out: Bytes = dst
+    if v0 == 0u32 { out.push_byte(48u8); return out }
+    let tmp: Vec<u8> = Vec.new()
+    let v: u64 = v0.to_u64()
+    while v > 0u64 {
+        tmp.push((48u64 + (v % 10u64)).to_u8())
+        v = v / 10u64
+    }
+    let k: u64 = tmp.len()
+    while k > 0u64 {
+        k = k - 1u64
+        out.push_byte(tmp[k])
+    }
+    out
+}
+
+pub fn emit_ll_add_i64(dst_reg: u32, lhs_reg: u32, rhs_reg: u32) -> Bytes {
+    let out: Bytes = Bytes.new()
+    out = push_str(out, std.bytes.from_str("  %r").view_of())
+    out = push_u32(out, dst_reg)
+    out = push_str(out, std.bytes.from_str(" = add i64 %r").view_of())
+    out = push_u32(out, lhs_reg)
+    out = push_str(out, std.bytes.from_str(", %r").view_of())
+    out = push_u32(out, rhs_reg)
+    out.push_byte(10u8)
+    out
+}
+
+test "compiler_emit_pressure_and_ll" {
+    let rs: Vec<LiveRange> = Vec.new()
+    rs.push(LiveRange { vreg: 0u32, start: 0u32, end: 5u32 })
+    rs.push(LiveRange { vreg: 1u32, start: 2u32, end: 6u32 })
+    rs.push(LiveRange { vreg: 2u32, start: 4u32, end: 8u32 })
+    assert max_register_pressure(rs.view_of(), 9u32) == 3u32
+    let line: Bytes = emit_ll_add_i64(3u32, 1u32, 2u32)
+    let exp: Bytes = std.bytes.from_str("  %r3 = add i64 %r1, %r2\n")
+    assert line.len() == exp.len()
+    for i in 0..line.len() { assert line[i] == exp[i] }
+}

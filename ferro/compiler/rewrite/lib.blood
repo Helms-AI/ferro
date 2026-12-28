@@ -1,0 +1,46 @@
+// Ferro compiler.rewrite: Mechanical span-based source edit applicator & overlap verifier.
+namespace compiler.rewrite;
+
+@derive(Copy)
+pub struct TextEdit { pub start: u64, pub end: u64, pub rep_start: u64, pub rep_end: u64 }
+
+pub fn edits_non_overlapping(edits: [TextEdit]) -> bool {
+    for i in 1..edits.len() {
+        if edits[i - 1u64].end > edits[i].start { return false }
+    }
+    true
+}
+
+pub fn apply_edits(src: [u8], pool: [u8], edits: [TextEdit]) -> Bytes {
+    let out: Bytes = Bytes.new()
+    let cursor: u64 = 0u64
+    for i in 0..edits.len() {
+        let e: TextEdit = edits[i]
+        while cursor < e.start && cursor < src.len() {
+            out.push_byte(src[cursor])
+            cursor = cursor + 1u64
+        }
+        for j in e.rep_start..e.rep_end {
+            out.push_byte(pool[j])
+        }
+        cursor = e.end
+    }
+    while cursor < src.len() {
+        out.push_byte(src[cursor])
+        cursor = cursor + 1u64
+    }
+    out
+}
+
+test "compiler_rewrite_apply" {
+    let src: Bytes = std.bytes.from_str("fn foo() { foo() }")
+    let pool: Bytes = std.bytes.from_str("bar")
+    let es: Vec<TextEdit> = Vec.new()
+    es.push(TextEdit { start: 3u64, end: 6u64, rep_start: 0u64, rep_end: 3u64 })
+    es.push(TextEdit { start: 11u64, end: 14u64, rep_start: 0u64, rep_end: 3u64 })
+    assert edits_non_overlapping(es.view_of())
+    let res: Bytes = apply_edits(src.view_of(), pool.view_of(), es.view_of())
+    let exp: Bytes = std.bytes.from_str("fn bar() { bar() }")
+    assert res.len() == exp.len()
+    for i in 0..res.len() { assert res[i] == exp[i] }
+}

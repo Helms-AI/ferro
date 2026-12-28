@@ -1,0 +1,68 @@
+// Ferro compiler.check: Union-find type unification, unsigned widening & effect-row subset checking.
+namespace compiler.check;
+
+pub const TY_VAR: u8 = 0u8
+pub const TY_U8: u8 = 1u8
+pub const TY_U16: u8 = 2u8
+pub const TY_U32: u8 = 3u8
+pub const TY_U64: u8 = 4u8
+pub const TY_I64: u8 = 5u8
+pub const TY_BOOL: u8 = 6u8
+
+@derive(Copy)
+pub struct TypeNode { pub tag: u8, pub parent: u32 }
+
+pub struct TypeTable { pub nodes: Vec<TypeNode> }
+
+pub fn type_table_new() -> TypeTable { TypeTable { nodes: Vec.new() } }
+
+pub fn alloc_ty(tt: TypeTable, tag: u8) -> TypeTable {
+    let t: TypeTable = tt
+    let id: u32 = t.nodes.len().to_u32()
+    t.nodes.push(TypeNode { tag: tag, parent: id })
+    t
+}
+
+pub fn find_root(tt: TypeTable, id: u32) -> u32 {
+    let cur: u32 = id
+    while tt.nodes[cur.to_u64()].parent != cur {
+        cur = tt.nodes[cur.to_u64()].parent
+    }
+    cur
+}
+
+pub fn can_widen_unsigned(src_tag: u8, dst_tag: u8) -> bool {
+    src_tag >= TY_U8 && src_tag <= TY_U64 && dst_tag >= src_tag && dst_tag <= TY_U64
+}
+
+pub fn unify(tt: TypeTable, a: u32, b: u32) -> TypeTable {
+    let t: TypeTable = tt
+    let ra: u32 = find_root(t, a)
+    let rb: u32 = find_root(t, b)
+    if ra == rb { return t }
+    let na: TypeNode = t.nodes[ra.to_u64()]
+    let nb: TypeNode = t.nodes[rb.to_u64()]
+    if na.tag == TY_VAR {
+        t.nodes[ra.to_u64()] = TypeNode { tag: TY_VAR, parent: rb }
+    } else if nb.tag == TY_VAR {
+        t.nodes[rb.to_u64()] = TypeNode { tag: TY_VAR, parent: ra }
+    }
+    t
+}
+
+pub fn effects_satisfied(required_mask: u64, provided_mask: u64) -> bool {
+    (required_mask & provided_mask) == required_mask
+}
+
+test "compiler_check_unify_and_effects" {
+    let tt: TypeTable = type_table_new()
+    tt = alloc_ty(tt, TY_VAR)
+    tt = alloc_ty(tt, TY_U64)
+    tt = alloc_ty(tt, TY_VAR)
+    tt = unify(tt, 0u32, 1u32)
+    tt = unify(tt, 2u32, 0u32)
+    let r: u32 = find_root(tt, 2u32)
+    assert tt.nodes[r.to_u64()].tag == TY_U64
+    assert can_widen_unsigned(TY_U8, TY_U64) && !can_widen_unsigned(TY_U64, TY_U16)
+    assert effects_satisfied(0x5u64, 0x7u64) && !effects_satisfied(0x9u64, 0x7u64)
+}

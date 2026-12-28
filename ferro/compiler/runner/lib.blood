@@ -1,0 +1,42 @@
+// Ferro compiler.runner: TestTier purity classifier, verdict cache gating & summary accumulator.
+namespace compiler.runner;
+
+pub const TIER_PURE: u8 = 0u8
+pub const TIER_TARGET_DEP: u8 = 1u8
+pub const TIER_IMPURE: u8 = 2u8
+
+pub const EFF_FS: u64 = 1u64
+pub const EFF_NET: u64 = 2u64
+pub const EFF_CLOCK: u64 = 4u64
+pub const EFF_FFI: u64 = 8u64
+
+@derive(Copy)
+pub struct RunSummary { pub passed: u32, pub failed: u32, pub cached: u32 }
+
+pub fn classify_test_tier(eff_mask: u64, uses_target_cfg: bool) -> u8 {
+    if eff_mask != 0u64 { return TIER_IMPURE }
+    if uses_target_cfg { return TIER_TARGET_DEP }
+    TIER_PURE
+}
+
+pub fn verdict_cache_eligible(tier: u8) -> bool {
+    tier == TIER_PURE || tier == TIER_TARGET_DEP
+}
+
+pub fn record_outcome(sum: RunSummary, ok: bool, from_cache: bool) -> RunSummary {
+    let p: u32 = if ok { sum.passed + 1u32 } else { sum.passed }
+    let f: u32 = if !ok { sum.failed + 1u32 } else { sum.failed }
+    let c: u32 = if from_cache { sum.cached + 1u32 } else { sum.cached }
+    RunSummary { passed: p, failed: f, cached: c }
+}
+
+test "compiler_runner_tiers" {
+    assert classify_test_tier(0u64, false) == TIER_PURE
+    assert classify_test_tier(0u64, true) == TIER_TARGET_DEP
+    assert classify_test_tier(EFF_FS, false) == TIER_IMPURE
+    assert verdict_cache_eligible(TIER_PURE) && !verdict_cache_eligible(TIER_IMPURE)
+    let s: RunSummary = RunSummary { passed: 0u32, failed: 0u32, cached: 0u32 }
+    s = record_outcome(s, true, true)
+    s = record_outcome(s, true, false)
+    assert s.passed == 2u32 && s.cached == 1u32 && s.failed == 0u32
+}

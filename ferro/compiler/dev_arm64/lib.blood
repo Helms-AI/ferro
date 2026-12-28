@@ -1,0 +1,39 @@
+// Ferro compiler.dev_arm64: AArch64 32-bit machine instruction encoder (ADD, SUB, MOVZ, BL, RET).
+namespace compiler.dev_arm64;
+
+pub const INST_RET: u32 = 0xD65F03C0u32
+pub const INST_NOP: u32 = 0xD503201Fu32
+
+pub fn enc_add_reg64(rd: u8, rn: u8, rm: u8) -> u32 {
+    let v: u64 = 0x8B000000u64 | ((rm.to_u64() & 31u64) << 16u64) | ((rn.to_u64() & 31u64) << 5u64) | (rd.to_u64() & 31u64)
+    v.to_u32()
+}
+
+pub fn enc_sub_reg64(rd: u8, rn: u8, rm: u8) -> u32 {
+    let v: u64 = 0xCB000000u64 | ((rm.to_u64() & 31u64) << 16u64) | ((rn.to_u64() & 31u64) << 5u64) | (rd.to_u64() & 31u64)
+    v.to_u32()
+}
+
+pub fn enc_add_imm64(rd: u8, rn: u8, imm12: u16) -> u32 {
+    let v: u64 = 0x91000000u64 | ((imm12.to_u64() & 0xFFFu64) << 10u64) | ((rn.to_u64() & 31u64) << 5u64) | (rd.to_u64() & 31u64)
+    v.to_u32()
+}
+
+pub fn enc_movz64(rd: u8, imm16: u16, shift_quad: u8) -> u32 {
+    let v: u64 = 0xD2800000u64 | ((shift_quad.to_u64() & 3u64) << 21u64) | (imm16.to_u64() << 5u64) | (rd.to_u64() & 31u64)
+    v.to_u32()
+}
+
+pub fn enc_bl(imm26: i32) -> u32 {
+    let v: u64 = 0x94000000u64 | (imm26.to_u64() & 0x03FFFFFFu64)
+    v.to_u32()
+}
+
+test "compiler_dev_arm64_encodings" {
+    assert enc_add_reg64(0u8, 1u8, 2u8) == 0x8B020020u32
+    assert enc_sub_reg64(0u8, 0u8, 1u8) == 0xCB010000u32
+    assert enc_add_imm64(31u8, 31u8, 16u16) == 0x910043FFu32
+    assert enc_movz64(0u8, 42u16, 0u8) == 0xD2800540u32
+    assert enc_bl(4i32) == 0x94000004u32
+    assert INST_RET == 0xD65F03C0u32
+}
