@@ -437,13 +437,17 @@ pub fn parse_reply(rx: [u8], head_only: bool) -> Reply fails { BadReply } {
 }
 
 pub fn HostLookup.prewarm(hosts: [str]) fails { FetchError } {
-    let _ = hosts
+    let i: u64 = 0u64
+    while i < hosts.len() {
+        let _ = resolve_ipv4_bits(hosts[i])?
+        i += 1u64
+    }
 }
 
 pub fn HostLookup.resolve(host: str) -> Vec<str> fails { FetchError } {
+    let bits: u32 = resolve_ipv4_bits(host)?
     let out: Vec<str> = []
-    out.push("127.0.0.1")
-    let _ = host
+    out.push(fmt_ipv4_bits(bits))
     out
 }
 
