@@ -207,6 +207,12 @@ pub fn lex_blood_range(src: str, start_off: u64, end_off: u64) -> Vec<LexTok> {
                     i = i + 1u64
                     while i < n && (sh_is_digit(src.byte(i)) || src.byte(i) == 95u8) { i = i + 1u64 }
                 }
+                if i < n && (src.byte(i) == 101u8 || src.byte(i) == 69u8) {
+                    is_flt = true
+                    i = i + 1u64
+                    if i < n && (src.byte(i) == 43u8 || src.byte(i) == 45u8) { i = i + 1u64 }
+                    while i < n && sh_is_digit(src.byte(i)) { i = i + 1u64 }
+                }
             }
             // Optional type suffix like u64, i32, u8, f64
             if i < n && (src.byte(i) == 117u8 || src.byte(i) == 105u8 || src.byte(i) == 102u8) {

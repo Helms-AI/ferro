@@ -17,6 +17,16 @@ pub const TY_BYTES: u32 = 12u32
 pub const TY_VEC: u32 = 13u32
 pub const TY_SLICE: u32 = 14u32
 pub const TY_STRUCT_BASE: u32 = 100u32
+pub const TY_ARRAY_BASE: u32 = 1000u32
+
+@derive(Copy)
+pub struct ArrayInfo { pub elem: u32, pub count: u32 }
+
+@derive(Copy)
+pub struct LayerOpInfo { pub svc_s: u32, pub svc_e: u32, pub op_s: u32, pub op_e: u32, pub fn_idx: u32 }
+
+@derive(Copy)
+pub struct EnumVarInfo { pub var_s: u32, pub var_e: u32, pub tag: u32 }
 
 @derive(Copy)
 pub struct TypeSpec { pub ty: u32, pub elem: u32 }
@@ -45,7 +55,7 @@ pub struct ParamInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: 
 pub struct LocalInfo { pub name_s: u32, pub name_e: u32, pub slot: u32, pub ty: u32, pub elem: u32, pub is_ref: bool }
 
 @derive(Copy)
-pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64 }
+pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool }
 
 @derive(Copy)
 pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32 }
@@ -62,6 +72,9 @@ pub struct Compiler {
     pub fns: Vec<FnInfo>,
     pub params: Vec<ParamInfo>,
     pub consts: Vec<ConstInfo>,
+    pub arrays: Vec<ArrayInfo>,
+    pub layer_ops: Vec<LayerOpInfo>,
+    pub enum_vars: Vec<EnumVarInfo>,
     pub locals: Vec<LocalInfo>,
     pub loops: Vec<LoopInfo>,
     pub tests: Vec<TestInfo>,
@@ -75,6 +88,8 @@ pub struct Compiler {
     pub cur_ret_ty: u32,
     pub cur_ret_elem: u32,
     pub terminated: bool,
+    pub in_try: bool,
+    pub try_catch_lbl: u32,
     pub has_main: bool,
     pub main_ret_ty: u32,
     pub errors: u64,
@@ -92,6 +107,9 @@ pub fn compiler_new(src: str) -> Compiler {
         fns: Vec.new(),
         params: Vec.new(),
         consts: Vec.new(),
+        arrays: Vec.new(),
+        layer_ops: Vec.new(),
+        enum_vars: Vec.new(),
         locals: Vec.new(),
         loops: Vec.new(),
         tests: Vec.new(),
@@ -105,6 +123,8 @@ pub fn compiler_new(src: str) -> Compiler {
         cur_ret_ty: TY_VOID,
         cur_ret_elem: TY_VOID,
         terminated: false,
+        in_try: false,
+        try_catch_lbl: 0u32,
         has_main: false,
         main_ret_ty: TY_VOID,
         errors: 0u64,
@@ -221,6 +241,40 @@ pub fn find_local_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
     -1i64
 }
 
+pub fn intern_array_ty(mut c: Compiler, elem: u32, count: u32) -> u32 {
+    let i: u64 = 0u64
+    while i < c.arrays.len() {
+        let a: ArrayInfo = c.arrays[i]
+        if a.elem == elem && a.count == count { return TY_ARRAY_BASE + i.to_u32() }
+        i = i + 1u64
+    }
+    let idx: u32 = c.arrays.len().to_u32()
+    c.arrays.push(ArrayInfo { elem: elem, count: count })
+    TY_ARRAY_BASE + idx
+}
+
+pub fn find_layer_op_fn(mut c: Compiler, svc_s: u32, svc_e: u32, op_s: u32, op_e: u32) -> i64 {
+    let i: u64 = 0u64
+    while i < c.layer_ops.len() {
+        let lo: LayerOpInfo = c.layer_ops[i]
+        if src_spans_eq(c.src, lo.svc_s, lo.svc_e, svc_s, svc_e) && src_spans_eq(c.src, lo.op_s, lo.op_e, op_s, op_e) {
+            return lo.fn_idx.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn find_enum_var_tag(mut c: Compiler, vs: u32, ve: u32) -> u32 {
+    let i: u64 = 0u64
+    while i < c.enum_vars.len() {
+        let ev: EnumVarInfo = c.enum_vars[i]
+        if src_spans_eq(c.src, ev.var_s, ev.var_e, vs, ve) { return ev.tag }
+        i = i + 1u64
+    }
+    0u32
+}
+
 pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
     if ty == TY_VOID { out.push("void") }
     else if ty == TY_U64 || ty == TY_I64 { out.push("i64") }
@@ -231,7 +285,14 @@ pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
     else if ty == TY_F64 { out.push("double") }
     else if ty == TY_STR || ty == TY_BYTES || ty == TY_VEC { out.push("%Buf") }
     else if ty == TY_SLICE { out.push("%Slice") }
-    else if ty >= TY_STRUCT_BASE {
+    else if ty >= TY_ARRAY_BASE {
+        let ai: ArrayInfo = c.arrays[(ty - TY_ARRAY_BASE).to_u64()]
+        out.push("[")
+        out.push_u64(ai.count.to_u64())
+        out.push(" x ")
+        push_llvm_ty(mut out, mut c, ai.elem)
+        out.push("]")
+    } else if ty >= TY_STRUCT_BASE {
         let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
         out.push("%S_")
         push_src_span(mut out, c.src, st.name_s, st.name_e)
@@ -274,8 +335,11 @@ pub fn parse_type_spec(mut c: Compiler) -> TypeSpec {
     if eat_kind(mut c, TK_LBRACK) {
         let inner: TypeSpec = parse_type_spec(mut c)
         if eat_kind(mut c, TK_SEMI) {
-            // Fixed array [T; N] — skip count token
-            let _ = bump_tok(mut c)
+            let ct: LexTok = bump_tok(mut c)
+            let cnt: u32 = parse_int_lit_val(c.src, ct.start, ct.end).to_u32()
+            let _ = eat_kind(mut c, TK_RBRACK)
+            let aty: u32 = intern_array_ty(mut c, inner.ty, cnt)
+            return TypeSpec { ty: aty, elem: inner.ty }
         }
         let _ = eat_kind(mut c, TK_RBRACK)
         return TypeSpec { ty: TY_SLICE, elem: inner.ty }
@@ -470,9 +534,10 @@ pub fn collect_all_decls(mut c: Compiler) {
             let vt: LexTok = bump_tok(mut c)
             let val: u64 = if vt.kind == TK_TRUE { 1u64 }
                 else if vt.kind == TK_FALSE { 0u64 }
+                else if vt.kind == TK_FLOAT { 0u64 }
                 else { parse_int_lit_val(c.src, vt.start, vt.end) }
-            if neg { val = 0u64.wrapping_sub(val) }
-            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val })
+            if neg && vt.kind != TK_FLOAT { val = 0u64.wrapping_sub(val) }
+            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg })
             let _ = eat_kind(mut c, TK_SEMI)
         } else if k == TK_FN {
             c.item_count = c.item_count + 1u64
@@ -523,7 +588,76 @@ pub fn collect_all_decls(mut c: Compiler) {
             let _ = bump_tok(mut c)
             let _ = bump_tok(mut c)
             skip_balanced_braces(mut c)
-        } else if k == TK_ENUM || k == TK_SERVICE || k == TK_LAYER {
+        } else if k == TK_ENUM {
+            c.item_count = c.item_count + 1u64
+            let _ = bump_tok(mut c)
+            let _ = bump_tok(mut c)
+            if eat_kind(mut c, TK_LBRACE) {
+                let tag: u32 = 0u32
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let vnm: LexTok = bump_tok(mut c)
+                    c.enum_vars.push(EnumVarInfo { var_s: vnm.start, var_e: vnm.end, tag: tag })
+                    tag = tag + 1u32
+                    if peek_kind(mut c) == TK_LBRACE { skip_balanced_braces(mut c) }
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            }
+        } else if k == TK_LAYER {
+            c.item_count = c.item_count + 1u64
+            let _ = bump_tok(mut c)
+            let _ = bump_tok(mut c)
+            let _ = eat_kind(mut c, TK_COLON)
+            let svc: LexTok = bump_tok(mut c)
+            if eat_kind(mut c, TK_LBRACE) {
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let lk: u8 = peek_kind(mut c)
+                    if lk == TK_LET {
+                        let _ = bump_tok(mut c)
+                        let lnm: LexTok = bump_tok(mut c)
+                        let _ = eat_kind(mut c, TK_COLON)
+                        let lts: TypeSpec = parse_type_spec(mut c)
+                        let _ = eat_kind(mut c, TK_EQ)
+                        let neg: bool = eat_kind(mut c, TK_MINUS)
+                        let vt: LexTok = bump_tok(mut c)
+                        let val: u64 = if vt.kind == TK_FLOAT { 0u64 } else { parse_int_lit_val(c.src, vt.start, vt.end) }
+                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg })
+                        let _ = eat_kind(mut c, TK_SEMI)
+                    } else if lk == TK_FN {
+                        let _ = bump_tok(mut c)
+                        let onm: LexTok = bump_tok(mut c)
+                        let pstart: u32 = c.params.len().to_u32()
+                        let pcnt: u32 = 0u32
+                        if eat_kind(mut c, TK_LPAREN) {
+                            while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
+                                let is_m: bool = eat_kind(mut c, TK_MUT)
+                                let pnm: LexTok = bump_tok(mut c)
+                                let _ = eat_kind(mut c, TK_COLON)
+                                let pts: TypeSpec = parse_type_spec(mut c)
+                                c.params.push(ParamInfo { name_s: pnm.start, name_e: pnm.end, ty: pts.ty, elem: pts.elem, is_mut: is_m })
+                                pcnt = pcnt + 1u32
+                                let _ = eat_kind(mut c, TK_COMMA)
+                            }
+                            let _ = eat_kind(mut c, TK_RPAREN)
+                        }
+                        let rty: u32 = TY_VOID
+                        let relem: u32 = TY_VOID
+                        if eat_kind(mut c, TK_ARROW) {
+                            let rts: TypeSpec = parse_type_spec(mut c)
+                            rty = rts.ty
+                            relem = rts.elem
+                        }
+                        let fidx: u32 = c.fns.len().to_u32()
+                        c.fns.push(FnInfo { name_s: onm.start, name_e: onm.end, param_start: pstart, param_count: pcnt, ret_ty: rty, ret_elem: relem, is_main: false })
+                        c.layer_ops.push(LayerOpInfo { svc_s: svc.start, svc_e: svc.end, op_s: onm.start, op_e: onm.end, fn_idx: fidx })
+                        skip_balanced_braces(mut c)
+                    } else {
+                        let _ = bump_tok(mut c)
+                    }
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            }
+        } else if k == TK_SERVICE {
             let _ = bump_tok(mut c)
             while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }
             skip_balanced_braces(mut c)
