@@ -1,0 +1,54 @@
+// Ferro pkg.kzg: finite-field polynomial Horner evaluation & Ruffini quotient witness verification.
+namespace pkg.kzg;
+
+pub const FIELD_P: u64 = 1000000007u64
+
+pub fn f_add(a: u64, b: u64) -> u64 { (a + b) % FIELD_P }
+pub fn f_sub(a: u64, b: u64) -> u64 { (a + FIELD_P - (b % FIELD_P)) % FIELD_P }
+pub fn f_mul(a: u64, b: u64) -> u64 { (a * b) % FIELD_P }
+
+// Evaluates coeffs[0] + coeffs[1]*x + ... + coeffs[d]*x^d mod FIELD_P via Horner's rule.
+pub fn poly_eval(coeffs: [u64], x: u64) -> u64 {
+    let acc: u64 = 0u64
+    let i: u64 = coeffs.len()
+    while i > 0u64 {
+        i = i - 1u64
+        acc = f_add(f_mul(acc, x), coeffs[i] % FIELD_P)
+    }
+    acc
+}
+
+// Computes Q(x) = (P(x) - P(z)) / (x - z) via synthetic division (KZG opening witness).
+pub fn poly_quotient(coeffs: [u64], z: u64) -> Vec<u64> {
+    let n: u64 = coeffs.len()
+    if n <= 1u64 { return Vec.new<u64>() }
+    let q: Vec<u64> = Vec.filled<u64>(n - 1u64, 0u64)
+    let carry: u64 = coeffs[n - 1u64] % FIELD_P
+    q[n - 2u64] = carry
+    let i: u64 = n - 2u64
+    while i > 0u64 {
+        i = i - 1u64
+        carry = f_add(coeffs[i + 1u64] % FIELD_P, f_mul(carry, z))
+        q[i] = carry
+    }
+    q
+}
+
+pub fn verify_opening_at(coeffs: [u64], q: [u64], z: u64, y: u64, chal: u64) -> bool {
+    let lhs: u64 = f_sub(poly_eval(coeffs, chal), y)
+    let rhs: u64 = f_mul(poly_eval(q, chal), f_sub(chal, z))
+    lhs == rhs
+}
+
+test "kzg_polynomial_opening_witness" {
+    provide { Arena } {
+        // P(x) = 5 + 3x + 2x^2 + 7x^3
+        let p: [u64] = std.slice.new<u64>(4, 0u64)
+        p[0] = 5u64; p[1] = 3u64; p[2] = 2u64; p[3] = 7u64
+        let z: u64 = 11u64
+        let y: u64 = poly_eval(p, z)
+        let q: Vec<u64> = poly_quotient(p, z)
+        assert q.len() == 3u64 && verify_opening_at(p, q.view_of(), z, y, 42u64)
+        assert !verify_opening_at(p, q.view_of(), z, y + 1u64, 42u64)
+    }
+}

@@ -1,0 +1,30 @@
+// Ferro pkg.motion: cubic Bezier easing curves & critically-damped harmonic spring physics.
+namespace pkg.motion;
+
+@derive(Copy)
+pub struct SpringState { pub pos: f64, pub vel: f64 }
+
+pub fn ease_in_out_cubic(t: f64) -> f64 {
+    if t < 0.5 { 4.0 * t * t * t }
+    else { let u: f64 = -2.0 * t + 2.0; 1.0 - (u * u * u) / 2.0 }
+}
+
+pub fn cubic_bezier_1d(p1: f64, p2: f64, t: f64) -> f64 {
+    let u: f64 = 1.0 - t
+    3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+}
+
+pub fn spring_step(st: SpringState, target: f64, stiffness: f64, damping: f64, dt: f64) -> SpringState {
+    let accel: f64 = (target - st.pos) * stiffness - st.vel * damping
+    let nv: f64 = st.vel + accel * dt
+    let np: f64 = st.pos + nv * dt
+    SpringState { pos: np, vel: nv }
+}
+
+test "motion_easing_and_spring_convergence" {
+    assert ease_in_out_cubic(0.0) == 0.0 && ease_in_out_cubic(0.5) == 0.5 && ease_in_out_cubic(1.0) == 1.0
+    assert cubic_bezier_1d(0.0, 1.0, 0.5) == 0.5
+    let st: SpringState = SpringState { pos: 0.0, vel: 0.0 }
+    for _i in 0..200u64 { st = spring_step(st, 100.0, 180.0, 26.8, 0.016) }
+    assert st.pos > 99.5 && st.pos < 100.5
+}

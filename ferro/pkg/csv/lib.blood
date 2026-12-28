@@ -1,0 +1,64 @@
+// Ferro pkg.csv: RFC 4180 streaming CSV parser handling quoted fields & escaped quotes.
+namespace pkg.csv;
+
+@derive(Copy)
+pub struct CsvCounts { pub rows: u64, pub fields: u64 }
+
+pub fn count_csv(src: [u8]) -> CsvCounts {
+    let rows: u64 = 0u64
+    let fields: u64 = 0u64
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        rows = rows + 1u64
+        while true {
+            fields = fields + 1u64
+            if i < n && src[i] == 34u8 {
+                i = i + 1u64
+                while i < n {
+                    if src[i] == 34u8 {
+                        if i + 1u64 < n && src[i + 1u64] == 34u8 { i = i + 2u64 } else { i = i + 1u64; break }
+                    } else {
+                        i = i + 1u64
+                    }
+                }
+            } else {
+                while i < n && src[i] != 44u8 && src[i] != 10u8 && src[i] != 13u8 { i = i + 1u64 }
+            }
+            if i < n && src[i] == 44u8 { i = i + 1u64 } else { break }
+        }
+        if i < n && src[i] == 13u8 { i = i + 1u64 }
+        if i < n && src[i] == 10u8 { i = i + 1u64 }
+    }
+    CsvCounts { rows: rows, fields: fields }
+}
+
+pub fn unquote_field(field: [u8]) -> Bytes {
+    let n: u64 = field.len()
+    if n < 2u64 || field[0] != 34u8 || field[n - 1u64] != 34u8 {
+        let raw: Bytes = Bytes.with_capacity(n)
+        for i in 0..n { raw.push_byte(field[i]) }
+        return raw
+    }
+    let out: Bytes = Bytes.with_capacity(n - 2u64)
+    let i: u64 = 1u64
+    while i + 1u64 < n {
+        if field[i] == 34u8 && i + 2u64 < n && field[i + 1u64] == 34u8 {
+            out.push_byte(34u8)
+            i = i + 2u64
+        } else {
+            out.push_byte(field[i])
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+test "csv_rfc4180_quoted_rows_and_unescape" {
+    let doc: Bytes = std.bytes.from_str("id,name,note\r\n1,\"Doe, Jane\",\"say \"\"hi\"\"\"\r\n2,Bob,ok\r\n")
+    let c: CsvCounts = count_csv(doc.view_of())
+    assert c.rows == 3u64 && c.fields == 9u64
+    let q: Bytes = std.bytes.from_str("\"say \"\"hi\"\"\"")
+    let uq: Bytes = unquote_field(q.view_of())
+    assert std.bytes.eq(uq.view_of(), std.bytes.from_str("say \"hi\"").view_of())
+}

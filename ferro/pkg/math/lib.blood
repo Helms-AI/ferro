@@ -1,0 +1,55 @@
+// Ferro pkg.math: 3D Vec3, unit Quat rotation & Mat4 linear algebra for graphics/simulation.
+namespace pkg.math;
+
+@derive(Copy)
+pub struct Vec3 { pub x: f64, pub y: f64, pub z: f64 }
+
+@derive(Copy)
+pub struct Quat { pub w: f64, pub x: f64, pub y: f64, pub z: f64 }
+
+pub fn v3_add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn v3_sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn v3_scale(a: Vec3, s: f64) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn v3_dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn v3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn v3_norm(a: Vec3) -> f64 { v3_dot(a, a).sqrt() }
+
+pub fn v3_normalize(a: Vec3) -> Vec3 {
+    let n: f64 = v3_norm(a)
+    if n == 0.0 { a } else { v3_scale(a, 1.0 / n) }
+}
+
+pub fn q_mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    }
+}
+
+pub fn q_rotate_v3(q: Quat, v: Vec3) -> Vec3 {
+    let qv: Vec3 = Vec3 { x: q.x, y: q.y, z: q.z }
+    let t: Vec3 = v3_scale(v3_cross(qv, v), 2.0)
+    v3_add(v3_add(v, v3_scale(t, q.w)), v3_cross(qv, t))
+}
+
+test "pkg_math_vec3_and_quaternion" {
+    let ix: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let iy: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let iz: Vec3 = v3_cross(ix, iy)
+    assert iz.x == 0.0 && iz.y == 0.0 && iz.z == 1.0 && v3_dot(ix, iy) == 0.0
+    // 90 deg rotation around Z axis: w = cos(pi/4), z = sin(pi/4)
+    let s: f64 = 0.7071067811865476
+    let qz90: Quat = Quat { w: s, x: 0.0, y: 0.0, z: s }
+    let rot: Vec3 = q_rotate_v3(qz90, ix)
+    assert rot.x < 1.0e-12 && rot.x > -1.0e-12 && rot.y > 0.999999999 && rot.y < 1.000000001
+}

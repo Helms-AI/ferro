@@ -1,0 +1,52 @@
+// Ferro pkg.ffv1: FFV1 lossless video Median Edge Detector (MED) spatial predictor & residual codec.
+namespace pkg.ffv1;
+
+pub fn med_predict(left: i64, top: i64, top_left: i64) -> i64 {
+    let mn: i64 = if left < top { left } else { top }
+    let mx: i64 = if left > top { left } else { top }
+    if top_left >= mx { mn }
+    else if top_left <= mn { mx }
+    else { left + top - top_left }
+}
+
+pub fn encode_plane_med(plane: [u8], w: u64, h: u64) -> Vec<i64> {
+    let res: Vec<i64> = Vec.with_capacity<i64>(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let l: i64 = if x > 0u64 { plane[y * w + (x - 1u64)].to_i64() } else { 0i64 }
+            let t: i64 = if y > 0u64 { plane[(y - 1u64) * w + x].to_i64() } else { 0i64 }
+            let tl: i64 = if x > 0u64 && y > 0u64 { plane[(y - 1u64) * w + (x - 1u64)].to_i64() } else { 0i64 }
+            let pred: i64 = med_predict(l, t, tl)
+            res.push(plane[y * w + x].to_i64() - pred)
+        }
+    }
+    res
+}
+
+pub fn decode_plane_med(res: [i64], w: u64, h: u64) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let l: i64 = if x > 0u64 { out.byte(y * w + (x - 1u64)).to_i64() } else { 0i64 }
+            let t: i64 = if y > 0u64 { out.byte((y - 1u64) * w + x).to_i64() } else { 0i64 }
+            let tl: i64 = if x > 0u64 && y > 0u64 { out.byte((y - 1u64) * w + (x - 1u64)).to_i64() } else { 0i64 }
+            let val: i64 = med_predict(l, t, tl) + res[y * w + x]
+            out.push_byte((val & 255i64).to_u8())
+        }
+    }
+    out
+}
+
+test "ffv1_med_lossless_plane_roundtrip" {
+    assert med_predict(10, 20, 25) == 10 && med_predict(10, 20, 5) == 20 && med_predict(10, 20, 15) == 15
+    let img: Bytes = Bytes.with_capacity(16u64)
+    for y in 0..4u64 { for x in 0..4u64 { img.push_byte((20u64 + x * 5u64 + y * 10u64).to_u8()) } }
+    let res: Vec<i64> = encode_plane_med(img.view_of(), 4u64, 4u64)
+    assert res[5] == 5i64 && res[10] == 5i64 && res[15] == 5i64
+    let flat: Bytes = Bytes.with_capacity(16u64)
+    for _i in 0..16u64 { flat.push_byte(77u8) }
+    let fres: Vec<i64> = encode_plane_med(flat.view_of(), 4u64, 4u64)
+    assert fres[5] == 0i64 && fres[15] == 0i64
+    let rec: Bytes = decode_plane_med(res.view_of(), 4u64, 4u64)
+    assert std.bytes.eq(img.view_of(), rec.view_of())
+}

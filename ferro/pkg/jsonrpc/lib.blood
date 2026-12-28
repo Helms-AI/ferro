@@ -1,0 +1,61 @@
+// Ferro pkg.jsonrpc: JSON-RPC 2.0 request/response/error envelope builder & standard codes.
+namespace pkg.jsonrpc;
+
+pub const ERR_PARSE: i64 = -32700i64
+pub const ERR_INVALID_REQUEST: i64 = -32600i64
+pub const ERR_METHOD_NOT_FOUND: i64 = -32601i64
+pub const ERR_INVALID_PARAMS: i64 = -32602i64
+pub const ERR_INTERNAL: i64 = -32603i64
+
+pub fn build_request(id: u64, method: str, params_json: str) -> str {
+    let out: str = "{\"jsonrpc\":\"2.0\",\"id\":"
+    out.push_u64(id)
+    out.push(",\"method\":\"")
+    out.push(method)
+    out.push("\",\"params\":")
+    out.push(params_json)
+    out.push("}")
+    out
+}
+
+pub fn build_result(id: u64, result_json: str) -> str {
+    let out: str = "{\"jsonrpc\":\"2.0\",\"id\":"
+    out.push_u64(id)
+    out.push(",\"result\":")
+    out.push(result_json)
+    out.push("}")
+    out
+}
+
+pub fn build_error(id: u64, code: i64, message: str) -> str {
+    let out: str = "{\"jsonrpc\":\"2.0\",\"id\":"
+    out.push_u64(id)
+    out.push(",\"error\":{\"code\":")
+    if code < 0i64 { out.push("-"); out.push_u64((0i64 - code).to_u64()) } else { out.push_u64(code.to_u64()) }
+    out.push(",\"message\":\"")
+    out.push(message)
+    out.push("\"}}")
+    out
+}
+
+pub fn has_version_2_0(msg: str) -> bool {
+    let pat: Bytes = std.bytes.from_str("\"jsonrpc\":\"2.0\"")
+    let n: u64 = msg.len()
+    let m: u64 = pat.len()
+    if m > n { return false }
+    for i in 0..(n - m + 1u64) {
+        let ok: bool = true
+        for j in 0..m { if msg.byte(i + j) != pat.byte(j) { ok = false; break } }
+        if ok { return true }
+    }
+    false
+}
+
+test "jsonrpc_2_0_envelopes" {
+    let req: str = build_request(7u64, "tools/list", "{}")
+    let res: str = build_result(7u64, "{\"ok\":true}")
+    let err: str = build_error(7u64, ERR_METHOD_NOT_FOUND, "missing")
+    assert has_version_2_0(req) && has_version_2_0(res) && has_version_2_0(err)
+    assert req == "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}"
+    assert err == "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"missing\"}}"
+}

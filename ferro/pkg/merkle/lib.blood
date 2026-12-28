@@ -1,0 +1,46 @@
+// Ferro pkg.merkle: domain-separated BLAKE3 binary Merkle tree root & inclusion-proof verifier.
+namespace pkg.merkle;
+
+pub fn hash_leaf(data: [u8]) -> [u8; 32] {
+    let buf: Bytes = Bytes.with_capacity(1u64 + data.len())
+    buf.push_byte(0u8)
+    for i in 0..data.len() { buf.push_byte(data[i]) }
+    std.hash.blake3(buf.view_of())
+}
+
+pub fn hash_node(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let buf: Bytes = Bytes.with_capacity(65u64)
+    buf.push_byte(1u8)
+    for i in 0..32u64 { buf.push_byte(left[i]) }
+    for i in 0..32u64 { buf.push_byte(right[i]) }
+    std.hash.blake3(buf.view_of())
+}
+
+pub fn digest_eq(a: [u8; 32], b: [u8; 32]) -> bool {
+    let diff: u64 = 0u64
+    for i in 0..32u64 { diff = diff | (a[i].to_u64() ^ b[i].to_u64()) }
+    diff == 0u64
+}
+
+pub fn root_4(l0: [u8; 32], l1: [u8; 32], l2: [u8; 32], l3: [u8; 32]) -> [u8; 32] {
+    hash_node(hash_node(l0, l1), hash_node(l2, l3))
+}
+
+pub fn verify_path_2(leaf: [u8; 32], sib0: [u8; 32], right0: bool, sib1: [u8; 32], right1: bool, expected_root: [u8; 32]) -> bool {
+    let h1: [u8; 32] = if right0 { hash_node(leaf, sib0) } else { hash_node(sib0, leaf) }
+    let h2: [u8; 32] = if right1 { hash_node(h1, sib1) } else { hash_node(sib1, h1) }
+    digest_eq(h2, expected_root)
+}
+
+test "merkle_blake3_root_and_inclusion_proof" {
+    let a: [u8; 32] = hash_leaf(std.bytes.from_str("tx0").view_of())
+    let b: [u8; 32] = hash_leaf(std.bytes.from_str("tx1").view_of())
+    let c: [u8; 32] = hash_leaf(std.bytes.from_str("tx2").view_of())
+    let d: [u8; 32] = hash_leaf(std.bytes.from_str("tx3").view_of())
+    let root: [u8; 32] = root_4(a, b, c, d)
+    let h_cd: [u8; 32] = hash_node(c, d)
+    let h_ab: [u8; 32] = hash_node(a, b)
+    assert verify_path_2(a, b, true, h_cd, true, root)
+    assert verify_path_2(d, c, false, h_ab, false, root)
+    assert !verify_path_2(a, c, true, h_cd, true, root)
+}

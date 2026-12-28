@@ -1,0 +1,65 @@
+// Ferro pkg.lua: Lua-inspired register bytecode VM & keyword scanner.
+namespace pkg.lua;
+
+pub const OP_LOADI: u8 = 0u8
+pub const OP_ADD: u8 = 1u8
+pub const OP_SUB: u8 = 2u8
+pub const OP_MUL: u8 = 3u8
+pub const OP_JMP_IF_LT: u8 = 4u8
+pub const OP_RET: u8 = 5u8
+
+@derive(Copy)
+pub struct Instr { pub op: u8, pub a: u8, pub b: u8, pub c: i32 }
+
+pub fn is_lua_keyword(s: str) -> bool {
+    s == "local" || s == "function" || s == "end" || s == "if" || s == "then"
+        || s == "else" || s == "for" || s == "while" || s == "return" || s == "nil"
+}
+
+pub fn vm_exec(code: [Instr], max_steps: u64) -> i64 fails { Overflow } {
+    let regs: [i64; 16] = [0i64; 16]
+    let pc: u64 = 0u64
+    let steps: u64 = 0u64
+    while pc < code.len() {
+        if steps >= max_steps { fail Overflow {} }
+        steps = steps + 1u64
+        let ins: Instr = code[pc]
+        let ra: u64 = ins.a.to_u64() & 15u64
+        let rb: u64 = ins.b.to_u64() & 15u64
+        if ins.op == OP_LOADI {
+            regs[ra] = ins.c.to_i64()
+            pc = pc + 1u64
+        } else if ins.op == OP_ADD {
+            regs[ra] = regs[rb] + regs[ins.c.to_u64() & 15u64]
+            pc = pc + 1u64
+        } else if ins.op == OP_SUB {
+            regs[ra] = regs[rb] - regs[ins.c.to_u64() & 15u64]
+            pc = pc + 1u64
+        } else if ins.op == OP_MUL {
+            regs[ra] = regs[rb] * regs[ins.c.to_u64() & 15u64]
+            pc = pc + 1u64
+        } else if ins.op == OP_JMP_IF_LT {
+            if regs[ra] < regs[rb] { pc = ins.c.to_u64() } else { pc = pc + 1u64 }
+        } else {
+            return regs[ra]
+        }
+    }
+    regs[0]
+}
+
+test "lua_vm_loop_and_keywords" {
+    assert is_lua_keyword("local") && is_lua_keyword("function") && !is_lua_keyword("ferro")
+    provide { Arena } {
+        // sum 1..=10 into r0: r0=0, r1=1, r2=11, r3=1; loop: r0+=r1; r1+=r3; if r1<r2 jmp 4; ret r0
+        let prog: [Instr] = std.slice.new<Instr>(8, Instr { op: OP_RET, a: 0u8, b: 0u8, c: 0i32 })
+        prog[0] = Instr { op: OP_LOADI, a: 0u8, b: 0u8, c: 0i32 }
+        prog[1] = Instr { op: OP_LOADI, a: 1u8, b: 0u8, c: 1i32 }
+        prog[2] = Instr { op: OP_LOADI, a: 2u8, b: 0u8, c: 11i32 }
+        prog[3] = Instr { op: OP_LOADI, a: 3u8, b: 0u8, c: 1i32 }
+        prog[4] = Instr { op: OP_ADD, a: 0u8, b: 0u8, c: 1i32 }
+        prog[5] = Instr { op: OP_ADD, a: 1u8, b: 1u8, c: 3i32 }
+        prog[6] = Instr { op: OP_JMP_IF_LT, a: 1u8, b: 2u8, c: 4i32 }
+        prog[7] = Instr { op: OP_RET, a: 0u8, b: 0u8, c: 0i32 }
+        assert (try { vm_exec(prog, 1000u64)? } catch { _ => 0i64 }) == 55i64
+    }
+}

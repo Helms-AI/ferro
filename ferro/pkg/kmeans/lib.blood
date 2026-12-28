@@ -1,0 +1,55 @@
+// Ferro pkg.kmeans: 2D Lloyd k-means clustering with assignment, centroid update & inertia.
+namespace pkg.kmeans;
+
+pub fn kmeans_2d_step(
+    px: [f64], py: [f64],
+    mut cx: [f64], mut cy: [f64],
+    mut labels: [u64],
+) -> f64 {
+    let n: u64 = px.len(); let k: u64 = cx.len()
+    let inertia: f64 = 0.0
+    for i in 0..n {
+        let best_c: u64 = 0u64
+        let dx0: f64 = px[i] - cx[0]; let dy0: f64 = py[i] - cy[0]
+        let best_d: f64 = dx0 * dx0 + dy0 * dy0
+        for c in 1..k {
+            let dx: f64 = px[i] - cx[c]; let dy: f64 = py[i] - cy[c]
+            let d: f64 = dx * dx + dy * dy
+            if d < best_d { best_d = d; best_c = c }
+        }
+        labels[i] = best_c
+        inertia = inertia + best_d
+    }
+    let sx: Vec<f64> = Vec.filled<f64>(k, 0.0)
+    let sy: Vec<f64> = Vec.filled<f64>(k, 0.0)
+    let cnt: Vec<u64> = Vec.filled<u64>(k, 0u64)
+    for i in 0..n {
+        let lbl: u64 = labels[i]
+        sx[lbl] = sx[lbl] + px[i]
+        sy[lbl] = sy[lbl] + py[i]
+        cnt[lbl] = cnt[lbl] + 1u64
+    }
+    for c in 0..k {
+        if cnt[c] > 0u64 {
+            cx[c] = sx[c] / cnt[c].to_f64()
+            cy[c] = sy[c] / cnt[c].to_f64()
+        }
+    }
+    inertia
+}
+
+test "kmeans_2d_cluster_convergence" {
+    provide { Arena } {
+        let px: [f64] = std.slice.new<f64>(6, 0.0)
+        let py: [f64] = std.slice.new<f64>(6, 0.0)
+        px[0] = 0.0; py[0] = 0.0; px[1] = 1.0; py[1] = 0.0; px[2] = 0.0; py[2] = 1.0
+        px[3] = 10.0; py[3] = 10.0; px[4] = 11.0; py[4] = 10.0; px[5] = 10.0; py[5] = 11.0
+        let cx: [f64] = std.slice.new<f64>(2, 0.0)
+        let cy: [f64] = std.slice.new<f64>(2, 0.0)
+        cx[0] = 2.0; cy[0] = 2.0; cx[1] = 8.0; cy[1] = 8.0
+        let labels: [u64] = std.slice.new<u64>(6, 0u64)
+        let i0: f64 = kmeans_2d_step(px, py, mut cx, mut cy, mut labels)
+        let i1: f64 = kmeans_2d_step(px, py, mut cx, mut cy, mut labels)
+        assert i1 <= i0 && labels[0] == labels[1] && labels[3] == labels[5] && labels[0] != labels[3]
+    }
+}

@@ -1,0 +1,44 @@
+// Ferro pkg.jni: JVM JNI method descriptor parser, primitive type tags & parameter arity counter.
+namespace pkg.jni;
+
+pub fn is_prim_sig(c: u8) -> bool {
+    c == 90u8 || c == 66u8 || c == 67u8 || c == 83u8 || c == 73u8 || c == 74u8 || c == 70u8 || c == 68u8
+}
+
+pub fn parse_method_arity(desc: str) -> u64 fails { Malformed } {
+    let n: u64 = desc.len()
+    if n < 3u64 || desc.byte(0u64) != 40u8 { fail Malformed {} }
+    let i: u64 = 1u64
+    let arity: u64 = 0u64
+    while i < n && desc.byte(i) != 41u8 {
+        while i < n && desc.byte(i) == 91u8 { i = i + 1u64 }
+        if i >= n { fail Malformed {} }
+        let c: u8 = desc.byte(i)
+        if is_prim_sig(c) {
+            i = i + 1u64
+            arity = arity + 1u64
+        } else if c == 76u8 {
+            i = i + 1u64
+            let s0: u64 = i
+            while i < n && desc.byte(i) != 59u8 { i = i + 1u64 }
+            if i >= n || i == s0 { fail Malformed {} }
+            i = i + 1u64
+            arity = arity + 1u64
+        } else {
+            fail Malformed {}
+        }
+    }
+    if i >= n || desc.byte(i) != 41u8 || i + 1u64 >= n { fail Malformed {} }
+    arity
+}
+
+pub fn is_void_return(desc: str) -> bool {
+    desc.len() >= 3u64 && desc.byte(desc.len() - 1u64) == 86u8
+}
+
+test "jni_descriptor_arity_and_return" {
+    assert (try { parse_method_arity("(I[Ljava/lang/String;J)V")? } catch { _ => 99u64 }) == 3u64
+    assert (try { parse_method_arity("()Z")? } catch { _ => 99u64 }) == 0u64
+    assert (try { parse_method_arity("bad")? } catch { _ => 99u64 }) == 99u64
+    assert is_void_return("(I)V") && !is_void_return("()I")
+}

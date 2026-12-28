@@ -1,0 +1,41 @@
+// Ferro pkg.binfmt: ELF64 / Mach-O 64 / WebAssembly binary header classifier & section alignment.
+namespace pkg.binfmt;
+
+pub const FMT_UNKNOWN: u8 = 0u8
+pub const FMT_ELF: u8 = 1u8
+pub const FMT_MACHO64: u8 = 2u8
+pub const FMT_WASM: u8 = 3u8
+pub const FMT_PE: u8 = 4u8
+
+pub fn detect_magic(buf: [u8]) -> u8 {
+    if buf.len() < 4u64 { return FMT_UNKNOWN }
+    let b0: u8 = buf[0]; let b1: u8 = buf[1]; let b2: u8 = buf[2]; let b3: u8 = buf[3]
+    if b0 == 0x7fu8 && b1 == 69u8 && b2 == 76u8 && b3 == 70u8 { return FMT_ELF }
+    if b0 == 0xcfu8 && b1 == 0xfau8 && b2 == 0xedu8 && b3 == 0xfeu8 { return FMT_MACHO64 }
+    if b0 == 0x00u8 && b1 == 97u8 && b2 == 115u8 && b3 == 109u8 { return FMT_WASM }
+    if b0 == 77u8 && b1 == 90u8 { return FMT_PE }
+    FMT_UNKNOWN
+}
+
+pub fn wasm_header() -> Bytes {
+    let out: Bytes = Bytes.with_capacity(8u64)
+    out.push_byte(0u8); out.push_byte(97u8); out.push_byte(115u8); out.push_byte(109u8)
+    out.push_byte(1u8); out.push_byte(0u8); out.push_byte(0u8); out.push_byte(0u8)
+    out
+}
+
+pub fn is_valid_wasm_v1(buf: [u8]) -> bool {
+    buf.len() >= 8u64 && detect_magic(buf) == FMT_WASM
+        && buf[4] == 1u8 && buf[5] == 0u8 && buf[6] == 0u8 && buf[7] == 0u8
+}
+
+test "binfmt_magic_detection" {
+    let w: Bytes = wasm_header()
+    assert detect_magic(w.view_of()) == FMT_WASM && is_valid_wasm_v1(w.view_of())
+    let elf: Bytes = Bytes.with_capacity(4u64)
+    elf.push_byte(0x7fu8); elf.push_byte(69u8); elf.push_byte(76u8); elf.push_byte(70u8)
+    assert detect_magic(elf.view_of()) == FMT_ELF
+    let mo: Bytes = Bytes.with_capacity(4u64)
+    mo.push_byte(0xcfu8); mo.push_byte(0xfau8); mo.push_byte(0xedu8); mo.push_byte(0xfeu8)
+    assert detect_magic(mo.view_of()) == FMT_MACHO64
+}

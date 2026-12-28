@@ -1,0 +1,64 @@
+// Ferro pkg.kv: LSM write-ahead log (WAL) + MemTable key-value store with tombstones & compaction.
+namespace pkg.kv;
+
+pub const OP_PUT: u8 = 1u8
+pub const OP_DEL: u8 = 2u8
+
+pub struct KvStore {
+    priv wal_op: Vec<u8>,
+    priv wal_key: Vec<u64>,
+    priv wal_val: Vec<u64>,
+}
+
+pub fn kv_new() -> KvStore {
+    KvStore { wal_op: Vec.new<u8>(), wal_key: Vec.new<u64>(), wal_val: Vec.new<u64>() }
+}
+
+pub fn kv_put(mut db: KvStore, key: u64, val: u64) {
+    db.wal_op.push(OP_PUT); db.wal_key.push(key); db.wal_val.push(val)
+}
+
+pub fn kv_delete(mut db: KvStore, key: u64) {
+    db.wal_op.push(OP_DEL); db.wal_key.push(key); db.wal_val.push(0u64)
+}
+
+pub fn kv_get(db: KvStore, key: u64) -> u64 fails { NotFound } {
+    let i: u64 = db.wal_op.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if db.wal_key[i] == key {
+            if db.wal_op[i] == OP_PUT { return db.wal_val[i] }
+            fail NotFound {}
+        }
+    }
+    fail NotFound {}
+}
+
+pub fn kv_wal_len(db: KvStore) -> u64 { db.wal_op.len() }
+
+pub fn kv_compact(db: KvStore) -> KvStore {
+    let out: KvStore = kv_new()
+    let seen: Vec<u64> = Vec.new<u64>()
+    let i: u64 = db.wal_op.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let k: u64 = db.wal_key[i]
+        let dup: bool = false
+        for j in 0..seen.len() { if seen[j] == k { dup = true; break } }
+        if !dup {
+            seen.push(k)
+            if db.wal_op[i] == OP_PUT { kv_put(mut out, k, db.wal_val[i]) }
+        }
+    }
+    out
+}
+
+test "kv_wal_put_delete_and_compact" {
+    let db: KvStore = kv_new()
+    kv_put(mut db, 1u64, 100u64); kv_put(mut db, 2u64, 200u64)
+    kv_put(mut db, 1u64, 150u64); kv_delete(mut db, 2u64)
+    assert (try { kv_get(db, 1u64)? } catch { _ => 0u64 }) == 150u64
+    assert (try { kv_get(db, 2u64)? } catch { _ => 99u64 }) == 99u64
+    let comp: KvStore = kv_compact(db)
+    assert kv_wal_len(comp) == 1u64 && (try { kv_get(comp, 1u64)? } catch { _ => 0u64 }) == 150u64
+}

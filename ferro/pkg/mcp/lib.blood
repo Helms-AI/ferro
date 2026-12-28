@@ -1,0 +1,49 @@
+// Ferro pkg.mcp: Model Context Protocol (MCP) Content-Length stdio framing & method dispatch.
+namespace pkg.mcp;
+
+pub const PROTOCOL_VERSION: str = "2025-03-26"
+pub const ROUTE_UNKNOWN: u8 = 0u8
+pub const ROUTE_INIT: u8 = 1u8
+pub const ROUTE_TOOLS_LIST: u8 = 2u8
+pub const ROUTE_TOOLS_CALL: u8 = 3u8
+pub const ROUTE_RESOURCES_LIST: u8 = 4u8
+
+pub fn route_method(method: str) -> u8 {
+    if method == "initialize" { ROUTE_INIT }
+    else if method == "tools/list" { ROUTE_TOOLS_LIST }
+    else if method == "tools/call" { ROUTE_TOOLS_CALL }
+    else if method == "resources/list" { ROUTE_RESOURCES_LIST }
+    else { ROUTE_UNKNOWN }
+}
+
+pub fn frame_stdio_message(json_body: str) -> str {
+    let out: str = "Content-Length: "
+    out.push_u64(json_body.len())
+    out.push("\r\n\r\n")
+    out.push(json_body)
+    out
+}
+
+pub fn parse_content_length(header: [u8]) -> u64 fails { Malformed } {
+    let pref: Bytes = std.bytes.from_str("Content-Length: ")
+    if header.len() < pref.len() { fail Malformed {} }
+    for i in 0..pref.len() { if header[i] != pref.byte(i) { fail Malformed {} } }
+    let p: u64 = pref.len()
+    let val: u64 = 0u64
+    let digits: u64 = 0u64
+    while p < header.len() && header[p] >= 48u8 && header[p] <= 57u8 {
+        val = val * 10u64 + (header[p] - 48u8).to_u64()
+        p = p + 1u64
+        digits = digits + 1u64
+    }
+    if digits == 0u64 { fail Malformed {} }
+    val
+}
+
+test "mcp_stdio_framing_and_routing" {
+    assert route_method("initialize") == ROUTE_INIT && route_method("tools/call") == ROUTE_TOOLS_CALL
+    let framed: str = frame_stdio_message("{\"jsonrpc\":\"2.0\",\"id\":1}")
+    let fb: Bytes = std.bytes.from_str(framed)
+    let cl: u64 = try { parse_content_length(fb.view_of())? } catch { _ => 0u64 }
+    assert cl == 24u64 && PROTOCOL_VERSION == "2025-03-26"
+}

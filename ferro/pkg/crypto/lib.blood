@@ -1,0 +1,49 @@
+// Ferro pkg.crypto: domain-separated BLAKE3 key derivation, XOR stream & constant-time MAC check.
+namespace pkg.crypto;
+
+pub fn derive_key(domain: [u8], ikm: [u8]) -> [u8; 32] {
+    let buf: Bytes = Bytes.with_capacity(domain.len() + 1u64 + ikm.len())
+    for i in 0..domain.len() { buf.push_byte(domain[i]) }
+    buf.push_byte(0u8)
+    for i in 0..ikm.len() { buf.push_byte(ikm[i]) }
+    std.hash.blake3(buf.view_of())
+}
+
+pub fn stream_xor(key: [u8; 32], nonce: u64, data: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(data.len())
+    let n: u64 = data.len()
+    let blk_idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let seed: Bytes = Bytes.with_capacity(48u64)
+        for k in 0..32u64 { seed.push_byte(key[k]) }
+        for b in 0..8u64 { seed.push_byte(((nonce >> (b * 8u64)) & 255u64).to_u8()) }
+        for b in 0..8u64 { seed.push_byte(((blk_idx >> (b * 8u64)) & 255u64).to_u8()) }
+        let ks: [u8; 32] = std.hash.blake3(seed.view_of())
+        let j: u64 = 0u64
+        while j < 32u64 && i < n {
+            out.push_byte((data[i].to_u64() ^ ks[j].to_u64()).to_u8())
+            j = j + 1u64
+            i = i + 1u64
+        }
+        blk_idx = blk_idx + 1u64
+    }
+    out
+}
+
+pub fn ct_eq_32(a: [u8; 32], b: [u8; 32]) -> bool {
+    let diff: u64 = 0u64
+    for i in 0..32u64 { diff = diff | (a[i].to_u64() ^ b[i].to_u64()) }
+    diff == 0u64
+}
+
+test "pkg_crypto_kdf_and_stream_roundtrip" {
+    let k1: [u8; 32] = derive_key(std.bytes.from_str("ferro.enc.v1").view_of(), std.bytes.from_str("secret").view_of())
+    let k2: [u8; 32] = derive_key(std.bytes.from_str("ferro.mac.v1").view_of(), std.bytes.from_str("secret").view_of())
+    assert !ct_eq_32(k1, k2) && ct_eq_32(k1, k1)
+    let pt: Bytes = std.bytes.from_str("Ferro zero-overhead encrypted payload message!")
+    let ct: Bytes = stream_xor(k1, 42u64, pt.view_of())
+    assert !std.bytes.eq(pt.view_of(), ct.view_of())
+    let dec: Bytes = stream_xor(k1, 42u64, ct.view_of())
+    assert std.bytes.eq(pt.view_of(), dec.view_of())
+}

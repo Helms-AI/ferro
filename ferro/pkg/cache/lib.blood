@@ -1,0 +1,84 @@
+// Ferro pkg.cache: capacity-bounded LRU cache with recency promotion & hit/miss telemetry.
+namespace pkg.cache;
+
+pub struct LruCache {
+    priv keys: Vec<u64>,
+    priv vals: Vec<u64>,
+    priv cap: u64,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+pub fn lru_new(cap: u64) -> LruCache requires cap > 0u64 {
+    LruCache { keys: Vec.with_capacity<u64>(cap), vals: Vec.with_capacity<u64>(cap), cap: cap, hits: 0u64, misses: 0u64 }
+}
+
+pub fn lru_len(c: LruCache) -> u64 { c.keys.len() }
+
+fn promote(mut c: LruCache, idx: u64) {
+    let k: u64 = c.keys[idx]; let v: u64 = c.vals[idx]
+    let i: u64 = idx
+    while i + 1u64 < c.keys.len() {
+        c.keys[i] = c.keys[i + 1u64]; c.vals[i] = c.vals[i + 1u64]
+        i = i + 1u64
+    }
+    let last: u64 = c.keys.len() - 1u64
+    c.keys[last] = k; c.vals[last] = v
+}
+
+pub fn lru_get(mut c: LruCache, key: u64) -> u64 fails { NotFound } {
+    for i in 0..c.keys.len() {
+        if c.keys[i] == key {
+            let v: u64 = c.vals[i]
+            let k: u64 = c.keys[i]
+            let j: u64 = i
+            while j + 1u64 < c.keys.len() {
+                c.keys[j] = c.keys[j + 1u64]; c.vals[j] = c.vals[j + 1u64]
+                j = j + 1u64
+            }
+            let last: u64 = c.keys.len() - 1u64
+            c.keys[last] = k; c.vals[last] = v
+            c.hits = c.hits + 1u64
+            return v
+        }
+    }
+    c.misses = c.misses + 1u64
+    fail NotFound {}
+}
+
+pub fn lru_put(mut c: LruCache, key: u64, val: u64) {
+    for i in 0..c.keys.len() {
+        if c.keys[i] == key {
+            c.vals[i] = val
+            let j: u64 = i
+            while j + 1u64 < c.keys.len() {
+                c.keys[j] = c.keys[j + 1u64]; c.vals[j] = c.vals[j + 1u64]
+                j = j + 1u64
+            }
+            let last: u64 = c.keys.len() - 1u64
+            c.keys[last] = key; c.vals[last] = val
+            return
+        }
+    }
+    if c.keys.len() == c.cap {
+        let j: u64 = 0u64
+        while j + 1u64 < c.keys.len() {
+            c.keys[j] = c.keys[j + 1u64]; c.vals[j] = c.vals[j + 1u64]
+            j = j + 1u64
+        }
+        let last: u64 = c.keys.len() - 1u64
+        c.keys[last] = key; c.vals[last] = val
+    } else {
+        c.keys.push(key); c.vals.push(val)
+    }
+}
+
+test "cache_lru_eviction_and_promotion" {
+    let c: LruCache = lru_new(2u64)
+    lru_put(mut c, 1u64, 10u64); lru_put(mut c, 2u64, 20u64)
+    assert (try { lru_get(mut c, 1u64)? } catch { _ => 0u64 }) == 10u64
+    lru_put(mut c, 3u64, 30u64)
+    assert (try { lru_get(mut c, 2u64)? } catch { _ => 99u64 }) == 99u64
+    assert (try { lru_get(mut c, 1u64)? } catch { _ => 0u64 }) == 10u64
+    assert lru_len(c) == 2u64 && c.hits == 2u64 && c.misses == 1u64
+}

@@ -1,0 +1,49 @@
+// Ferro pkg.abi: SysV/AAPCS64 struct layout, register classification & ABI fingerprint.
+namespace pkg.abi;
+
+pub const REG_GP: u8 = 0u8
+pub const REG_FP: u8 = 1u8
+pub const REG_MEM: u8 = 2u8
+
+@derive(Copy)
+pub struct AbiField { pub size: u64, pub align: u64, pub is_float: bool }
+
+@derive(Copy)
+pub struct AbiLayout { pub size: u64, pub align: u64, pub reg_class: u8, pub hash: u64 }
+
+@overflow(wrap)
+fn align_up(n: u64, a: u64) -> u64 { let m: u64 = a - 1u64; (n + m) & (0xffffffffffffffffu64 ^ m) }
+
+@overflow(wrap)
+pub fn compute_c_layout(fields: [AbiField]) -> AbiLayout {
+    let off: u64 = 0u64
+    let max_a: u64 = 1u64
+    let all_fp: bool = fields.len() > 0u64
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..fields.len() {
+        let f: AbiField = fields[i]
+        let a: u64 = if f.align > 0u64 { f.align } else { 1u64 }
+        if a > max_a { max_a = a }
+        off = align_up(off, a)
+        h = (h ^ off ^ (f.size << 16u64) ^ (if f.is_float { 1u64 } else { 0u64 })) * 0x100000001b3u64
+        off = off + f.size
+        if !f.is_float { all_fp = false }
+    }
+    let total: u64 = align_up(off, max_a)
+    let rcls: u8 = if total > 16u64 { REG_MEM } else if all_fp { REG_FP } else { REG_GP }
+    AbiLayout { size: total, align: max_a, reg_class: rcls, hash: h }
+}
+
+test "abi_c_layout_and_reg_class" {
+    provide { Arena } {
+        let fs: [AbiField] = std.slice.new<AbiField>(3, AbiField { size: 0, align: 1, is_float: false })
+        fs[0] = AbiField { size: 1, align: 1, is_float: false }
+        fs[1] = AbiField { size: 4, align: 4, is_float: false }
+        fs[2] = AbiField { size: 8, align: 8, is_float: false }
+        let l: AbiLayout = compute_c_layout(fs)
+        assert l.size == 16u64 && l.align == 8u64 && l.reg_class == REG_GP
+        let fps: [AbiField] = std.slice.new<AbiField>(2, AbiField { size: 8, align: 8, is_float: true })
+        let fl: AbiLayout = compute_c_layout(fps)
+        assert fl.size == 16u64 && fl.reg_class == REG_FP && fl.hash != l.hash
+    }
+}

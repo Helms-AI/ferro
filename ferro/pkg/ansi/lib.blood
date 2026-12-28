@@ -1,0 +1,43 @@
+// Ferro pkg.ansi: ANSI SGR escape formatting, CSI stripping & visible terminal width.
+namespace pkg.ansi;
+
+pub fn sgr_fg(code: u64) -> str {
+    let out: str = "\x1b[38;5;"
+    out.push_u64(code)
+    out.push("m")
+    out
+}
+
+pub fn sgr_reset() -> str { "\x1b[0m" }
+pub fn sgr_bold() -> str { "\x1b[1m" }
+
+pub fn strip_ansi_bytes(src: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len())
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        if src[i] == 27u8 && i + 1u64 < n && src[i + 1u64] == 91u8 {
+            i = i + 2u64
+            while i < n && (src[i] < 64u8 || src[i] > 126u8) { i = i + 1u64 }
+            if i < n { i = i + 1u64 }
+        } else {
+            out.push_byte(src[i])
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+pub fn visible_width(src: [u8]) -> u64 { strip_ansi_bytes(src).len() }
+
+test "ansi_sgr_strip_and_width" {
+    let s: str = ""
+    s.push(sgr_bold())
+    s.push(sgr_fg(196u64))
+    s.push("ferro")
+    s.push(sgr_reset())
+    let bs: Bytes = std.bytes.from_str(s)
+    let clean: Bytes = strip_ansi_bytes(bs.view_of())
+    assert visible_width(bs.view_of()) == 5u64
+    assert std.bytes.eq(clean.view_of(), std.bytes.from_str("ferro").view_of())
+}

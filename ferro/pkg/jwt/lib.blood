@@ -1,0 +1,96 @@
+// Ferro pkg.jwt: RFC 7519 JWT Base64URL codec & HS256 HMAC-SHA256 signing/verification.
+namespace pkg.jwt;
+
+fn b64url_char(v: u64) -> u8 {
+    if v < 26u64 { (65u64 + v).to_u8() }
+    else if v < 52u64 { (97u64 + (v - 26u64)).to_u8() }
+    else if v < 62u64 { (48u64 + (v - 52u64)).to_u8() }
+    else if v == 62u64 { 45u8 }
+    else { 95u8 }
+}
+
+pub fn base64url_encode(src: [u8]) -> Bytes {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity((n * 4u64) / 3u64 + 4u64)
+    let i: u64 = 0u64
+    while i + 3u64 <= n {
+        let v: u64 = (src[i].to_u64() << 16u64) | (src[i + 1u64].to_u64() << 8u64) | src[i + 2u64].to_u64()
+        out.push_byte(b64url_char((v >> 18u64) & 63u64))
+        out.push_byte(b64url_char((v >> 12u64) & 63u64))
+        out.push_byte(b64url_char((v >> 6u64) & 63u64))
+        out.push_byte(b64url_char(v & 63u64))
+        i = i + 3u64
+    }
+    let rem: u64 = n - i
+    if rem == 1u64 {
+        let v: u64 = src[i].to_u64() << 16u64
+        out.push_byte(b64url_char((v >> 18u64) & 63u64))
+        out.push_byte(b64url_char((v >> 12u64) & 63u64))
+    } else if rem == 2u64 {
+        let v: u64 = (src[i].to_u64() << 16u64) | (src[i + 1u64].to_u64() << 8u64)
+        out.push_byte(b64url_char((v >> 18u64) & 63u64))
+        out.push_byte(b64url_char((v >> 12u64) & 63u64))
+        out.push_byte(b64url_char((v >> 6u64) & 63u64))
+    }
+    out
+}
+
+fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
+    let kblk: [u8; 64] = [0u8; 64]
+    for i in 0..key.len() { if i < 64u64 { kblk[i] = key[i] } }
+    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
+    for i in 0..64u64 { inner.push_byte((kblk[i].to_u64() ^ 0x36u64).to_u8()) }
+    for i in 0..msg.len() { inner.push_byte(msg[i]) }
+    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
+    let outer: Bytes = Bytes.with_capacity(96u64)
+    for i in 0..64u64 { outer.push_byte((kblk[i].to_u64() ^ 0x5cu64).to_u8()) }
+    for i in 0..32u64 { outer.push_byte(ih[i]) }
+    std.hash.sha256(outer.view_of())
+}
+
+pub fn sign_hs256(header_json: [u8], payload_json: [u8], secret: [u8]) -> Bytes {
+    let h64: Bytes = base64url_encode(header_json)
+    let p64: Bytes = base64url_encode(payload_json)
+    let input: Bytes = Bytes.with_capacity(h64.len() + 1u64 + p64.len())
+    for i in 0..h64.len() { input.push_byte(h64.byte(i)) }
+    input.push_byte(46u8)
+    for i in 0..p64.len() { input.push_byte(p64.byte(i)) }
+    let mac: [u8; 32] = hmac_sha256(secret, input.view_of())
+    let mac_b: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { mac_b.push_byte(mac[i]) }
+    let s64: Bytes = base64url_encode(mac_b.view_of())
+    let tok: Bytes = Bytes.with_capacity(input.len() + 1u64 + s64.len())
+    for i in 0..input.len() { tok.push_byte(input.byte(i)) }
+    tok.push_byte(46u8)
+    for i in 0..s64.len() { tok.push_byte(s64.byte(i)) }
+    tok
+}
+
+pub fn verify_hs256(token: [u8], secret: [u8]) -> bool {
+    let d1: u64 = token.len(); let d2: u64 = token.len()
+    for i in 0..token.len() {
+        if token[i] == 46u8 {
+            if d1 == token.len() { d1 = i } else if d2 == token.len() { d2 = i } else { return false }
+        }
+    }
+    if d1 == token.len() || d2 == token.len() { return false }
+    let signing_in: Bytes = Bytes.with_capacity(d2)
+    for i in 0..d2 { signing_in.push_byte(token[i]) }
+    let mac: [u8; 32] = hmac_sha256(secret, signing_in.view_of())
+    let mac_b: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { mac_b.push_byte(mac[i]) }
+    let exp_s64: Bytes = base64url_encode(mac_b.view_of())
+    if token.len() - (d2 + 1u64) != exp_s64.len() { return false }
+    let diff: u64 = 0u64
+    for i in 0..exp_s64.len() { diff = diff | (token[d2 + 1u64 + i].to_u64() ^ exp_s64.byte(i).to_u64()) }
+    diff == 0u64
+}
+
+test "jwt_hs256_sign_and_verify" {
+    let hdr: Bytes = std.bytes.from_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+    let pay: Bytes = std.bytes.from_str("{\"sub\":\"ferro\"}")
+    let sec: Bytes = std.bytes.from_str("super-secret-key")
+    let tok: Bytes = sign_hs256(hdr.view_of(), pay.view_of(), sec.view_of())
+    assert verify_hs256(tok.view_of(), sec.view_of())
+    assert !verify_hs256(tok.view_of(), std.bytes.from_str("wrong-key").view_of())
+}

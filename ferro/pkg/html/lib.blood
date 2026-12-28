@@ -1,0 +1,55 @@
+// Ferro pkg.html: HTML5 entity escaping, tag stripping & element counter.
+namespace pkg.html;
+
+pub fn escape_html_bytes(src: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len() + 16u64)
+    for i in 0..src.len() {
+        let c: u8 = src[i]
+        if c == 38u8 {
+            let e: Bytes = std.bytes.from_str("&amp;")
+            for j in 0..e.len() { out.push_byte(e.byte(j)) }
+        } else if c == 60u8 {
+            let e: Bytes = std.bytes.from_str("&lt;")
+            for j in 0..e.len() { out.push_byte(e.byte(j)) }
+        } else if c == 62u8 {
+            let e: Bytes = std.bytes.from_str("&gt;")
+            for j in 0..e.len() { out.push_byte(e.byte(j)) }
+        } else if c == 34u8 {
+            let e: Bytes = std.bytes.from_str("&quot;")
+            for j in 0..e.len() { out.push_byte(e.byte(j)) }
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out
+}
+
+pub fn strip_tags(src: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len())
+    let in_tag: bool = false
+    for i in 0..src.len() {
+        let c: u8 = src[i]
+        if c == 60u8 { in_tag = true }
+        else if c == 62u8 { in_tag = false }
+        else if !in_tag { out.push_byte(c) }
+    }
+    out
+}
+
+pub fn count_open_tags(src: [u8]) -> u64 {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 1u64 < src.len() {
+        if src[i] == 60u8 && src[i + 1u64] != 47u8 && src[i + 1u64] != 33u8 { count = count + 1u64 }
+        i = i + 1u64
+    }
+    count
+}
+
+test "html_escape_and_strip_tags" {
+    let raw: Bytes = std.bytes.from_str("<a href=\"x\">a&b</a>")
+    let esc: Bytes = escape_html_bytes(raw.view_of())
+    assert std.bytes.eq(esc.view_of(), std.bytes.from_str("&lt;a href=&quot;x&quot;&gt;a&amp;b&lt;/a&gt;").view_of())
+    let txt: Bytes = strip_tags(raw.view_of())
+    assert std.bytes.eq(txt.view_of(), std.bytes.from_str("a&b").view_of()) && count_open_tags(raw.view_of()) == 1u64
+}

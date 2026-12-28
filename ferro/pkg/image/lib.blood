@@ -1,0 +1,60 @@
+// Ferro pkg.image: RGB image buffer, grayscale luminance conversion, nearest-neighbor resize & PPM P6 encoder.
+namespace pkg.image;
+
+pub struct RgbImage {
+    pub width: u64,
+    pub height: u64,
+    pub data: Bytes,
+}
+
+pub fn img_new(w: u64, h: u64, r: u8, g: u8, b: u8) -> RgbImage {
+    let buf: Bytes = Bytes.with_capacity(w * h * 3u64)
+    for _i in 0..(w * h) { buf.push_byte(r); buf.push_byte(g); buf.push_byte(b) }
+    RgbImage { width: w, height: h, data: buf }
+}
+
+pub fn to_grayscale(img: RgbImage) -> Bytes {
+    let n: u64 = img.width * img.height
+    let out: Bytes = Bytes.with_capacity(n)
+    for i in 0..n {
+        let o: u64 = i * 3u64
+        let luma: u64 = (77u64 * img.data.byte(o).to_u64() + 150u64 * img.data.byte(o + 1u64).to_u64() + 29u64 * img.data.byte(o + 2u64).to_u64()) >> 8u64
+        out.push_byte(luma.to_u8())
+    }
+    out
+}
+
+pub fn resize_nearest(img: RgbImage, nw: u64, nh: u64) -> RgbImage requires nw > 0u64 && nh > 0u64 {
+    let out: Bytes = Bytes.with_capacity(nw * nh * 3u64)
+    for y in 0..nh {
+        let sy: u64 = (y * img.height) / nh
+        for x in 0..nw {
+            let sx: u64 = (x * img.width) / nw
+            let o: u64 = (sy * img.width + sx) * 3u64
+            out.push_byte(img.data.byte(o))
+            out.push_byte(img.data.byte(o + 1u64))
+            out.push_byte(img.data.byte(o + 2u64))
+        }
+    }
+    RgbImage { width: nw, height: nh, data: out }
+}
+
+pub fn encode_ppm(img: RgbImage) -> Bytes {
+    let hdr: str = "P6\n"
+    hdr.push_u64(img.width); hdr.push(" "); hdr.push_u64(img.height); hdr.push("\n255\n")
+    let hb: Bytes = std.bytes.from_str(hdr)
+    let out: Bytes = Bytes.with_capacity(hb.len() + img.data.len())
+    for i in 0..hb.len() { out.push_byte(hb.byte(i)) }
+    for i in 0..img.data.len() { out.push_byte(img.data.byte(i)) }
+    out
+}
+
+test "image_grayscale_resize_and_ppm" {
+    let im: RgbImage = img_new(4u64, 4u64, 200u8, 100u8, 50u8)
+    let gray: Bytes = to_grayscale(im)
+    assert gray.len() == 16u64 && gray.byte(0u64) == 124u8
+    let small: RgbImage = resize_nearest(im, 2u64, 2u64)
+    assert small.data.len() == 12u64 && small.data.byte(0u64) == 200u8
+    let ppm: Bytes = encode_ppm(small)
+    assert ppm.byte(0u64) == 80u8 && ppm.byte(1u64) == 54u8 && ppm.len() == 23u64
+}
