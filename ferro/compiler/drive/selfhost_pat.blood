@@ -5,6 +5,7 @@ namespace compiler.selfhost;
 // ---- LIFO Defer Execution ----
 
 pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
+    let sv_mv: u64 = c.moved_mask
     let i: u64 = c.defers.len()
     while i > 0u64 {
         i = i - 1u64
@@ -38,6 +39,7 @@ pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
             c.terminated = saved_term
         }
     }
+    c.moved_mask = sv_mv
 }
 
 // ---- Option / Result / Enum Construction Helpers ----
@@ -113,6 +115,9 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
     let ev: EnumVarInfo = c.enum_vars[var_i]
     let ety: u32 = TY_ENUM_BASE + enum_idx
     if en.payload_bytes == 0u32 {
+        if peek_kind(mut c) == TK_LBRACE && peek_kind_at(mut c, 1u64) == TK_RBRACE {
+            let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+        }
         return emit_int_const(mut c, ev.tag.to_u64(), ety)
     }
     let ets: str = llvm_ty_str(mut c, ety)
@@ -182,6 +187,7 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
                     let li: i64 = find_local_idx(mut c, fnm.start, fnm.end)
                     if li >= 0i64 {
                         let loc: LocalInfo = c.locals[li.to_u64()]
+                        if is_local_moved(c.moved_mask, li.to_u64()) { record_err_tok(mut c, "use of moved local", fnm) }
                         load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, addr_kind: if loc.is_ref { 2u8 } else { 0u8 } })
                     } else {
                         emit_int_const(mut c, 0u64, TY_U64)
@@ -212,7 +218,39 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
     Val { reg: lr, ty: ety, elem: TY_VOID }
 }
 
-// ---- Unified Pattern Matcher ----
+// ---- Unified Pattern Matcher & Exhaustiveness ----
+
+@derive(Copy)
+pub struct PatCover { pub mask: u64, pub is_wild: bool }
+
+pub fn pat_domain_bits(mut c: Compiler, ty: u32) -> u32 {
+    if ty == TY_BOOL || ty == TY_CONNECT_START || is_result_ty(ty) { return 2u32 }
+    if is_option_ty(ty) {
+        let oi: OptionInfo = c.options[(ty - TY_OPTION_BASE).to_u64()]
+        return if is_result_ty(oi.inner) { 3u32 } else { 2u32 }
+    }
+    if is_enum_ty(ty) {
+        let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]
+        return if en.var_count < 64u32 { en.var_count } else { 0u32 }
+    }
+    if is_tuple_ty(ty) {
+        let ti: TupleInfo = c.tuples[(ty - TY_TUPLE_BASE).to_u64()]
+        if ti.count == 2u32 {
+            let b0: u32 = pat_domain_bits(mut c, c.tuple_elems[ti.start.to_u64()].ty)
+            let b1: u32 = pat_domain_bits(mut c, c.tuple_elems[ti.start.to_u64() + 1u64].ty)
+            if b0 > 0u32 && b1 > 0u32 && (b0 * b1) <= 63u32 { return b0 * b1 }
+        }
+    }
+    0u32
+}
+
+pub fn pat_covers_all(mut c: Compiler, ty: u32, pc: PatCover) -> bool {
+    if pc.is_wild { return true }
+    let bits: u32 = pat_domain_bits(mut c, ty)
+    if bits == 0u32 { return false }
+    let full: u64 = (1u64 << bits.to_u64()) - 1u64
+    (pc.mask & full) == full
+}
 
 pub fn bind_val_local(mut c: Compiler, nm: LexTok, v: Val) {
     if src_eq_lit(c.src, nm.start, nm.end, "_") { return () }
@@ -221,17 +259,18 @@ pub fn bind_val_local(mut c: Compiler, nm: LexTok, v: Val) {
     c.fn_body.push("  store "); c.fn_body.push(ts)
     c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64())
     c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
+    clear_moved(mut c, c.locals.len())
     c.locals.push(LocalInfo { name_s: nm.start, name_e: nm.end, slot: slot, ty: v.ty, elem: v.elem, is_ref: false })
 }
 
-pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fail_lbl: u32) {
+pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fail_lbl: u32) -> PatCover {
     let ei: u32 = subj.ty - TY_ENUM_BASE
     let en: EnumInfo = c.enums[ei.to_u64()]
     let evi: i64 = find_enum_var(mut c, ei, vt.start, vt.end)
     if evi < 0i64 {
         record_err_tok(mut c, "unknown enum variant in pattern", vt)
         c.fn_body.push("  br label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
-        return ()
+        return PatCover { mask: 0u64, is_wild: false }
     }
     let ev: EnumVarInfo = c.enum_vars[evi.to_u64()]
     let tag_r: u32 = if en.payload_bytes == 0u32 {
@@ -248,6 +287,7 @@ pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fa
     c.fn_body.push("  %v"); c.fn_body.push_u64(cmp.to_u64())
     c.fn_body.push(" = icmp eq i32 %v"); c.fn_body.push_u64(tag_r.to_u64())
     c.fn_body.push(", "); c.fn_body.push_u64(ev.tag.to_u64()); c.fn_body.push("\n")
+    let all_irref: bool = true
     if ev.field_count > 0u32 && (peek_kind(mut c) == TK_LPAREN || peek_kind(mut c) == TK_LBRACE) {
         let l_pay: u32 = fresh_lbl(mut c)
         c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
@@ -277,7 +317,8 @@ pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fa
                 c.fn_body.push(" = load "); c.fn_body.push(fts)
                 c.fn_body.push(", ptr %v"); c.fn_body.push_u64(fp.to_u64()); c.fn_body.push(", align 8\n")
                 let nxt_ok: u32 = fresh_lbl(mut c)
-                emit_or_pat(mut c, Val { reg: fv_r, ty: fld.ty, elem: fld.elem }, nxt_ok, fail_lbl)
+                let fc: PatCover = emit_or_pat(mut c, Val { reg: fv_r, ty: fld.ty, elem: fld.elem }, nxt_ok, fail_lbl)
+                if !pat_covers_all(mut c, fld.ty, fc) { all_irref = false }
                 c.fn_body.push("L"); c.fn_body.push_u64(nxt_ok.to_u64()); c.fn_body.push(":\n")
                 j = j + 1u64
                 let _ = eat_kind(mut c, TK_COMMA)
@@ -310,7 +351,8 @@ pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fa
                     let fv_val: Val = Val { reg: fv_r, ty: fld.ty, elem: fld.elem }
                     if has_sub {
                         let nxt_ok: u32 = fresh_lbl(mut c)
-                        emit_or_pat(mut c, fv_val, nxt_ok, fail_lbl)
+                        let fc: PatCover = emit_or_pat(mut c, fv_val, nxt_ok, fail_lbl)
+                        if !pat_covers_all(mut c, fld.ty, fc) { all_irref = false }
                         c.fn_body.push("L"); c.fn_body.push_u64(nxt_ok.to_u64()); c.fn_body.push(":\n")
                     } else {
                         bind_val_local(mut c, fnm, fv_val)
@@ -332,9 +374,11 @@ pub fn emit_enum_var_pat(mut c: Compiler, subj: Val, vt: LexTok, ok_lbl: u32, fa
         c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
         c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
     }
+    let bm: u64 = if all_irref && ev.tag < 64u32 { 1u64 << ev.tag.to_u64() } else { 0u64 }
+    PatCover { mask: bm, is_wild: false }
 }
 
-pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
+pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) -> PatCover {
     let _ = eat_kind(mut c, TK_MOVE)
     let k: u8 = peek_kind(mut c)
     // Tuple pattern: (p0, p1, ...)
@@ -342,6 +386,9 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
         let _ = bump_tok(mut c)
         let ti: TupleInfo = c.tuples[(subj.ty - TY_TUPLE_BASE).to_u64()]
         let tts: str = llvm_ty_str(mut c, subj.ty)
+        let all_wild: bool = true
+        let c0: PatCover = PatCover { mask: 0u64, is_wild: false }
+        let c1: PatCover = PatCover { mask: 0u64, is_wild: false }
         let j: u64 = 0u64
         while j < ti.count.to_u64() && peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
             let el: TypeSpec = c.tuple_elems[ti.start.to_u64() + j]
@@ -352,7 +399,9 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
             c.fn_body.push(", "); c.fn_body.push_u64(j); c.fn_body.push("\n")
             let sub_v: Val = Val { reg: er, ty: el.ty, elem: el.elem }
             let next_ok: u32 = if j + 1u64 < ti.count.to_u64() { fresh_lbl(mut c) } else { ok_lbl }
-            emit_or_pat(mut c, sub_v, next_ok, fail_lbl)
+            let ec: PatCover = emit_or_pat(mut c, sub_v, next_ok, fail_lbl)
+            if !pat_covers_all(mut c, el.ty, ec) { all_wild = false }
+            if j == 0u64 { c0 = ec } else if j == 1u64 { c1 = ec }
             if j + 1u64 < ti.count.to_u64() {
                 c.fn_body.push("L"); c.fn_body.push_u64(next_ok.to_u64()); c.fn_body.push(":\n")
             }
@@ -360,7 +409,23 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
             j = j + 1u64
         }
         let _ = eat_kind(mut c, TK_RPAREN)
-        return ()
+        if all_wild { return PatCover { mask: 0u64, is_wild: true } }
+        if ti.count == 2u32 {
+            let b0: u32 = pat_domain_bits(mut c, c.tuple_elems[ti.start.to_u64()].ty)
+            let b1: u32 = pat_domain_bits(mut c, c.tuple_elems[ti.start.to_u64() + 1u64].ty)
+            if b0 > 0u32 && b1 > 0u32 && (b0 * b1) <= 63u32 {
+                let m0: u64 = if c0.is_wild { (1u64 << b0.to_u64()) - 1u64 } else { c0.mask }
+                let m1: u64 = if c1.is_wild { (1u64 << b1.to_u64()) - 1u64 } else { c1.mask }
+                let prod: u64 = 0u64
+                let i0: u64 = 0u64
+                while i0 < b0.to_u64() {
+                    if (m0 & (1u64 << i0)) != 0u64 { prod = prod | (m1 << (i0 * b1.to_u64())) }
+                    i0 = i0 + 1u64
+                }
+                return PatCover { mask: prod, is_wild: false }
+            }
+        }
+        return PatCover { mask: 0u64, is_wild: false }
     }
     // Contextual .Some(p) / .None / .Ok(p) / .Err(p)
     if k == TK_DOT {
@@ -388,20 +453,27 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                 c.fn_body.push("  %v"); c.fn_body.push_u64(vr.to_u64())
                 c.fn_body.push(" = extractvalue "); c.fn_body.push(ots)
                 c.fn_body.push(" %v"); c.fn_body.push_u64(subj.reg.to_u64()); c.fn_body.push(", 1\n")
-                emit_or_pat(mut c, Val { reg: vr, ty: oi.inner, elem: oi.inner_elem }, ok_lbl, fail_lbl)
+                let ic: PatCover = emit_or_pat(mut c, Val { reg: vr, ty: oi.inner, elem: oi.inner_elem }, ok_lbl, fail_lbl)
                 let _ = eat_kind(mut c, TK_RPAREN)
+                if is_result_ty(oi.inner) {
+                    let bm: u64 = if ic.is_wild { 6u64 } else { (ic.mask & 3u64) << 1u64 }
+                    return PatCover { mask: bm, is_wild: false }
+                }
+                return PatCover { mask: if pat_covers_all(mut c, oi.inner, ic) { 2u64 } else { 0u64 }, is_wild: false }
             } else {
                 c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
             }
-            return ()
+            let bm: u64 = if want_tag == 0u64 { 1u64 } else if is_result_ty(oi.inner) { 6u64 } else { 2u64 }
+            return PatCover { mask: bm, is_wild: false }
         }
         if is_result_ty(subj.ty) {
             let ri: ResultInfo = c.results[(subj.ty - TY_RESULT_BASE).to_u64()]
             let rts: str = llvm_ty_str(mut c, subj.ty)
             let is_err: bool = src_eq_lit(c.src, vt.start, vt.end, "Err")
             let want_tag: u64 = if is_err { 1u64 } else { 0u64 }
+            let bit: u64 = if is_err { 2u64 } else { 1u64 }
             let tr: u32 = fresh_reg(mut c)
             let cmp: u32 = fresh_reg(mut c)
             c.fn_body.push("  %v"); c.fn_body.push_u64(tr.to_u64())
@@ -424,22 +496,22 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                 c.fn_body.push(" = extractvalue "); c.fn_body.push(rts)
                 c.fn_body.push(" %v"); c.fn_body.push_u64(subj.reg.to_u64())
                 c.fn_body.push(", "); c.fn_body.push_u64(fidx); c.fn_body.push("\n")
-                emit_or_pat(mut c, Val { reg: vr, ty: fty, elem: fel }, ok_lbl, fail_lbl)
+                let ic: PatCover = emit_or_pat(mut c, Val { reg: vr, ty: fty, elem: fel }, ok_lbl, fail_lbl)
                 let _ = eat_kind(mut c, TK_RPAREN)
+                return PatCover { mask: if pat_covers_all(mut c, fty, ic) { bit } else { 0u64 }, is_wild: false }
             } else {
                 c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
             }
-            return ()
+            return PatCover { mask: bit, is_wild: false }
         }
         if is_enum_ty(subj.ty) {
-            emit_enum_var_pat(mut c, subj, vt, ok_lbl, fail_lbl)
-            return ()
+            return emit_enum_var_pat(mut c, subj, vt, ok_lbl, fail_lbl)
         }
         record_err_tok(mut c, "unknown contextual pattern", vt)
         c.fn_body.push("  br label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
-        return ()
+        return PatCover { mask: 0u64, is_wild: false }
     }
     // Literal int / true / false / char / negative int
     if k == TK_INT || k == TK_TRUE || k == TK_FALSE || k == TK_CHAR || k == TK_MINUS {
@@ -453,13 +525,16 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
         c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
         c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
         c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
-        return ()
+        if subj.ty == TY_BOOL && (k == TK_TRUE || k == TK_FALSE) {
+            return PatCover { mask: if k == TK_TRUE { 1u64 } else { 2u64 }, is_wild: false }
+        }
+        return PatCover { mask: 0u64, is_wild: false }
     }
     if k == TK_IDENT {
         let t: LexTok = bump_tok(mut c)
         if src_eq_lit(c.src, t.start, t.end, "_") {
             c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
-            return ()
+            return PatCover { mask: 0u64, is_wild: true }
         }
         // Qualified enum variant / TcpConnectStart / IoKind: [ns.]EnumName.Var[(...) | { ... }]
         if peek_kind(mut c) == TK_DOT {
@@ -501,7 +576,7 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                     c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
                     c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
                 }
-                return ()
+                return PatCover { mask: 1u64 << want_tag, is_wild: false }
             }
             if subj.ty == TY_I32 {
                 if src_eq_lit(c.src, vt.start, vt.end, "IoError") && eat_kind(mut c, TK_LBRACE) {
@@ -534,7 +609,7 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                     } else {
                         c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
                     }
-                    return ()
+                    return PatCover { mask: 0u64, is_wild: !matched_kind }
                 }
                 let want_e: u64 = if src_eq_lit(c.src, vt.start, vt.end, "WouldBlock") { 35u64 }
                     else if src_eq_lit(c.src, vt.start, vt.end, "Interrupted") { 4u64 }
@@ -551,39 +626,41 @@ pub fn emit_single_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
                 c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(cmp.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(ok_lbl.to_u64())
                 c.fn_body.push(", label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
-                return ()
+                return PatCover { mask: 0u64, is_wild: false }
             }
             if is_enum_ty(subj.ty) {
-                emit_enum_var_pat(mut c, subj, vt, ok_lbl, fail_lbl)
-                return ()
+                return emit_enum_var_pat(mut c, subj, vt, ok_lbl, fail_lbl)
             }
         }
         // Bare variable binding
         bind_val_local(mut c, t, subj)
         c.fn_body.push("  br label %L"); c.fn_body.push_u64(ok_lbl.to_u64()); c.fn_body.push("\n")
-        return ()
+        return PatCover { mask: 0u64, is_wild: true }
     }
     record_err_tok(mut c, "unsupported pattern", peek_tok(mut c))
     let _ = bump_tok(mut c)
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+    PatCover { mask: 0u64, is_wild: false }
 }
 
-pub fn emit_or_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) {
+pub fn emit_or_pat(mut c: Compiler, subj: Val, ok_lbl: u32, fail_lbl: u32) -> PatCover {
     let saved_locs: u64 = c.locals.len()
     let alt_fail: u32 = fresh_lbl(mut c)
-    emit_single_pat(mut c, subj, ok_lbl, alt_fail)
+    let cov: PatCover = emit_single_pat(mut c, subj, ok_lbl, alt_fail)
     while eat_kind(mut c, TK_PIPE) {
         while c.locals.len() > saved_locs { let _ = c.locals.pop() }
         c.fn_body.push("L"); c.fn_body.push_u64(alt_fail.to_u64()); c.fn_body.push(":\n")
         alt_fail = fresh_lbl(mut c)
-        emit_single_pat(mut c, subj, ok_lbl, alt_fail)
+        let ac: PatCover = emit_single_pat(mut c, subj, ok_lbl, alt_fail)
+        cov = PatCover { mask: cov.mask | ac.mask, is_wild: cov.is_wild || ac.is_wild }
     }
     c.fn_body.push("L"); c.fn_body.push_u64(alt_fail.to_u64()); c.fn_body.push(":\n")
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(fail_lbl.to_u64()); c.fn_body.push("\n")
+    cov
 }
 
 pub fn emit_match_expr(mut c: Compiler) -> Val {
-    let _ = eat_kind(mut c, TK_MATCH)
+    let mtok: LexTok = bump_tok(mut c)
     let subj: Val = emit_expr(mut c, 0u8)
     let _ = eat_kind(mut c, TK_LBRACE)
     let l_end: u32 = fresh_lbl(mut c)
@@ -591,12 +668,18 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
     let res_elem: u32 = c.exp_elem
     let res_slot: u32 = if res_ty != TY_VOID { emit_alloca_slot(mut c, res_ty) } else { 0u32 }
     let any_open: bool = false
+    let pre_mv: u64 = c.moved_mask
+    let acc_mv: u64 = 0u64
+    let has_acc: bool = false
+    let cov: PatCover = PatCover { mask: 0u64, is_wild: false }
 
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        c.moved_mask = pre_mv
         let saved_locs: u64 = c.locals.len()
         let l_arm: u32 = fresh_lbl(mut c)
         let l_next: u32 = fresh_lbl(mut c)
-        emit_or_pat(mut c, subj, l_arm, l_next)
+        let ac: PatCover = emit_or_pat(mut c, subj, l_arm, l_next)
+        cov = PatCover { mask: cov.mask | ac.mask, is_wild: cov.is_wild || ac.is_wild }
         let _ = eat_kind(mut c, TK_FATARROW)
         c.fn_body.push("L"); c.fn_body.push_u64(l_arm.to_u64()); c.fn_body.push(":\n")
         c.terminated = false
@@ -623,9 +706,17 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
             c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
         }
         while c.locals.len() > saved_locs { let _ = c.locals.pop() }
+        if !c.terminated {
+            if !has_acc { acc_mv = c.moved_mask; has_acc = true }
+            else { acc_mv = acc_mv | c.moved_mask }
+        }
         c.fn_body.push("L"); c.fn_body.push_u64(l_next.to_u64()); c.fn_body.push(":\n")
     }
     let _ = eat_kind(mut c, TK_RBRACE)
+    c.moved_mask = if has_acc { acc_mv } else { pre_mv }
+    if !pat_covers_all(mut c, subj.ty, cov) {
+        record_err_tok(mut c, "non-exhaustive match", mtok)
+    }
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
     c.fn_body.push("L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push(":\n")
     c.terminated = false
@@ -645,7 +736,7 @@ pub fn emit_is_expr(mut c: Compiler, subj: Val) -> Val {
     let l_ok: u32 = fresh_lbl(mut c)
     let l_fail: u32 = fresh_lbl(mut c)
     let l_end: u32 = fresh_lbl(mut c)
-    emit_single_pat(mut c, subj, l_ok, l_fail)
+    let _ = emit_single_pat(mut c, subj, l_ok, l_fail)
     c.fn_body.push("L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
     c.fn_body.push("  store i1 true, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 1\n")
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
@@ -801,6 +892,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
             c.fn_body.push("  store "); c.fn_body.push(pts)
             c.fn_body.push(" %p_"); c.fn_body.push_u64(preg.to_u64())
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(aslot.to_u64()); c.fn_body.push(", align 8\n")
+            clear_moved(mut c, c.locals.len())
             c.locals.push(LocalInfo { name_s: pnm.start, name_e: pnm.end, slot: aslot, ty: pty, elem: pel, is_ref: false })
         }
         pi = pi + 1u64
@@ -809,10 +901,12 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let _ = eat_kind(mut c, TK_FATARROW)
     clo_sig.push(") nounwind {\nentry:\n")
 
+    let sv_mv_clo: u64 = c.moved_mask
     let last_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         last_v = emit_stmt(mut c, true, fti.ret_ty != TY_VOID)
     }
+    c.moved_mask = sv_mv_clo
     let _ = eat_kind(mut c, TK_RBRACE)
     if !c.terminated {
         if fti.ret_ty == TY_VOID {
@@ -896,7 +990,10 @@ pub fn emit_closure_call(mut c: Compiler, clo_v: Val) -> Val {
 // ---- Thread-Local Fails/Catch & Parameterized Provide ----
 
 pub fn emit_fail_expr(mut c: Compiler) -> Val {
-    let _ = eat_kind(mut c, TK_FAIL)
+    let ftok: LexTok = bump_tok(mut c)
+    if !c.in_try && !c.cur_has_fails {
+        record_err_tok(mut c, "unhandled fail", ftok)
+    }
     let t0: LexTok = peek_tok(mut c)
     let ev: Val = emit_expr(mut c, 0u8)
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
@@ -952,12 +1049,16 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
 }
 
 pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
+    let pre_mv: u64 = c.moved_mask
+    let acc_mv: u64 = 0u64
+    let has_acc: bool = false
     c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
     let tag_r: u32 = fresh_reg(mut c)
     c.fn_body.push("  %v"); c.fn_body.push_u64(tag_r.to_u64())
     c.fn_body.push(" = load i32, ptr @__sh_err_tag, align 4\n")
     if eat_kind(mut c, TK_LBRACE) {
         while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+            c.moved_mask = pre_mv
             let saved_locs: u64 = c.locals.len()
             let pt: LexTok = bump_tok(mut c)
             let vtok: LexTok = pt
@@ -1102,10 +1203,15 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
                 c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
             }
             while c.locals.len() > saved_locs { let _ = c.locals.pop() }
+            if !c.terminated {
+                if !has_acc { acc_mv = c.moved_mask; has_acc = true }
+                else { acc_mv = acc_mv | c.moved_mask }
+            }
             c.fn_body.push("L"); c.fn_body.push_u64(nxt_l.to_u64()); c.fn_body.push(":\n")
         }
         let _ = eat_kind(mut c, TK_RBRACE)
     }
+    c.moved_mask = if has_acc { acc_mv } else { pre_mv }
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_end.to_u64()); c.fn_body.push("\n")
 }
 
@@ -1113,6 +1219,7 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
     let _ = eat_kind(mut c, TK_PROVIDE)
     let saved_slots: Vec<u32> = Vec.new()
     let ctx_indices: Vec<u32> = Vec.new()
+    let saved_asvc: u64 = c.active_services.len()
     if eat_kind(mut c, TK_LBRACE) {
         while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
             let n0: LexTok = bump_tok(mut c)
@@ -1122,8 +1229,12 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                 let nx: LexTok = bump_tok(mut c)
                 ne = nx.end
             }
+            let li: i64 = find_layer_by_name(mut c, ns, ne)
+            if li >= 0i64 {
+                let ly0: LayerInfo = c.layers[li.to_u64()]
+                c.active_services.push(NameSpan { s: ly0.svc_s, e: ly0.svc_e })
+            }
             if eat_kind(mut c, TK_LPAREN) {
-                let li: i64 = find_layer_by_name(mut c, ns, ne)
                 let ci: u64 = 0u64
                 while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                     let av: Val = emit_expr(mut c, 0u8)
@@ -1170,6 +1281,7 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
         let _ = eat_kind(mut c, TK_RBRACE)
     }
     let bv: Val = emit_block(mut c, true)
+    while c.active_services.len() > saved_asvc { let _ = c.active_services.pop() }
     // Restore saved layer ctx slots
     if !c.terminated {
         let ri: u64 = 0u64
@@ -1460,7 +1572,9 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
         ui = ui + 1u64
     }
 
+    let sv_mv_fk: u64 = c.moved_mask
     let body_v: Val = emit_block(mut c, true)
+    c.moved_mask = sv_mv_fk
     let res_ty: u32 = body_v.ty
     if !c.terminated && res_ty != TY_VOID {
         let rts: str = llvm_ty_str(mut c, res_ty)
@@ -1644,6 +1758,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
             ui = ui + 1u64
         }
 
+        let sv_mv_ra: u64 = c.moved_mask
         let sv_in_try: bool = c.in_try
         let sv_tcl: u32 = c.try_catch_lbl
         let sv_tbd: u32 = c.try_block_depth
@@ -1756,6 +1871,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         c.cur_ret_elem = sv_rel
         c.terminated = sv_term
         c.block_depth = sv_bdepth
+        c.moved_mask = sv_mv_ra
 
         let _ = eat_kind(mut c, TK_COMMA)
     }
@@ -2055,6 +2171,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
         ui = ui + 1u64
     }
 
+    let sv_mv_fn: u64 = c.moved_mask
     let l_wloop: u32 = fresh_lbl(mut c); let l_wbody: u32 = fresh_lbl(mut c); let l_wexit: u32 = fresh_lbl(mut c)
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push(":\n")
     let is_c: u32 = fresh_reg(mut c); let l_claim: u32 = fresh_lbl(mut c)
@@ -2115,6 +2232,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     c.next_reg = sv_reg; c.next_lbl = sv_lbl
     c.cur_ret_ty = sv_rty; c.cur_ret_elem = sv_rel
     c.terminated = sv_term; c.block_depth = sv_bdepth
+    c.moved_mask = sv_mv_fn
 
     // Spawn W = min(cnt_v, max_v) worker pthreads, then join all W
     let lt_w: u32 = fresh_reg(mut c); let wcnt: u32 = fresh_reg(mut c)

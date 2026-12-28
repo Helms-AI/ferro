@@ -86,6 +86,12 @@ pub struct StructInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_
 pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32, pub def_s: u32, pub def_e: u32, pub cli_def_s: u32, pub cli_def_e: u32 }
 
 @derive(Copy)
+pub struct NameSpan { pub s: u32, pub e: u32 }
+
+@derive(Copy)
+pub struct FnClauses { pub has_fails: bool, pub needs_start: u32, pub needs_count: u32 }
+
+@derive(Copy)
 pub struct FnInfo {
     pub ns_s: u32, pub ns_e: u32,
     pub owner_s: u32, pub owner_e: u32,
@@ -95,6 +101,9 @@ pub struct FnInfo {
     pub is_main: bool,
     pub idx_id: u32,
     pub layer_idx: i32,
+    pub has_fails: bool,
+    pub needs_start: u32,
+    pub needs_count: u32,
 }
 
 @derive(Copy)
@@ -142,6 +151,9 @@ pub struct Compiler {
     pub loops: Vec<LoopInfo>,
     pub defers: Vec<DeferInfo>,
     pub tests: Vec<TestInfo>,
+    pub fn_needs: Vec<NameSpan>,
+    pub user_services: Vec<NameSpan>,
+    pub active_services: Vec<NameSpan>,
     pub str_pool: Bytes,
     pub str_entries: Vec<StrInternEntry>,
     pub str_buckets: Vec<u32>,
@@ -158,6 +170,9 @@ pub struct Compiler {
     pub cur_ns_e: u32,
     pub cur_ret_ty: u32,
     pub cur_ret_elem: u32,
+    pub cur_fn_idx: i32,
+    pub cur_has_fails: bool,
+    pub moved_mask: u64,
     pub exp_ty: u32,
     pub exp_elem: u32,
     pub block_depth: u32,
@@ -226,6 +241,9 @@ pub fn compiler_new(src: str) -> Compiler {
         loops: Vec.new(),
         defers: Vec.new(),
         tests: Vec.new(),
+        fn_needs: Vec.new(),
+        user_services: Vec.new(),
+        active_services: Vec.new(),
         str_pool: Bytes.with_capacity(65536u64),
         str_entries: Vec.new(),
         str_buckets: buckets,
@@ -242,6 +260,9 @@ pub fn compiler_new(src: str) -> Compiler {
         cur_ns_e: 0u32,
         cur_ret_ty: TY_VOID,
         cur_ret_elem: TY_VOID,
+        cur_fn_idx: -1i32,
+        cur_has_fails: false,
+        moved_mask: 0u64,
         exp_ty: TY_VOID,
         exp_elem: TY_VOID,
         block_depth: 0u32,
@@ -958,6 +979,35 @@ pub fn skip_requires_clause(mut c: Compiler) {
     }
 }
 
+pub fn parse_fn_clauses(mut c: Compiler) -> FnClauses {
+    let has_f: bool = false
+    let nstart: u32 = c.fn_needs.len().to_u32()
+    let ncnt: u32 = 0u32
+    while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
+        if peek_kind(mut c) == TK_REQUIRES {
+            skip_requires_clause(mut c)
+        } else if eat_kind(mut c, TK_FAILS) {
+            has_f = true
+            skip_balanced_braces(mut c)
+        } else if eat_kind(mut c, TK_NEEDS) {
+            if eat_kind(mut c, TK_LBRACE) {
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let first: LexTok = bump_tok(mut c)
+                    let st: LexTok = first
+                    while eat_kind(mut c, TK_DOT) { st = bump_tok(mut c) }
+                    if st.kind == TK_IDENT && !src_eq_lit(c.src, first.start, first.end, "std") {
+                        c.fn_needs.push(NameSpan { s: st.start, e: st.end })
+                        ncnt = ncnt + 1u32
+                    }
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            }
+        }
+    }
+    FnClauses { has_fails: has_f, needs_start: nstart, needs_count: ncnt }
+}
+
 pub fn skip_generic_params(mut c: Compiler) {
     if !eat_kind(mut c, TK_LT) { return () }
     let depth: u64 = 1u64
@@ -1224,14 +1274,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                 rty = rts.ty
                 relem = rts.elem
             }
-            while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
-                if peek_kind(mut c) == TK_REQUIRES {
-                    skip_requires_clause(mut c)
-                } else {
-                    let _ = bump_tok(mut c)
-                    skip_balanced_braces(mut c)
-                }
-            }
+            let cl: FnClauses = parse_fn_clauses(mut c)
             let is_m_fn: bool = owner_e == owner_s && src_eq_lit(c.src, nm.start, nm.end, "main")
             if is_m_fn {
                 c.has_main = true
@@ -1247,6 +1290,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                 is_main: is_m_fn,
                 idx_id: fidx,
                 layer_idx: -1i32,
+                has_fails: cl.has_fails,
+                needs_start: cl.needs_start,
+                needs_count: cl.needs_count,
             })
             let bpos: u64 = c.pos
             skip_balanced_braces(mut c)
@@ -1359,6 +1405,7 @@ pub fn collect_all_decls(mut c: Compiler) {
             let _ = eat_kind(mut c, TK_COLON)
             let svc: LexTok = bump_tok(mut c)
             while eat_kind(mut c, TK_DOT) { svc = bump_tok(mut c) }
+            c.user_services.push(NameSpan { s: svc.start, e: svc.end })
             let layer_idx_u: u32 = c.layers.len().to_u32()
             c.layers.push(LayerInfo { ns_s: ns_s, ns_e: ns_e, name_s: lname_s, name_e: lname_e, svc_s: svc.start, svc_e: svc.end, cap_start: cap_start, cap_count: cap_cnt })
             if eat_kind(mut c, TK_LBRACE) {
@@ -1400,14 +1447,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                             rty = rts.ty
                             relem = rts.elem
                         }
-                        while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
-                            if peek_kind(mut c) == TK_REQUIRES {
-                                skip_requires_clause(mut c)
-                            } else {
-                                let _ = bump_tok(mut c)
-                                skip_balanced_braces(mut c)
-                            }
-                        }
+                        let cl: FnClauses = parse_fn_clauses(mut c)
                         let fidx: u32 = c.fns.len().to_u32()
                         c.fns.push(FnInfo {
                             ns_s: ns_s, ns_e: ns_e,
@@ -1418,6 +1458,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                             is_main: false,
                             idx_id: fidx,
                             layer_idx: layer_idx_u.to_i32(),
+                            has_fails: cl.has_fails,
+                            needs_start: cl.needs_start,
+                            needs_count: cl.needs_count,
                         })
                         c.layer_ops.push(LayerOpInfo { svc_s: svc.start, svc_e: svc.end, op_s: onm.start, op_e: onm.end, fn_idx: fidx })
                         let bpos: u64 = c.pos
@@ -1440,6 +1483,10 @@ pub fn collect_all_decls(mut c: Compiler) {
             }
         } else if k == TK_SERVICE {
             let _ = bump_tok(mut c)
+            if peek_kind(mut c) == TK_IDENT {
+                let snm: LexTok = bump_tok(mut c)
+                c.user_services.push(NameSpan { s: snm.start, e: snm.end })
+            }
             while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }
             skip_balanced_braces(mut c)
         } else {

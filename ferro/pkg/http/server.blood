@@ -80,7 +80,7 @@ pub fn WorkerPool.new(cfg: WorkerConfig) -> WorkerPool fails { WorkerLimitExceed
     }
 }
 
-pub fn WorkerPool.run(p: WorkerPool) {
+pub fn WorkerPool.run(p: WorkerPool) needs { WorkerHandler } {
     let wcnt: u64 = if p.workers > 0u64 { p.workers } else { 1u64 }
     std.tasks.for_n_unordered(wcnt, wcnt) { _wid =>
         loop {
@@ -318,7 +318,7 @@ pub fn srv_apply_outcome(slot: u64, out: Outcome, mut conns: Vec<SrvConn>, mut f
     }
 }
 
-pub fn srv_drain_workers(mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
+pub fn srv_drain_workers(mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) needs { WorkerLane } {
     loop {
         if WorkerLane.poll_result() is .Some(wres) {
             if wres.slot < conns.len() && conns[wres.slot].active && conns[wres.slot].phase == 2u8 {
@@ -347,7 +347,7 @@ pub fn srv_match_route(entries: Vec<RouteEntry>, m: Method, path: str) -> (Reque
     (RequestMeta { route_id: 0u32, match_status: st }, false)
 }
 
-pub fn BoundServer.run(s: BoundServer) fails { std.sys.IoError, RouteConflict } {
+pub fn BoundServer.run(s: BoundServer) needs { Exchange, WorkerLane } fails { std.sys.IoError, RouteConflict } {
     let rb: RouterBuilder = RouterBuilder {}
     Exchange.routes(mut rb)?
 

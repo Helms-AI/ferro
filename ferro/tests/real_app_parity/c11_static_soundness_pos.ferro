@@ -1,0 +1,158 @@
+namespace c11pos;
+
+pub struct Handle {
+    pub id: u64,
+}
+
+pub struct Pair {
+    pub a: str,
+    pub b: str,
+}
+
+pub enum Expr {
+    Zero,
+    Lit { v: i64 },
+    Pair(u64, u64),
+}
+
+pub struct MyErr {
+    pub code: u32,
+}
+
+pub service ClockSvc {
+    fn tick() -> u64
+}
+
+pub layer FixedClock : ClockSvc {
+    fn tick() -> u64 { 42u64 }
+}
+
+pub service ScaleSvc {
+    fn mul(x: u64) -> u64
+}
+
+pub layer FactorScale(k: u64) : ScaleSvc {
+    fn mul(x: u64) -> u64 { x * k }
+}
+
+priv fn consume_h(move h: Handle) -> u64 { h.id }
+priv fn read_h(h: Handle) -> u64 { h.id }
+priv fn consume_str(move s: str) -> u64 { s.len() }
+priv fn close_fd(move fd: i32) { let _ = fd }
+
+priv fn may_fail(bad: bool) -> u64 fails { MyErr } {
+    if bad { fail MyErr { code: 7u32 } }
+    99u64
+}
+
+priv fn propagate_fail(bad: bool) -> u64 fails { MyErr } {
+    let v: u64 = may_fail(bad)?
+    v + 1u64
+}
+
+priv fn leaf_clock() -> u64 needs { ClockSvc } {
+    ClockSvc.tick()
+}
+
+priv fn mid_clock_scale(x: u64) -> u64 needs { ClockSvc, ScaleSvc } {
+    let t: u64 = leaf_clock()
+    ScaleSvc.mul(x) + t
+}
+
+priv fn void_early(flag: bool) {
+    if flag { return }
+    let _ = 1u64
+}
+
+priv fn eval_expr(e: Expr) -> i64 {
+    match e {
+        .Zero => 0i64,
+        .Lit { v: 42i64 } => 420i64,
+        .Lit { v } => v,
+        .Pair(a, b) => (a + b).to_i64(),
+    }
+}
+
+priv fn classify_opt_res(x: Option<Result<u64, i32>>) -> u64 {
+    match x {
+        .None => 0u64,
+        .Some(.Ok(v)) => v,
+        .Some(.Err(_)) => 1u64,
+    }
+}
+
+priv fn classify_opt_pair(a: Option<u64>, b: Option<u64>) -> u64 {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x + y,
+        (.Some(x), .None) => x,
+        (.None, .Some(y)) => y,
+        (.None, .None) => 0u64,
+    }
+}
+
+priv fn bool_exhaustive(flag: bool) -> u64 {
+    match flag {
+        true => 1u64,
+        false => 0u64,
+    }
+}
+
+test "c11_pos_exhaustive_matches" {
+    assert eval_expr(Expr.Zero) == 0i64
+    assert eval_expr(Expr.Lit { v: 42i64 }) == 420i64
+    assert eval_expr(Expr.Lit { v: 5i64 }) == 5i64
+    assert eval_expr(Expr.Pair(3u64, 4u64)) == 7i64
+
+    let r1: Option<Result<u64, i32>> = .Some(Result<u64, i32>.Ok(77u64))
+    let r2: Option<Result<u64, i32>> = .Some(Result<u64, i32>.Err(9i32))
+    let r3: Option<Result<u64, i32>> = .None
+    assert classify_opt_res(r1) == 77u64
+    assert classify_opt_res(r2) == 1u64
+    assert classify_opt_res(r3) == 0u64
+
+    assert classify_opt_pair(.Some(2u64), .Some(3u64)) == 5u64
+    assert classify_opt_pair(.Some(2u64), .None) == 2u64
+    assert classify_opt_pair(.None, .Some(3u64)) == 3u64
+    assert classify_opt_pair(.None, .None) == 0u64
+    assert bool_exhaustive(true) == 1u64 && bool_exhaustive(false) == 0u64
+}
+
+test "c11_pos_moves_defers_and_partial_fields" {
+    // Branch-exclusive move
+    let h1: Handle = Handle { id: 10u64 }
+    let out1: u64 = if true { consume_h(move h1) } else { consume_h(move h1) }
+    assert out1 == 10u64
+
+    // Reassign after move restores liveness
+    let h2: Handle = Handle { id: 20u64 }
+    assert consume_h(move h2) == 20u64
+    h2 = Handle { id: 30u64 }
+    assert read_h(h2) == 30u64
+
+    // Defer move executes only at scope exit
+    let fd: i32 = 5i32
+    defer close_fd(move fd)
+    assert fd == 5i32
+
+    // Partial field moves do not move whole struct
+    let p: Pair = Pair { a: "hi", b: "there" }
+    assert consume_str(move p.a) == 2u64
+    assert consume_str(move p.b) == 5u64
+}
+
+test "c11_pos_effects_and_capabilities" {
+    void_early(true)
+    void_early(false)
+
+    // Handled fails via try..catch in non-fails test fn
+    let ok_v: u64 = try { propagate_fail(false)? } catch { MyErr { code } => code.to_u64() }
+    let err_v: u64 = try { propagate_fail(true)? } catch { MyErr { code } => code.to_u64() }
+    assert ok_v == 100u64
+    assert err_v == 7u64
+
+    // Parameterless + parameterized provide layers satisfy transitive needs
+    let res: u64 = provide { FixedClock, FactorScale(3u64) } {
+        mid_clock_scale(10u64)
+    }
+    assert res == 72u64
+}

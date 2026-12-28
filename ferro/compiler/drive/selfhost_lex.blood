@@ -249,9 +249,24 @@ pub fn lex_blood_range(src: str, start_off: u64, end_off: u64) -> Vec<LexTok> {
         } else if b == 34u8 {
             let s: u64 = i
             i = i + 1u64
-            while i < n && src.byte(i) != 34u8 {
-                if src.byte(i) == 92u8 && i + 1u64 < n {
+            let id: u64 = 0u64
+            while i < n && (id > 0u64 || src.byte(i) != 34u8) {
+                let cb: u8 = src.byte(i)
+                if cb == 92u8 && i + 1u64 < n {
                     i = i + 2u64
+                } else if id == 0u64 && cb == 36u8 && i + 1u64 < n && src.byte(i + 1u64) == 123u8 {
+                    id = 1u64
+                    i = i + 2u64
+                } else if id > 0u64 {
+                    if cb == 34u8 {
+                        i = i + 1u64
+                        while i < n && src.byte(i) != 34u8 {
+                            if src.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+                        }
+                        if i < n { i = i + 1u64 }
+                    } else if cb == 123u8 { id = id + 1u64; i = i + 1u64 }
+                    else if cb == 125u8 { id = id - 1u64; i = i + 1u64 }
+                    else { i = i + 1u64 }
                 } else {
                     i = i + 1u64
                 }
