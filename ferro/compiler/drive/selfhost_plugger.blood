@@ -1,0 +1,237 @@
+// Ferro Self-Hosted Compiler — Compile-Time `--plugger <plugger.lock>` Manifest Binder.
+// Deterministically resolves ONLY the active target's provider sources & validated link_flags
+// (schema_version: 1, fail-closed on missing target or unsafe shell metacharacters).
+namespace compiler.selfhost;
+
+@noinline
+pub fn target_canonical_name(target_id: u8) -> str {
+    if target_id == TGT_LINUX_X64 { return "linux-x86_64" }
+    if target_id == TGT_LINUX_ARM64 { return "linux-aarch64" }
+    if target_id == TGT_WASM32 { return "wasm32" }
+    if target_id == TGT_WIN_X64 { return "windows-x86_64" }
+    "macos-arm64"
+}
+
+@noinline
+pub fn is_safe_link_flag(flag: str) -> bool {
+    let n: u64 = flag.len()
+    if n == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = flag.byte(i)
+        let ok: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+            || b == 95u8 || b == 46u8 || b == 44u8 || b == 47u8 || b == 43u8 || b == 58u8 || b == 45u8
+        if !ok { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@noinline
+pub fn path_dirname(p: str) -> str {
+    let n: u64 = p.len()
+    let i: u64 = n
+    while i > 0u64 {
+        i = i - 1u64
+        if p.byte(i) == 47u8 {
+            if i == 0u64 { return "/" }
+            return str_slice(p, 0u64, i)
+        }
+    }
+    "."
+}
+
+pub fn json_skip_ws(txt: str, p0: u64) -> u64 {
+    let p: u64 = p0
+    let n: u64 = txt.len()
+    while p < n {
+        let b: u8 = txt.byte(p)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { p = p + 1u64 } else { break }
+    }
+    p
+}
+
+@noinline
+pub fn json_read_str(txt: str, p0: u64, mut next_p: u64) -> str {
+    let n: u64 = txt.len()
+    let p: u64 = json_skip_ws(txt, p0)
+    if p >= n || txt.byte(p) != 34u8 {
+        next_p = p
+        return ""
+    }
+    p = p + 1u64
+    let out: str = ""
+    while p < n && txt.byte(p) != 34u8 {
+        let b: u8 = txt.byte(p)
+        if b == 92u8 && p + 1u64 < n {
+            let e: u8 = txt.byte(p + 1u64)
+            if e == 110u8 { out.push_byte(10u8) }
+            else if e == 114u8 { out.push_byte(13u8) }
+            else if e == 116u8 { out.push_byte(9u8) }
+            else { out.push_byte(e) }
+            p = p + 2u64
+        } else {
+            out.push_byte(b)
+            p = p + 1u64
+        }
+    }
+    if p < n && txt.byte(p) == 34u8 { p = p + 1u64 }
+    next_p = p
+    out
+}
+
+@noinline
+pub fn json_skip_val(txt: str, p0: u64) -> u64 {
+    let n: u64 = txt.len()
+    let p: u64 = json_skip_ws(txt, p0)
+    if p >= n { return n }
+    let b: u8 = txt.byte(p)
+    if b == 34u8 {
+        let np: u64 = p
+        let _ = json_read_str(txt, p, mut np)
+        return np
+    }
+    if b == 123u8 || b == 91u8 {
+        let depth: u64 = 1u64
+        p = p + 1u64
+        while p < n && depth > 0u64 {
+            let c: u8 = txt.byte(p)
+            if c == 34u8 {
+                let np: u64 = p
+                let _ = json_read_str(txt, p, mut np)
+                p = np
+            } else if c == 123u8 || c == 91u8 {
+                depth = depth + 1u64
+                p = p + 1u64
+            } else if c == 125u8 || c == 93u8 {
+                depth = depth - 1u64
+                p = p + 1u64
+            } else {
+                p = p + 1u64
+            }
+        }
+        return p
+    }
+    while p < n {
+        let c: u8 = txt.byte(p)
+        if c == 44u8 || c == 125u8 || c == 93u8 || c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { break }
+        p = p + 1u64
+    }
+    p
+}
+
+@noinline
+pub fn load_plugger_binding(lock_path: str, target_id: u8, mut src: str, mut sfiles: Vec<SourceFile>, mut link_flags: Vec<str>) -> bool {
+    if !std.sys.Fs.exists(lock_path) {
+        std.sys.Stdio.write_err("ferro plugger: lockfile not found at `${lock_path}`\n")
+        return false
+    }
+    let txt: str = std.sys.Fs.read_str(lock_path)
+    let n: u64 = txt.len()
+    let p: u64 = json_skip_ws(txt, 0u64)
+    if p >= n || txt.byte(p) != 123u8 {
+        std.sys.Stdio.write_err("ferro plugger: expected JSON object in `${lock_path}`\n")
+        return false
+    }
+    p = p + 1u64
+    let sv_ok: bool = false
+    let targets_pos: u64 = 0u64
+    while p < n {
+        p = json_skip_ws(txt, p)
+        if p >= n || txt.byte(p) == 125u8 { break }
+        let np: u64 = p
+        let key: str = json_read_str(txt, p, mut np)
+        p = json_skip_ws(txt, np)
+        if p < n && txt.byte(p) == 58u8 { p = p + 1u64 }
+        p = json_skip_ws(txt, p)
+        if key == "schema_version" {
+            let ve: u64 = json_skip_val(txt, p)
+            if str_slice(txt, p, ve) == "1" { sv_ok = true }
+            p = ve
+        } else if key == "targets" && p < n && txt.byte(p) == 123u8 {
+            targets_pos = p
+            p = json_skip_val(txt, p)
+        } else {
+            p = json_skip_val(txt, p)
+        }
+        p = json_skip_ws(txt, p)
+        if p < n && txt.byte(p) == 44u8 { p = p + 1u64 }
+    }
+    if !sv_ok {
+        std.sys.Stdio.write_err("ferro plugger: invalid or missing schema_version (expected 1) in `${lock_path}`\n")
+        return false
+    }
+    if targets_pos == 0u64 {
+        std.sys.Stdio.write_err("ferro plugger: missing `targets` object in `${lock_path}`\n")
+        return false
+    }
+    let want: str = target_canonical_name(target_id)
+    let base_dir: str = path_dirname(lock_path)
+    let tp: u64 = targets_pos + 1u64
+    let found_tgt: bool = false
+    while tp < n {
+        tp = json_skip_ws(txt, tp)
+        if tp >= n || txt.byte(tp) == 125u8 { break }
+        let tnp: u64 = tp
+        let tkey: str = json_read_str(txt, tp, mut tnp)
+        tp = json_skip_ws(txt, tnp)
+        if tp < n && txt.byte(tp) == 58u8 { tp = tp + 1u64 }
+        tp = json_skip_ws(txt, tp)
+        if tkey == want && tp < n && txt.byte(tp) == 123u8 {
+            found_tgt = true
+            let op: u64 = tp + 1u64
+            while op < n {
+                op = json_skip_ws(txt, op)
+                if op >= n || txt.byte(op) == 125u8 { break }
+                let onp: u64 = op
+                let fkey: str = json_read_str(txt, op, mut onp)
+                op = json_skip_ws(txt, onp)
+                if op < n && txt.byte(op) == 58u8 { op = op + 1u64 }
+                op = json_skip_ws(txt, op)
+                if (fkey == "sources" || fkey == "link_flags") && op < n && txt.byte(op) == 91u8 {
+                    let is_src: bool = fkey == "sources"
+                    op = op + 1u64
+                    while op < n {
+                        op = json_skip_ws(txt, op)
+                        if op >= n || txt.byte(op) == 93u8 {
+                            if op < n { op = op + 1u64 }
+                            break
+                        }
+                        let anp: u64 = op
+                        let item: str = json_read_str(txt, op, mut anp)
+                        op = json_skip_ws(txt, anp)
+                        if op < n && txt.byte(op) == 44u8 { op = op + 1u64 }
+                        if is_src {
+                            let full: str = if item.len() > 0u64 && item.byte(0u64) == 47u8 { item } else { path_join(base_dir, item) }
+                            if !std.sys.Fs.exists(full) {
+                                std.sys.Stdio.write_err("ferro plugger: provider source not found `${full}`\n")
+                                return false
+                            }
+                            let _ = load_blood_project_mapped(mut src, mut sfiles, full, false)
+                        } else {
+                            if !is_safe_link_flag(item) {
+                                std.sys.Stdio.write_err("ferro plugger: unsafe link_flag `${item}` in `${lock_path}`\n")
+                                return false
+                            }
+                            link_flags.push(item)
+                        }
+                    }
+                } else {
+                    op = json_skip_val(txt, op)
+                }
+                op = json_skip_ws(txt, op)
+                if op < n && txt.byte(op) == 44u8 { op = op + 1u64 }
+            }
+            break
+        } else {
+            tp = json_skip_val(txt, tp)
+        }
+        tp = json_skip_ws(txt, tp)
+        if tp < n && txt.byte(tp) == 44u8 { tp = tp + 1u64 }
+    }
+    if !found_tgt {
+        std.sys.Stdio.write_err("ferro plugger: target `${want}` not found in `${lock_path}`\n")
+        return false
+    }
+    true
+}
