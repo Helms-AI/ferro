@@ -1,0 +1,160 @@
+{
+  "schemaVersion": "ratchet.campaign@1",
+  "slug": "ferro-real-app-parity",
+  "title": "Ferro Real-App Parity Ratchet (Unmodified easyracer + llm-gateway)",
+  "goal": "Make the 100% pure-Ferro, zero-Rust, zero-C self-hosted compiler genuinely compile and pass unmodified blood/examples/llm-gateway (3 unit tests, 64-stream smoke, 1,024-stream full concurrency loopback, --serve) and blood/examples/easyracer (17-file build, easyracer_tests.blood loopback suite, and \u003e=13/15 live Docker scenarios on macOS) while beating Blood 0.0.25 compile speed and binary size, preserving exact stage2==stage3 fixed-point self-hosting and ferro ratchet --metric == 0.",
+  "targetArchitecture": "100% pure-Ferro self-hosted compiler (~5.5-6.5K LOC with compact flat-arena AST/HIR, monomorphizer, TLS error/capability ABI, and structured concurrency lowering) + zero-C POSIX/kqueue/pthread runtime (~3.5-4.5K LOC) + clean-room HTTP/1.1 reactor \u0026 PipeLane pkg/http (~2.5-3K LOC) compiling and passing unmodified blood/examples/easyracer and blood/examples/llm-gateway faster and smaller than Blood 0.0.25.",
+  "status": "active",
+  "decisions": [
+    {
+      "topic": "Compatibility Target",
+      "choice": "Unmodified upstream Blood parity: Ferro compiles verbatim blood/examples/easyracer and blood/examples/llm-gateway with zero edits to blood/",
+      "rationale": "Proves true language, workspace, stdlib, runtime, and HTTP reactor compatibility rather than simplified ports."
+    },
+    {
+      "topic": "Networking Scope",
+      "choice": "Clean-room HTTP/1.1 + kqueue/epoll core (~2.5-3K LOC): full contract for easyracer + llm-gateway (plain HTTP + loopback + --serve HTTP), deferring HTTP/2, HTTP/3, WebSockets, and native TLS",
+      "rationale": "Delivers 100% functional parity for both real networked apps at ~25x smaller LOC than Blood pkg/http (77,661 LOC)."
+    },
+    {
+      "topic": "Execution Cadence",
+      "choice": "Serial 1-worker-per-PR through S1-S5 (compiler/runtime foundation), then parallel S6/S7 HTTP client \u0026 server once AST + runtime land",
+      "rationale": "Eliminates merge conflicts while replacing the compiler frontend/runtime in S1-S5, then accelerates HTTP client vs server slices once interfaces stabilize."
+    }
+  ],
+  "ratchet": {
+    "name": "ferro_real_app_parity_debt",
+    "kind": "command",
+    "description": "Remaining failing real-app parity acceptance checks (5 compiler/language + 3 runtime/stdlib + 5 unmodified llm-gateway + 11 unmodified easyracer/fixed-point checks) -\u003e 0",
+    "command": "if out=$(ferro/target/release/ferro real-app-ratchet --metric 2\u003e/dev/null); then echo \"$out\"; else echo 24; fi",
+    "baseline": 24,
+    "currentCeiling": 22,
+    "target": 0
+  },
+  "adapter": {
+    "repoName": "ferro",
+    "baseBranch": "main",
+    "worktreeRoot": "/Users/ryan/.worktrees/ferro",
+    "worktreeProvider": "git",
+    "verifyCommands": [
+      "ferro/target/release/ferro ratchet --metric",
+      "ferro/target/release/ferro real-app-ratchet --metric",
+      "ferro/target/release/ferro test ferro/compiler/drive/lib.blood"
+    ],
+    "hasWorkshopDev": false,
+    "hasNorthstar": false,
+    "hasRulebook": false
+  },
+  "slices": [
+    {
+      "id": "s01-workspace-ast-and-day1-ratchet",
+      "phase": "Phase 1: Compiler Core \u0026 Day-1 Ratchet",
+      "title": "Day-1 real-app ratchet, workspace loader \u0026 compact AST/HIR",
+      "goal": "Implement workspace.blood/package.blood loader, namespace-qualified symbols, Type.method inherent methods, compact flat-arena AST/HIR replacing single-pass emission, full lexer tokens (+=, -=, ??, b\"...\", loop, defer, is, requires, $var), Env.arg(0)==argv[1] parity, and pure-Ferro `ferro real-app-ratchet [--metric]` Day-1 24-check gate.",
+      "scope": [
+        "ferro/compiler/drive/selfhost_*.blood",
+        "ferro/tests/real_app_parity/**"
+      ],
+      "expectedCeiling": 22,
+      "status": "merged",
+      "branch": "feat/s01-workspace-ast-and-day1-ratchet",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s01-workspace-ast-and-day1-ratchet",
+      "workerName": "coordinator-s01",
+      "actualAfter": 22,
+      "startedAt": "2026-12-28T14:45:45.962306Z",
+      "mergedAt": "2026-12-28T14:57:15.991304Z"
+    },
+    {
+      "id": "s02-generics-enums-patterns-closures-defer",
+      "phase": "Phase 2: Full Blood Type \u0026 Control Semantics",
+      "title": "Generics, tagged enums, patterns, closures \u0026 LIFO defer",
+      "goal": "Add parametric generics \u0026 monomorphization (Vec\u003cT\u003e, Option\u003cT\u003e, Result\u003cT,E\u003e, Shared\u003cT\u003e, Atomic\u003cT\u003e, Channel\u003cT\u003e, Task\u003cT,E\u003e, generic fns), tuples \u0026 destructuring, algebraic tagged-union enums, full match/is/let..else/?? patterns, default struct field values \u0026 shorthand, slice ranges \u0026 coercions, closures with capture, LIFO defer across all exits, and fallible Vec.pop.",
+      "scope": [
+        "ferro/compiler/drive/selfhost_*.blood",
+        "ferro/std/vec.blood"
+      ],
+      "expectedCeiling": 19,
+      "status": "pending"
+    },
+    {
+      "id": "s03-tls-errors-provide-and-cli-derive",
+      "phase": "Phase 2: Full Blood Type \u0026 Control Semantics",
+      "title": "Thread-local fails/provide, parameterized layers \u0026 @derive(cli.Command)",
+      "goal": "Replace global error flags with LLVM thread_local tagged-error + capability-stack ABI; implement scoped parameterized provide layers with layer wrapping and defer teardown; support try expr, expr catch, payload destructuring, and @derive(cli.Command) + std/cli parser.",
+      "scope": [
+        "ferro/compiler/drive/selfhost_*.blood",
+        "ferro/std/cli.blood"
+      ],
+      "expectedCeiling": 17,
+      "status": "pending"
+    },
+    {
+      "id": "s04-posix-net-poll-timer-and-std-surface",
+      "phase": "Phase 3: POSIX Networking \u0026 Runtime",
+      "title": "Zero-C POSIX Net, kqueue Poll, TimerHeap \u0026 std.* parity",
+      "goal": "Implement pure-LLVM POSIX socket/kqueue/epoll/clock/random/errno bindings and real std.sys.{Net,Poll,Clock,TimerHeap,Fs,Stdio,Random,TlsRoots,Host}, std.os.*, std.bytes.*, std.text.*, std.num.*, std.crypto.sha256_into, and std.mem.replace with loopback socket/poll verification.",
+      "scope": [
+        "ferro/compiler/drive/selfhost_rt.blood",
+        "ferro/std/sys.blood",
+        "ferro/std/os.blood",
+        "ferro/std/bytes.blood",
+        "ferro/std/text.blood",
+        "ferro/std/num.blood",
+        "ferro/std/crypto.blood",
+        "ferro/std/mem.blood"
+      ],
+      "expectedCeiling": 16,
+      "status": "pending"
+    },
+    {
+      "id": "s05-pooltasks-and-structured-concurrency",
+      "phase": "Phase 3: POSIX Networking \u0026 Runtime",
+      "title": "OS carrier thread pool (PoolTasks) \u0026 structured concurrency",
+      "goal": "Implement pure-LLVM pthread + atomic runtime (Atomic\u003cT\u003e, Shared\u003cT\u003e, Channel\u003cT\u003e, PoolTasks, hierarchical CancelToken with cancellable sleep, for_n_unordered, all_n) and compiler lowering for scope, fork, race_ok, all, and with_timeout guaranteeing loser defer completion before return.",
+      "scope": [
+        "ferro/compiler/drive/selfhost_*.blood",
+        "ferro/std/sync.blood",
+        "ferro/std/tasks.blood"
+      ],
+      "expectedCeiling": 14,
+      "status": "pending"
+    },
+    {
+      "id": "s06-pkg-http-client-reactor-and-easyracer",
+      "phase": "Phase 4: Clean-Room pkg/http \u0026 Real Apps",
+      "title": "Clean-room pkg/http ClientReactorCore, Client.Reactor \u0026 easyracer parity",
+      "goal": "Implement clean-room pure-Ferro HTTP/1.1 wire parser, HostLookup/DnsLookup/Cached, single-thread 10k-socket ClientReactorCore, and leader-follower Client.Reactor with CancelToken abort waker; compile and pass unmodified blood/examples/easyracer (build, easyracer_tests.blood loopback suite, and live Docker scenarios).",
+      "scope": [
+        "ferro/pkg/http/**"
+      ],
+      "expectedCeiling": 5,
+      "status": "pending"
+    },
+    {
+      "id": "s07-pkg-http-server-pipelane-and-llm-gateway",
+      "phase": "Phase 4: Clean-Room pkg/http \u0026 Real Apps",
+      "title": "Clean-room pkg/http BoundServer, WorkerPool, PipeLane \u0026 llm-gateway parity",
+      "goal": "Implement clean-room pure-Ferro RouterBuilder, Exchange, bounded WorkerPool, WorkerLane.FromPool, BoundServer, ServerHandle, and shared-poller PipeLane.Live streaming splice; compile and pass unmodified blood/examples/llm-gateway (unit tests, 64-stream smoke, 1,024-stream full loopback, and --serve).",
+      "scope": [
+        "ferro/pkg/http/**"
+      ],
+      "expectedCeiling": 1,
+      "status": "pending"
+    },
+    {
+      "id": "s08-bench-vs-blood-and-lock-zero",
+      "phase": "Phase 5: Performance Polish \u0026 Lock at Zero",
+      "title": "Benchmark vs Blood 0.0.25, polish hot paths \u0026 lock ratchet at 0",
+      "goal": "Benchmark pure-Ferro compiled easyracer and llm-gateway head-to-head against Blood 0.0.25 (compile time, binary size, runtime latency/throughput), optimize any hot path until faster/smaller, lock .ratchet/ferro-real-app-parity.json at 0, and verify exact stage2==stage3 fixed-point plus ferro ratchet --metric == 0.",
+      "scope": [
+        "ferro/compiler/drive/**",
+        "ferro/pkg/http/**",
+        ".ratchet/ferro-real-app-parity.json"
+      ],
+      "expectedCeiling": 0,
+      "status": "pending"
+    }
+  ],
+  "createdAt": "2026-12-28T14:44:07.576063Z",
+  "updatedAt": "2026-12-28T14:57:15.991304Z"
+}
