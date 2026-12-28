@@ -5,10 +5,10 @@ pub fn print_help() {
     std.sys.Stdio.write_out("Ferro 0.2.0 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
     std.sys.Stdio.write_out("Usage: ferro <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
-    std.sys.Stdio.write_out("  check <path>                              Parse, resolve & type-check .ferro/.blood sources\n")
-    std.sys.Stdio.write_out("  build <path> [-o <out>] [--target <t>] [--emit-llvm <f>] Compile .ferro/.blood to native/cross target\n")
+    std.sys.Stdio.write_out("  check [--json] <path>                     Parse, resolve & type-check .ferro/.blood sources\n")
+    std.sys.Stdio.write_out("  build <path> [-o <out>] [--target <t>] [--emit-llvm <f>] [--json] Compile to native/cross target\n")
     std.sys.Stdio.write_out("  run <path>                                Compile and run a .ferro/.blood program\n")
-    std.sys.Stdio.write_out("  test <path> [-k <filter>]                 Compile and execute embedded test blocks\n")
+    std.sys.Stdio.write_out("  test [--json] <path> [-k <filter>]        Compile and execute embedded test blocks\n")
     std.sys.Stdio.write_out("  fmt [--check] <file.ferro>                Verify/format .ferro/.blood source\n")
     std.sys.Stdio.write_out("  new <dir> [--name <pkg>]                  Create a new Ferro package\n")
     std.sys.Stdio.write_out("  ratchet [--metric]                        Differential parity, <=50% LOC & speed gate\n")
@@ -67,14 +67,22 @@ pub fn main() -> u8 {
         return cmd_new(dir, pkg)
     }
     if cmd == "check" {
-        let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(2u64) } else { "." }
-        return cmd_check(target)
+        let target: str = "."
+        let json_mode: bool = false
+        let i: u64 = 2u64
+        while i < argc {
+            let a: str = std.sys.Env.raw_arg(i)
+            if a == "--json" { json_mode = true } else { target = a }
+            i = i + 1u64
+        }
+        return cmd_check(target, json_mode)
     }
     if cmd == "build" {
         let target: str = "."
         let out_path: str = "a.out"
         let emit_ll: str = ""
         let tgt_id: u8 = TGT_MACOS_ARM64
+        let json_mode: bool = false
         let i: u64 = 2u64
         while i < argc {
             let a: str = std.sys.Env.raw_arg(i)
@@ -102,6 +110,9 @@ pub fn main() -> u8 {
                 }
                 tgt_id = tid.to_u8()
                 i = i + 1u64
+            } else if a == "--json" {
+                json_mode = true
+                i = i + 1u64
             } else if a == "--release" || a == "--dev" {
                 i = i + 1u64
             } else {
@@ -109,7 +120,7 @@ pub fn main() -> u8 {
                 i = i + 1u64
             }
         }
-        return cmd_build(target, out_path, emit_ll, false, "", tgt_id)
+        return cmd_build(target, out_path, emit_ll, false, "", tgt_id, json_mode)
     }
     if cmd == "run" {
         let target: str = "."
@@ -124,22 +135,26 @@ pub fn main() -> u8 {
     if cmd == "test" {
         let target: str = "."
         let filt: str = ""
+        let json_mode: bool = false
         let i: u64 = 2u64
         while i < argc {
             let a: str = std.sys.Env.raw_arg(i)
             if a == "-k" && i + 1u64 < argc {
                 filt = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
+            } else if a == "--json" {
+                json_mode = true
+                i = i + 1u64
             } else {
                 target = a
                 i = i + 1u64
             }
         }
-        return cmd_test(target, filt)
+        return cmd_test(target, filt, json_mode)
     }
     if cmd == "fmt" {
         let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(argc - 1u64) } else { "." }
-        return cmd_check(target)
+        return cmd_check(target, false)
     }
     std.sys.Stdio.write_err("ferro: unknown command `${cmd}`\n")
     1u8

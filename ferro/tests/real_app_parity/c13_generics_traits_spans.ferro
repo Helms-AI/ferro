@@ -1,0 +1,365 @@
+namespace c13;
+
+// ---- Generic User Functions (Turbofish, Inference, Higher-Order, Recursive, Chained) ----
+
+pub struct ScoreItem {
+    pub id: u64,
+    pub score: u64,
+}
+
+priv fn id<T>(x: T) -> T { x }
+
+priv fn pair_first<A, B>(a: A, b: B) -> A {
+    let _ = b
+    a
+}
+
+priv fn pair_second<A, B>(a: A, b: B) -> B {
+    let _ = a
+    b
+}
+
+priv fn biggest<T: std.Ord + std.Copy>(a: T, b: T) -> T {
+    match a.cmp(b) {
+        .Less => b,
+        .Equal => a,
+        .Greater => a,
+    }
+}
+
+priv fn twice<T>(x: T, f: T -> T) -> T {
+    f(f(x))
+}
+
+priv fn quadruple<T>(x: T, f: T -> T) -> T {
+    twice(twice(x, f), f)
+}
+
+priv fn repeat_apply<T>(n: u64, x: T, f: T -> T) -> T {
+    if n == 0u64 { return x }
+    repeat_apply(n - 1u64, f(x), f)
+}
+
+priv fn fold_two<T>(xs: Vec<T>, init: u64, f: T -> u64, g: (u64, u64) -> u64) -> u64 {
+    let acc: u64 = init
+    let i: u64 = 0u64
+    while i < xs.len() {
+        let v: u64 = f(xs[i])
+        acc = g(acc, v)
+        i = i + 1u64
+    }
+    acc
+}
+
+priv fn first_or<T>(xs: Vec<T>, fallback: T) -> T {
+    if xs.len() > 0u64 { xs[0u64] } else { fallback }
+}
+
+priv fn wrap_some<T>(x: T) -> Option<T> {
+    Option<T>.Some(x)
+}
+
+// ---- Zero-Vtable Traits & Impls (Struct, Enum, Vec<T>, Primitives, Default Methods) ----
+
+pub trait FieldSink {
+    fn on_field(mut self, val: u64)
+    fn on_pair(mut self, a: u64, b: u64) {
+        self.on_field(a)
+        self.on_field(b)
+    }
+    fn total(self) -> u64
+}
+
+pub trait Scale {
+    fn scaled(self, k: u64) -> u64
+}
+
+pub struct SumSink {
+    pub acc: u64,
+    pub count: u64,
+}
+
+impl SumSink {
+    fn reset(mut self) {
+        self.acc = 0u64
+        self.count = 0u64
+    }
+}
+
+impl FieldSink for SumSink {
+    fn on_field(mut self, val: u64) {
+        self.acc = self.acc + val
+        self.count = self.count + 1u64
+    }
+    fn total(self) -> u64 {
+        self.acc
+    }
+}
+
+impl FieldSink for Vec<u64> {
+    fn on_field(mut self, val: u64) {
+        self.push(val)
+    }
+    fn total(self) -> u64 {
+        let s: u64 = 0u64
+        let i: u64 = 0u64
+        while i < self.len() {
+            s = s + self[i]
+            i = i + 1u64
+        }
+        s
+    }
+}
+
+impl Scale for u64 {
+    fn scaled(self, k: u64) -> u64 {
+        self * k
+    }
+}
+
+pub enum Shape {
+    Unit,
+    Boxed { w: u64 },
+}
+
+impl Scale for Shape {
+    fn scaled(self, k: u64) -> u64 {
+        match self {
+            .Unit => k,
+            .Boxed { w } => w * k,
+        }
+    }
+}
+
+priv fn run_sink<S: FieldSink>(mut s: S, a: u64, b: u64) -> u64 {
+    s.on_pair(a, b)
+    s.total()
+}
+
+priv fn scale_twice<X: Scale>(x: X, k: u64) -> u64 {
+    x.scaled(k) + x.scaled(k)
+}
+
+// ---- Test Helpers ----
+
+priv fn has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+// ---- Tests ----
+
+test "c13_01_generics_inference_and_ordering" {
+    // Explicit turbofish
+    assert id<u64>(42u64) == 42u64
+    assert id<str>("hello") == "hello"
+    assert pair_first<u64, str>(7u64, "ok") == 7u64
+    assert pair_second<u64, str>(7u64, "ok") == "ok"
+
+    // Type inference + .cmp() + std.Ordering
+    assert id(99u64) == 99u64
+    assert biggest(10u64, 25u64) == 25u64
+    assert biggest(-5i64, 3i64) == 3i64
+    assert biggest(1.5, 2.5) == 2.5
+    assert biggest("apple", "zebra") == "zebra"
+    assert (10u64.cmp(20u64) == std.Ordering.Less)
+    assert (20u64.cmp(20u64) == std.Ordering.Equal)
+    assert (30u64.cmp(20u64) == std.Ordering.Greater)
+
+    // Higher-order progressive inference + closures + generic-calls-generic + recursive generics
+    assert twice(10u64, { x => x + 1u64 }) == 12u64
+    assert twice("ab", { s => "${s}!" }) == "ab!!"
+    assert quadruple(2u64, { x => x * 2u64 }) == 32u64
+    assert repeat_apply(5u64, 1u64, { x => x + 3u64 }) == 16u64
+
+    // Vec<T> + Option<T> substitution + fold_two on Vec<ScoreItem>
+    let items: Vec<ScoreItem> = Vec.new()
+    items.push(ScoreItem { id: 1u64, score: 10u64 })
+    items.push(ScoreItem { id: 2u64, score: 25u64 })
+    items.push(ScoreItem { id: 3u64, score: 15u64 })
+    assert fold_two(items, 0u64, { it => it.score }, { a, b => a + b }) == 50u64
+    let f0: ScoreItem = first_or(items, ScoreItem { id: 0u64, score: 0u64 })
+    assert f0.id == 1u64 && f0.score == 10u64
+
+    let opt_v: Option<u64> = wrap_some(77u64)
+    let got: u64 = match opt_v {
+        .Some(v) => v,
+        .None => 0u64,
+    }
+    assert got == 77u64
+}
+
+test "c13_02_traits_impls_and_zero_vtable_ir" {
+    // Direct dispatch on struct (inherent + trait + default method)
+    let sink: SumSink = SumSink { acc: 0u64, count: 0u64 }
+    sink.on_pair(4u64, 6u64)
+    assert sink.total() == 10u64 && sink.count == 2u64
+    sink.reset()
+    assert sink.total() == 0u64 && sink.count == 0u64
+
+    // Bounded generic dispatch on struct & Vec<u64>
+    assert run_sink(mut sink, 11u64, 19u64) == 30u64
+    assert sink.count == 2u64
+
+    let xs: Vec<u64> = Vec.new()
+    assert run_sink(mut xs, 5u64, 8u64) == 13u64
+    assert xs.len() == 2u64
+
+    // Trait impls on primitive u64 and user enum Shape
+    assert 5u64.scaled(3u64) == 15u64
+    assert scale_twice(5u64, 3u64) == 30u64
+    let sh1: Shape = Shape.Unit
+    let sh2: Shape = Shape.Boxed { w: 7u64 }
+    assert sh1.scaled(4u64) == 4u64
+    assert sh2.scaled(4u64) == 28u64
+    assert scale_twice(sh2, 2u64) == 28u64
+
+    // Verify zero-vtable direct monomorphized IR
+    let bin: str = resolve_ferro_bin()
+    if bin.len() > 0u64 {
+        let src_p: str = "/tmp/c13_zv.ferro"
+        let ll_p: str = "/tmp/c13_zv.ll"
+        let obj_p: str = "/tmp/c13_zv_bin"
+        let code: str = "namespace zv;\npub trait T { fn get(self) -> u64 }\npub struct A { pub v: u64 }\nimpl T for A { fn get(self) -> u64 { self.v } }\npriv fn call_it<X: T>(x: X) -> u64 { x.get() }\npub fn main() -> u8 { let a: A = A { v: 7u64 }; assert call_it(a) == 7u64; 0u8 }\n"
+        assert std.sys.Fs.write_str(src_p, code)
+        let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${src_p}' --emit-llvm '${ll_p}' -o '${obj_p}' >/dev/null 2>&1")
+        let ir: str = std.sys.Fs.read_str(ll_p)
+        let _ = std.sys.Fs.remove(src_p)
+        let _ = std.sys.Fs.remove(ll_p)
+        let _ = std.sys.Fs.remove(obj_p)
+        assert rc == 0i32
+        assert has_substr(ir, "call i64 @fn_")
+        assert !has_substr(ir, "vtable")
+    }
+}
+
+test "c13_03_source_spans_and_json_diagnostics" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    // 1. Valid file with `ferro check --json`
+    let ok_p: str = "/tmp/c13_ok.ferro"
+    assert std.sys.Fs.write_str(ok_p, "namespace ok;\npub fn main() -> u8 { 0u8 }\n")
+    let ok_out: str = std.sys.Process.capture_sh("'${bin}' check --json '${ok_p}' 2>&1")
+    let _ = std.sys.Fs.remove(ok_p)
+    assert has_substr(ok_out, "\"schema_version\":1")
+    assert has_substr(ok_out, "\"ok\":true")
+    assert has_substr(ok_out, "\"diagnostics\":[]")
+
+    // 2. Missing required trait method -> exact file:line:col in text AND JSON
+    let mm_p: str = "/tmp/c13_missing_method.ferro"
+    let mm_src: str = "namespace mm;\npub trait Foo { fn bar(self) -> u64 }\npub struct S { pub x: u64 }\nimpl Foo for S {\n}\npub fn main() -> u8 { 0u8 }\n"
+    assert std.sys.Fs.write_str(mm_p, mm_src)
+    let mm_rc: i32 = std.sys.Process.exec_sh("'${bin}' check '${mm_p}' >/tmp/c13_mm.txt 2>&1")
+    let mm_txt: str = std.sys.Fs.read_str("/tmp/c13_mm.txt")
+    let mm_jrc: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${mm_p}' >/tmp/c13_mm.json 2>&1")
+    let mm_json: str = std.sys.Fs.read_str("/tmp/c13_mm.json")
+    let _ = std.sys.Fs.remove(mm_p)
+    let _ = std.sys.Fs.remove("/tmp/c13_mm.txt")
+    let _ = std.sys.Fs.remove("/tmp/c13_mm.json")
+    assert mm_rc != 0i32
+    assert has_substr(mm_txt, "/tmp/c13_missing_method.ferro:4:1: error:")
+    assert has_substr(mm_txt, "missing required trait method")
+    assert mm_jrc != 0i32
+    assert has_substr(mm_json, "\"schema_version\":1")
+    assert has_substr(mm_json, "\"ok\":false")
+    assert has_substr(mm_json, "\"file\":\"/tmp/c13_missing_method.ferro\"")
+    assert has_substr(mm_json, "\"line\":4")
+    assert has_substr(mm_json, "\"col\":1")
+
+    // 3. Unsatisfied trait bound -> exact file:line:col in text AND JSON
+    let ub_p: str = "/tmp/c13_unsat_bound.ferro"
+    let ub_src: str = "namespace ub;\npub trait Need { fn go(self) -> u64 }\npub struct NoImpl { pub v: u64 }\npriv fn run<T: Need>(x: T) -> u64 { x.go() }\npub fn main() -> u8 {\n    let n: NoImpl = NoImpl { v: 1u64 }\n    let _ = run(n)\n    0u8\n}\n"
+    assert std.sys.Fs.write_str(ub_p, ub_src)
+    let ub_rc: i32 = std.sys.Process.exec_sh("'${bin}' check '${ub_p}' >/tmp/c13_ub.txt 2>&1")
+    let ub_txt: str = std.sys.Fs.read_str("/tmp/c13_ub.txt")
+    let ub_jrc: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${ub_p}' >/tmp/c13_ub.json 2>&1")
+    let ub_json: str = std.sys.Fs.read_str("/tmp/c13_ub.json")
+    let _ = std.sys.Fs.remove(ub_p)
+    let _ = std.sys.Fs.remove("/tmp/c13_ub.txt")
+    let _ = std.sys.Fs.remove("/tmp/c13_ub.json")
+    assert ub_rc != 0i32
+    assert has_substr(ub_txt, "/tmp/c13_unsat_bound.ferro:7:13: error:")
+    assert has_substr(ub_txt, "trait bound")
+    assert ub_jrc != 0i32
+    assert has_substr(ub_json, "\"schema_version\":1")
+    assert has_substr(ub_json, "\"ok\":false")
+    assert has_substr(ub_json, "\"line\":7")
+    assert has_substr(ub_json, "\"col\":13")
+
+    // 4. Iter #3 type mismatch -> upgraded to exact file:line:col + JSON escaping on build --json
+    let tm_p: str = "/tmp/c13_type_err.ferro"
+    let tm_src: str = "namespace tm;\npub fn main() -> u8 {\n    let x: u64 = \"bad\"\n    let _ = x\n    0u8\n}\n"
+    assert std.sys.Fs.write_str(tm_p, tm_src)
+    let tm_rc: i32 = std.sys.Process.exec_sh("'${bin}' check '${tm_p}' >/tmp/c13_tm.txt 2>&1")
+    let tm_txt: str = std.sys.Fs.read_str("/tmp/c13_tm.txt")
+    let tm_brc: i32 = std.sys.Process.exec_sh("'${bin}' build --json '${tm_p}' -o /tmp/c13_tm_bin >/tmp/c13_tm.json 2>&1")
+    let tm_json: str = std.sys.Fs.read_str("/tmp/c13_tm.json")
+    let tm_trc: i32 = std.sys.Process.exec_sh("'${bin}' test --json '${tm_p}' >/tmp/c13_tmt.json 2>&1")
+    let tm_tjson: str = std.sys.Fs.read_str("/tmp/c13_tmt.json")
+    let _ = std.sys.Fs.remove(tm_p)
+    let _ = std.sys.Fs.remove("/tmp/c13_tm.txt")
+    let _ = std.sys.Fs.remove("/tmp/c13_tm.json")
+    let _ = std.sys.Fs.remove("/tmp/c13_tmt.json")
+    let _ = std.sys.Fs.remove("/tmp/c13_tm_bin")
+    assert tm_rc != 0i32
+    assert has_substr(tm_txt, "/tmp/c13_type_err.ferro:3:9: error:")
+    assert has_substr(tm_txt, "type mismatch")
+    assert tm_brc != 0i32
+    assert has_substr(tm_json, "\"schema_version\":1")
+    assert has_substr(tm_json, "\"ok\":false")
+    assert has_substr(tm_json, "\"file\":\"/tmp/c13_type_err.ferro\"")
+    assert has_substr(tm_json, "\"line\":3")
+    assert tm_trc != 0i32
+    assert has_substr(tm_tjson, "\"schema_version\":1")
+    assert has_substr(tm_tjson, "\"ok\":false")
+}
+
+test "c13_04_stdio_read_line_and_read_all" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    // read_line: handles \r\n, \n, final line without \n, and EOF -> None
+    let rl_p: str = "/tmp/c13_rl.ferro"
+    let rl_bin: str = "/tmp/c13_rl_bin"
+    let rl_src: str = "namespace rl;\npub fn main() -> u8 {\n    let out: str = \"\"\n    let cnt: u64 = 0u64\n    while true {\n        match std.sys.Stdio.read_line() {\n            .Some(line) => {\n                if cnt > 0u64 { out.push(\"|\") }\n                out.push(line)\n                cnt = cnt + 1u64\n            },\n            .None => break,\n        }\n    }\n    let res: str = \"\"\n    res.push_u64(cnt); res.push(\":\"); res.push(out)\n    std.sys.Stdio.write_out(res)\n    0u8\n}\n"
+    assert std.sys.Fs.write_str(rl_p, rl_src)
+    let b1: i32 = std.sys.Process.exec_sh("'${bin}' build '${rl_p}' -o '${rl_bin}' >/dev/null 2>&1")
+    assert b1 == 0i32
+    let r1: str = std.sys.Process.capture_sh("printf 'alpha\\r\\nbeta\\ngamma' | '${rl_bin}'")
+    let _ = std.sys.Fs.remove(rl_p)
+    let _ = std.sys.Fs.remove(rl_bin)
+    assert r1 == "3:alpha|beta|gamma"
+
+    // read_all: reads full stdin byte stream
+    let ra_p: str = "/tmp/c13_ra.ferro"
+    let ra_bin: str = "/tmp/c13_ra_bin"
+    let ra_src: str = "namespace ra;\npub fn main() -> u8 {\n    let all: str = std.sys.Stdio.read_all()\n    let res: str = \"\"\n    res.push_u64(all.len()); res.push(\":\"); res.push(all)\n    std.sys.Stdio.write_out(res)\n    0u8\n}\n"
+    assert std.sys.Fs.write_str(ra_p, ra_src)
+    let b2: i32 = std.sys.Process.exec_sh("'${bin}' build '${ra_p}' -o '${ra_bin}' >/dev/null 2>&1")
+    assert b2 == 0i32
+    let r2: str = std.sys.Process.capture_sh("printf 'hello\\nworld' | '${ra_bin}'")
+    let _ = std.sys.Fs.remove(ra_p)
+    let _ = std.sys.Fs.remove(ra_bin)
+    assert r2 == "11:hello\nworld"
+}
