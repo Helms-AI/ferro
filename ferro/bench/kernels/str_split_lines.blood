@@ -1,0 +1,66 @@
+// Ferro conformance & benchmark kernel: str_split_lines
+// Golden checksum (blood/bench/bvr/sums.tsv): 9352197010912807835
+namespace bench.kernels.str_split_lines;
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn gen_text(len: u64) -> Bytes {
+    let b: Bytes = Bytes.with_capacity(len)
+    let x: u64 = 12345
+    let line: u64 = 0
+    for _i in 0..len {
+        x = x * 6364136223846793005 + 1442695040888963407
+        if line == 0 {
+            b.push_byte(10u8)
+            line = 20 + (x >> 58)
+        } else {
+            b.push_byte((97 + (x >> 60)).to_u8())
+            line = line - 1
+        }
+    }
+    b
+}
+
+@overflow(wrap)
+fn row_lines(src: [u8]) -> u64 {
+    let n: u64 = src.len()
+    let lens: Vec<u64> = Vec.with_capacity<u64>(n / 32)
+    let at: u64 = 0
+    while at < n {
+        let start: u64 = at
+        let nl: u64 = std.bytes.find_byte(src, start, n, 10u8)
+        at = if nl == n { nl } else { nl + 1 }
+        let end: u64 = if nl > start && src[nl - 1] == 13u8 { nl - 1 } else { nl }
+        lens.push(end - start)
+    }
+    let nlen: u64 = lens.len()
+    let acc: u64 = nlen
+    for i in 0..nlen {
+        acc = fold(acc, lens[i])
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let tb: Bytes = gen_text(4194304)
+    row_lines(tb.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let tb: Bytes = gen_text(4194304)
+    let tv: [u8] = tb.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_lines(tv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW str_split_lines ${ck} ${ns}\n")
+}

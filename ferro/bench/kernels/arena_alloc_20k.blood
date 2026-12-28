@@ -1,0 +1,39 @@
+// Ferro conformance & benchmark kernel: arena_alloc_20k
+// Golden checksum (blood/bench/bvr/sums.tsv): 4157623800711223101
+namespace bench.kernels.arena_alloc_20k;
+
+@derive(Copy)
+struct Node { a: u64, b: u64, c: u64, d: u64 }
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn absorb(acc: u64, x: u64) -> u64 { mix(fold(acc, x)) }
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    provide { Arena } {
+        let n: u64 = 20000
+        let ar: [Node] = std.slice.new<Node>(n, Node { a: 0, b: 0, c: 0, d: 0 })
+        let last: u64 = 0
+        for i in 0..n {
+            ar[i] = Node { a: i, b: mix(i), c: i + 1, d: mix(i + 1) }
+            last = i
+        }
+        let h: u64 = fold(last, n)
+        for j in 0..n {
+            let nd: Node = ar[j]
+            h = absorb(absorb(absorb(absorb(h, nd.a), nd.b), nd.c), nd.d)
+        }
+        h
+    }
+}

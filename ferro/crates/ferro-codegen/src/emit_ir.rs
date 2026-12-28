@@ -283,6 +283,10 @@ declare void @ferro_rt_bytes_from_str(ptr, ptr)
 declare i1 @ferro_rt_parse_u64(ptr, ptr)
 declare void @ferro_rt_sort_u64(ptr, i64)
 declare i1 @ferro_rt_bytes_eq(ptr, ptr, i64)
+declare i64 @ferro_rt_find_byte(ptr, i64, i64, i64, i8)
+declare i64 @ferro_rt_bytes_find(ptr, i64, i64, i64, ptr, i64)
+declare void @ferro_rt_hex_encode(ptr, ptr, i64)
+declare i1 @ferro_rt_hex_decode(ptr, ptr, ptr)
 declare i1 @ferro_rt_validate_utf8(ptr, i64)
 declare void @ferro_rt_blake3(ptr, i64, ptr)
 declare void @ferro_rt_sha256(ptr, i64, ptr)
@@ -811,6 +815,47 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             ));
                         }
                     }
+                    "bytes_find_byte" if args.len() == 4 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let fr = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let to = self.emit_operand(func, &args[2], TypeTable::U64);
+                            let b = self.emit_operand(func, &args[3], TypeTable::U8);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_find_byte(ptr {p}, i64 {l}, i64 {fr}, i64 {to}, i8 {b})\n  store i64 {r}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "bytes_find" if args.len() == 4 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (hp, hl) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let fr = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let to = self.emit_operand(func, &args[2], TypeTable::U64);
+                            let (np, nl) = self.extract_slice_ptr_len64(func, &args[3]);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_bytes_find(ptr {hp}, i64 {hl}, i64 {fr}, i64 {to}, ptr {np}, i64 {nl})\n  store i64 {r}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "enc_hex_str" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_hex_encode(ptr {dp}, ptr {p}, i64 {l})"));
+                        }
+                    }
+                    "enc_push_hex_decoded" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let sp = self.operand_as_str_ptr(func, &args[1], 0);
+                        let out_p = match dst {
+                            Some(d) => self.emit_place_addr(func, d),
+                            None => "%scratch_i64".to_owned(),
+                        };
+                        let (ok, fl) = (self.fresh_reg(), self.fresh_reg());
+                        self.ir(format_args!("  {ok} = call i1 @ferro_rt_hex_decode(ptr {bp}, ptr {sp}, ptr {out_p})\n  {fl} = xor i1 {ok}, true"));
+                        if let Some((flag_loc, _)) = failable {
+                            self.ir(format_args!("  store i1 {fl}, ptr %loc_{}, align 1", flag_loc.0));
+                        }
+                    }
                     "bytes_validate_utf8" if args.len() == 1 && self.target == TargetKind::NativeHost => {
                         let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
                         let (ok, fl) = (self.fresh_reg(), self.fresh_reg());
@@ -1192,13 +1237,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
         let (mut lv, mut rv) = (self.emit_operand(func, lhs, l_ty), self.emit_operand(func, rhs, r_ty));
         let (ll, rl) = (layout_of(self.typed, l_ty, self.width), layout_of(self.typed, r_ty, self.width));
         if ll.llvm_ty != ol.llvm_ty && ol.llvm_ty.starts_with('i') && ll.llvm_ty.starts_with('i') {
+            let cop = if ll.llvm_ty[1..].parse::<u32>().unwrap_or(64) > ol.llvm_ty[1..].parse::<u32>().unwrap_or(64) { "trunc" } else { "zext" };
             let ext = self.fresh_reg();
-            self.ir(format_args!("  {ext} = zext {} {lv} to {}", ll.llvm_ty, ol.llvm_ty));
+            self.ir(format_args!("  {ext} = {cop} {} {lv} to {}", ll.llvm_ty, ol.llvm_ty));
             lv = ext;
         }
         if rl.llvm_ty != ol.llvm_ty && ol.llvm_ty.starts_with('i') && rl.llvm_ty.starts_with('i') {
+            let cop = if rl.llvm_ty[1..].parse::<u32>().unwrap_or(64) > ol.llvm_ty[1..].parse::<u32>().unwrap_or(64) { "trunc" } else { "zext" };
             let ext = self.fresh_reg();
-            self.ir(format_args!("  {ext} = zext {} {rv} to {}", rl.llvm_ty, ol.llvm_ty));
+            self.ir(format_args!("  {ext} = {cop} {} {rv} to {}", rl.llvm_ty, ol.llvm_ty));
             rv = ext;
         }
 

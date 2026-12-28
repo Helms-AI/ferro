@@ -1,0 +1,153 @@
+// Ferro conformance & benchmark kernel: bytes_find_any
+// Golden checksum (blood/bench/bvr/sums.tsv): 2665056380124614941
+namespace bench.kernels.bytes_find_any;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn ext_lcg(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+
+fn push_ascii(mut b: Bytes, s: str) {
+    for i in 0..s.len() { b.push_byte(s.byte(i)) }
+}
+
+@overflow(wrap)
+fn gen_blood_source(len: u64) -> Bytes {
+    let b: Bytes = Bytes.with_capacity(len + 64)
+    let rng: u64 = 0xfeedfacecafebeef
+    let col: u64 = 0
+    while b.len() < len {
+        rng = ext_lcg(rng)
+        let r: u64 = rng >> 32
+        let sel: u64 = r % 128
+        if sel == 0 { push_ascii(mut b, "struct") }
+        else if sel == 1 { push_ascii(mut b, "enum") }
+        else if sel == 2 { push_ascii(mut b, "trait") }
+        else if sel == 3 { push_ascii(mut b, "service") }
+        else if sel == 4 { push_ascii(mut b, "layer") }
+        else if sel == 5 { push_ascii(mut b, "impl") }
+        else if sel == 6 { push_ascii(mut b, "const") }
+        else if sel == 7 { push_ascii(mut b, "namespace") }
+        else if sel == 8 { push_ascii(mut b, "match") }
+        else if sel == 9 { push_ascii(mut b, "while") }
+        else if sel == 10 { push_ascii(mut b, "return") }
+        else if sel == 11 { push_ascii(mut b, "break") }
+        else if sel == 12 { push_ascii(mut b, "continue") }
+        else if sel == 13 { push_ascii(mut b, "fails") }
+        else if sel == 14 { push_ascii(mut b, "needs") }
+        else if sel == 15 { push_ascii(mut b, "provide") }
+        else if sel < 40 {
+            push_ascii(mut b, "alpha_")
+            b.push_byte((48 + (r & 7)).to_u8())
+        } else if sel < 64 {
+            push_ascii(mut b, "value_x")
+            b.push_byte((97 + ((r >> 3) & 7)).to_u8())
+        } else if sel < 88 { push_ascii(mut b, "node_id") }
+        else if sel < 104 { push_ascii(mut b, "compute_hash") }
+        else if sel < 116 { push_ascii(mut b, "u64") }
+        else { push_ascii(mut b, "0x1a2b") }
+        col = col + 1
+        if col >= 10 {
+            b.push_byte(10u8)
+            col = 0
+        } else {
+            b.push_byte(32u8)
+        }
+    }
+    b.truncate(len)
+    b
+}
+
+fn gen_keyword_needles() -> Vec<Bytes> {
+    let ns: Vec<Bytes> = Vec.with_capacity<Bytes>(16)
+    ns.push(std.bytes.from_str("struct"))
+    ns.push(std.bytes.from_str("enum"))
+    ns.push(std.bytes.from_str("trait"))
+    ns.push(std.bytes.from_str("service"))
+    ns.push(std.bytes.from_str("layer"))
+    ns.push(std.bytes.from_str("impl"))
+    ns.push(std.bytes.from_str("const"))
+    ns.push(std.bytes.from_str("namespace"))
+    ns.push(std.bytes.from_str("match"))
+    ns.push(std.bytes.from_str("while"))
+    ns.push(std.bytes.from_str("return"))
+    ns.push(std.bytes.from_str("break"))
+    ns.push(std.bytes.from_str("continue"))
+    ns.push(std.bytes.from_str("fails"))
+    ns.push(std.bytes.from_str("needs"))
+    ns.push(std.bytes.from_str("provide"))
+    ns
+}
+
+@derive(Copy)
+struct ScanHit { cnt: u64, sum: u64 }
+
+@overflow(wrap)
+fn scan_one_needle(buf: [u8], needle: [u8], id: u64) -> ScanHit {
+    let n: u64 = buf.len()
+    let m: u64 = needle.len()
+    let at: u64 = 0
+    let cnt: u64 = 0
+    let sum: u64 = 0
+    while at + m <= n {
+        let pos: u64 = std.bytes.find(buf, at, n, needle)
+        if pos >= n { break }
+        cnt = cnt + 1
+        sum = sum + mix((pos << 8) | id)
+        at = pos + m
+    }
+    ScanHit { cnt: cnt, sum: sum }
+}
+
+@overflow(wrap)
+fn row_bytes_find_any(buf: [u8], needles: [Bytes]) -> u64 {
+    let cnt8: u64 = 0
+    let sum8: u64 = 0
+    for i in 0..8u64 {
+        let hit: ScanHit = scan_one_needle(buf, needles[i].view_of(), i)
+        cnt8 = cnt8 + hit.cnt
+        sum8 = sum8 + hit.sum
+    }
+    let cnt16: u64 = 0
+    let sum16: u64 = 0
+    for i in 0..16u64 {
+        let hit: ScanHit = scan_one_needle(buf, needles[i].view_of(), i)
+        cnt16 = cnt16 + hit.cnt
+        sum16 = sum16 + hit.sum
+    }
+    fold(fold(fold(fold(0xcbf29ce484222325, cnt8), sum8), cnt16), sum16)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let src: Bytes = gen_blood_source(8388608)
+    let ns: Vec<Bytes> = gen_keyword_needles()
+    row_bytes_find_any(src.view_of(), ns.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let src: Bytes = gen_blood_source(8388608)
+    let ns: Vec<Bytes> = gen_keyword_needles()
+    let sv: [u8] = src.view_of()
+    let nv: [Bytes] = ns.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_bytes_find_any(sv, nv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let elapsed: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW bytes_find_any ${ck} ${elapsed}\n")
+}

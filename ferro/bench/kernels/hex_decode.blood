@@ -1,0 +1,51 @@
+// Ferro conformance & benchmark kernel: hex_decode
+// Golden checksum (blood/bench/bvr/sums.tsv): 269523081
+namespace bench.kernels.hex_decode;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn row_hex_decode(hexs: str) -> u64 {
+    let b: Bytes = Bytes.new()
+    let n: u64 = try { std.enc.push_hex_decoded(b, hexs)? } catch { _ => 0 }
+    let out: [u8] = b.view_of()
+    let olen: u64 = out.len()
+    let s: u64 = n
+    for j in 0..olen {
+        s = s + out[j].to_u64()
+    }
+    s
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 2097152
+    let raw: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { raw.push_byte((mix(i) & 255).to_u8()) }
+    let hexs: str = std.enc.hex_str(raw.view_of())
+    row_hex_decode(hexs)
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let n: u64 = 2097152
+    let raw: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { raw.push_byte((mix(i) & 255).to_u8()) }
+    let hexs: str = std.enc.hex_str(raw.view_of())
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_hex_decode(hexs)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW hex_decode ${ck} ${ns}\n")
+}

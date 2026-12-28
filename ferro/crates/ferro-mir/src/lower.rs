@@ -1528,6 +1528,31 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 });
                 return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
             }
+            if recv_path == "std.enc" {
+                if mname == "hex_str" && args.len() == 1 {
+                    let arg0 = self.lower_expr(args[0].expr);
+                    let dst = self.temp_local(TypeTable::STR, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic("enc_hex_str".to_owned()),
+                        args: vec![arg0],
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+                if mname == "push_hex_decoded" && args.len() == 2 {
+                    let bp = self.lower_to_place(args[0].expr);
+                    let s_op = self.lower_expr(args[1].expr);
+                    return self.emit_failable_call(
+                        TypeTable::U64,
+                        TypeTable::U8,
+                        MirCallee::Intrinsic("enc_push_hex_decoded".to_owned()),
+                        vec![Operand::MutAddr(bp), s_op],
+                        span,
+                    );
+                }
+            }
         }
 
         let recv_ty = self.lowerer.typed.types.shallow_resolve(self.expr_ty(receiver));

@@ -1,0 +1,114 @@
+// Ferro cryptographic & keyed hashing: BLAKE3, SHA-256, SipHash-2-4 & CRC32C (<= 1060 prod LOC).
+namespace std.hash;
+
+pub fn blake3_bytes(data: [u8]) -> [u8; 32] {
+    std.hash.blake3(data)
+}
+
+pub fn sha256_bytes(data: [u8]) -> [u8; 32] {
+    std.hash.sha256(data)
+}
+
+pub fn digest_eq_32(a: [u8; 32], b: [u8; 32]) -> bool {
+    let diff: u8 = 0u8
+    for i in 0..32u64 {
+        diff = diff | (a[i] ^ b[i])
+    }
+    diff == 0u8
+}
+
+fn hex_nibble_char(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+pub fn digest_hex_32(d: [u8; 32]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(64)
+    for i in 0..32u64 {
+        let b: u8 = d[i]
+        out.push_byte(hex_nibble_char(b >> 4))
+        out.push_byte(hex_nibble_char(b & 15u8))
+    }
+    out
+}
+
+@overflow(wrap)
+fn rotl64(x: u64, b: u64) -> u64 {
+    (x << b) | (x >> (64u64 - b))
+}
+
+@overflow(wrap)
+pub fn siphash24(k0: u64, k1: u64, data: [u8]) -> u64 {
+    let v0: u64 = k0 ^ 0x736f6d6570736575u64
+    let v1: u64 = k1 ^ 0x646f72616e646f6du64
+    let v2: u64 = k0 ^ 0x6c7967656e657261u64
+    let v3: u64 = k1 ^ 0x7465646279746573u64
+    let n: u64 = data.len()
+    let blocks: u64 = n & 0xfffffffffffffff8u64
+    let i: u64 = 0
+    while i < blocks {
+        let m: u64 = std.bytes.load_u64_le(data, i)
+        v3 = v3 ^ m
+        for _r in 0..2u64 {
+            v0 = v0 + v1; v1 = rotl64(v1, 13); v1 = v1 ^ v0; v0 = rotl64(v0, 32)
+            v2 = v2 + v3; v3 = rotl64(v3, 16); v3 = v3 ^ v2
+            v0 = v0 + v3; v3 = rotl64(v3, 21); v3 = v3 ^ v0
+            v2 = v2 + v1; v1 = rotl64(v1, 17); v1 = v1 ^ v2; v2 = rotl64(v2, 32)
+        }
+        v0 = v0 ^ m
+        i = i + 8
+    }
+    let last: u64 = (n & 255u64) << 56
+    let rem: u64 = n - blocks
+    for r in 0..rem {
+        last = last | (data[blocks + r].to_u64() << (r * 8))
+    }
+    v3 = v3 ^ last
+    for _r in 0..2u64 {
+        v0 = v0 + v1; v1 = rotl64(v1, 13); v1 = v1 ^ v0; v0 = rotl64(v0, 32)
+        v2 = v2 + v3; v3 = rotl64(v3, 16); v3 = v3 ^ v2
+        v0 = v0 + v3; v3 = rotl64(v3, 21); v3 = v3 ^ v0
+        v2 = v2 + v1; v1 = rotl64(v1, 17); v1 = v1 ^ v2; v2 = rotl64(v2, 32)
+    }
+    v0 = v0 ^ last
+    v2 = v2 ^ 0xffu64
+    for _r in 0..4u64 {
+        v0 = v0 + v1; v1 = rotl64(v1, 13); v1 = v1 ^ v0; v0 = rotl64(v0, 32)
+        v2 = v2 + v3; v3 = rotl64(v3, 16); v3 = v3 ^ v2
+        v0 = v0 + v3; v3 = rotl64(v3, 21); v3 = v3 ^ v0
+        v2 = v2 + v1; v1 = rotl64(v1, 17); v1 = v1 ^ v2; v2 = rotl64(v2, 32)
+    }
+    v0 ^ v1 ^ v2 ^ v3
+}
+
+@overflow(wrap)
+pub fn crc32c(data: [u8]) -> u32 {
+    let crc: u32 = 0xffffffffu32
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u32()
+        for _b in 0..8u64 {
+            let mask: u32 = if (crc & 1u32) != 0u32 { 0x82f63b78u32 } else { 0u32 }
+            crc = (crc >> 1) ^ mask
+        }
+    }
+    crc ^ 0xffffffffu32
+}
+
+test "hash_blake3_sha256_and_constant_time_eq" {
+    let empty: Bytes = Bytes.new()
+    let b3: [u8; 32] = blake3_bytes(empty.view_of())
+    let s2: [u8; 32] = sha256_bytes(empty.view_of())
+    assert b3[0] == 0xafu8 && b3[1] == 0x13u8
+    assert s2[0] == 0xe3u8 && s2[1] == 0xb0u8
+    assert digest_eq_32(b3, blake3_bytes(empty.view_of()))
+    assert !digest_eq_32(b3, s2)
+    let hx: Bytes = digest_hex_32(s2)
+    assert hx.len() == 64 && hx.byte(0) == 101u8 && hx.byte(1) == 51u8
+}
+
+test "hash_siphash24_and_crc32c_vectors" {
+    let msg: Bytes = std.bytes.from_str("123456789")
+    assert crc32c(msg.view_of()) == 0xe3069283u32
+    let s1: u64 = siphash24(0x0706050403020100u64, 0x0f0e0d0c0b0a0908u64, msg.view_of())
+    let s2: u64 = siphash24(0x0706050403020100u64, 0x0f0e0d0c0b0a0909u64, msg.view_of())
+    assert s1 != 0 && s1 != s2
+}
