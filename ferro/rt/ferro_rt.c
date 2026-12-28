@@ -17,6 +17,9 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 // ── 1. Optional libmimalloc dlopen + TLS size-class free-list slab fallback ──────────────
 typedef void *(*mi_malloc_aligned_fn)(size_t, size_t);
@@ -36,11 +39,13 @@ static const uint16_t k_class_caps[TLS_NUM_CLASSES] = {256, 256, 128, 64, 32, 16
 typedef struct FreeNode { struct FreeNode *next; } FreeNode;
 typedef struct ArenaSlab { struct ArenaSlab *prev; size_t cap; size_t used; uint8_t data[]; } ArenaSlab;
 
+#define TLS_LARGE_BINS 18
 typedef struct {
     FreeNode *heads[TLS_NUM_CLASSES];
     uint16_t counts[TLS_NUM_CLASSES];
     ArenaSlab *arena_head;
     ArenaSlab *arena_spare;
+    void *large_bins[TLS_LARGE_BINS];
     uint64_t heap_allocs;
     uint64_t heap_bytes;
     uint64_t buffer_copies;
@@ -67,6 +72,9 @@ static void tls_cleanup_cb(void *arg) {
     free_slabs(tls->arena_head);
     free_slabs(tls->arena_spare);
     tls->arena_head = tls->arena_spare = NULL;
+    for (int b = 0; b < TLS_LARGE_BINS; b++) {
+        if (tls->large_bins[b]) { free(tls->large_bins[b]); tls->large_bins[b] = NULL; }
+    }
 }
 
 static void rt_init_once(void) {
@@ -93,6 +101,16 @@ void ferro_rt_init(void) {
 
 bool ferro_rt_using_mimalloc(void) { ferro_rt_init(); return g_mi_malloc_aligned != NULL; }
 
+static int large_bin_for(size_t size, size_t *rounded_out) {
+    if (size <= 4096U) return -1;
+    unsigned lg = 64U - (unsigned)__builtin_clzll((unsigned long long)(size - 1U));
+    if (lg < 13U) lg = 13U;
+    unsigned idx = lg - 13U;
+    if (idx >= TLS_LARGE_BINS) return -1;
+    *rounded_out = (size_t)1ULL << lg;
+    return (int)idx;
+}
+
 static int size_class_for(size_t size, size_t align) {
     if (align > 16 || size > k_class_sizes[TLS_NUM_CLASSES - 1]) return -1;
     for (int i = 0; i < TLS_NUM_CLASSES; i++) if (size <= k_class_sizes[i]) return i;
@@ -108,12 +126,17 @@ void *ferro_alloc(size_t size, size_t align) {
         p = g_mi_malloc_aligned(req, eff_align);
     } else {
         int cls = size_class_for(req, eff_align);
+        size_t lcap = 0;
+        int lbin = (cls < 0 && eff_align <= 16) ? large_bin_for(req, &lcap) : -1;
         if (cls >= 0 && g_tls.heads[cls]) {
             FreeNode *n = g_tls.heads[cls];
             g_tls.heads[cls] = n->next;
             g_tls.counts[cls]--;
             p = n;
-        } else if (posix_memalign(&p, eff_align, cls >= 0 ? k_class_sizes[cls] : req) != 0) {
+        } else if (lbin >= 0 && g_tls.large_bins[lbin]) {
+            p = g_tls.large_bins[lbin];
+            g_tls.large_bins[lbin] = NULL;
+        } else if (posix_memalign(&p, eff_align, cls >= 0 ? k_class_sizes[cls] : (lbin >= 0 ? lcap : req)) != 0) {
             p = NULL;
         }
     }
@@ -128,11 +151,15 @@ void ferro_free(void *ptr, size_t size) {
     ferro_rt_init();
     if (g_mi_free) { g_mi_free(ptr); return; }
     int cls = size_class_for(size == 0 ? 1 : size, 16);
+    size_t lcap = 0;
+    int lbin = (cls < 0) ? large_bin_for(size, &lcap) : -1;
     if (cls >= 0 && g_tls.counts[cls] < k_class_caps[cls]) {
         FreeNode *n = (FreeNode *)ptr;
         n->next = g_tls.heads[cls];
         g_tls.heads[cls] = n;
         g_tls.counts[cls]++;
+    } else if (lbin >= 0 && !g_tls.large_bins[lbin]) {
+        g_tls.large_bins[lbin] = ptr;
     } else {
         free(ptr);
     }
@@ -152,6 +179,16 @@ void *ferro_buf_alloc(size_t elem_size, size_t cap) {
 void *ferro_buf_realloc(void *ptr, size_t elem_size, size_t old_cap, size_t new_cap) {
     if (new_cap >= FERRO_CAP_LIMIT) ferro_trap(FERRO_TRAP_OVERFLOW, "ferro_buf_realloc:cap_limit");
     if (!ptr) return ferro_buf_alloc(elem_size, new_cap);
+    size_t old_total = old_cap * elem_size + FERRO_BUF_GUARD_BYTES;
+    size_t new_payload = new_cap * elem_size;
+    size_t new_total = new_payload + FERRO_BUF_GUARD_BYTES;
+    if (g_mi_realloc_aligned && old_total > 4096U && new_total > 4096U) {
+        uint8_t *rp = (uint8_t *)g_mi_realloc_aligned(ptr, new_total, 16);
+        if (!rp) ferro_trap(FERRO_TRAP_USE_AFTER_FREE, "ferro_buf_realloc:oom");
+        memset(rp + new_payload, 0, FERRO_BUF_GUARD_BYTES);
+        g_tls.buffer_copies++;
+        return rp;
+    }
     uint8_t *dst = (uint8_t *)ferro_buf_alloc(elem_size, new_cap);
     size_t copy_n = (old_cap < new_cap ? old_cap : new_cap) * elem_size;
     if (copy_n > 0) { memcpy(dst, ptr, copy_n); g_tls.buffer_copies++; }
@@ -266,35 +303,87 @@ FerroStr ferro_str_view(const FerroStr *s) {
 
 void ferro_str_push_bytes(FerroStr *s, const uint8_t *data, size_t add) {
     if (add == 0) return;
+    if (s->cap > 0) {
+        size_t cur_len = (size_t)s->len, next_len = cur_len + add;
+        if (__builtin_expect(next_len <= (size_t)s->cap, 1)) {
+            memcpy(s->ptr + cur_len, data, add);
+            s->len = (int64_t)next_len;
+            return;
+        }
+    }
     size_t cur_len = ferro_str_len(s), next_len = cur_len + add;
     if (ferro_str_is_sso(s) && next_len <= FERRO_STR_SSO_MAX) {
         memcpy(((uint8_t *)s) + cur_len, data, add);
         ((uint8_t *)s)[23] = (uint8_t)(FERRO_STR_SSO_TAG | (uint8_t)next_len);
         return;
     }
-    if (s->cap > 0 && next_len <= (size_t)s->cap) {
-        memcpy(s->ptr + cur_len, data, add);
-        s->len = (int64_t)next_len;
-        return;
-    }
-    size_t new_cap = next_len < 32 ? 32 : next_len;
+    size_t new_cap = next_len < 64 ? 64 : next_len;
     if (s->cap > 0 && (size_t)s->cap * 2 > new_cap) new_cap = (size_t)s->cap * 2;
-    uint8_t *buf;
-    if (s->cap > 0) {
-        buf = (uint8_t *)ferro_buf_realloc(s->ptr, 1, (size_t)s->cap, new_cap);
-    } else {
-        buf = (uint8_t *)ferro_buf_alloc(1, new_cap);
-        if (cur_len > 0) memcpy(buf, ferro_str_data(s), cur_len);
-    }
+    uint8_t *buf = (s->cap > 0)
+        ? (uint8_t *)ferro_buf_realloc(s->ptr, 1, (size_t)s->cap, new_cap)
+        : (uint8_t *)ferro_buf_alloc(1, new_cap);
+    if (s->cap <= 0 && cur_len > 0) memcpy(buf, ferro_str_data(s), cur_len);
     memcpy(buf + cur_len, data, add);
     s->ptr = buf; s->len = (int64_t)next_len; s->cap = (int64_t)new_cap;
 }
 
+static const char DEC_PAIRS[201] =
+    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+static inline void write_8digits(uint8_t *dst, uint32_t v) {
+    uint32_t hi = v / 10000U, lo = v % 10000U;
+    uint32_t d0 = (hi / 100U) * 2U, d1 = (hi % 100U) * 2U;
+    uint32_t d2 = (lo / 100U) * 2U, d3 = (lo % 100U) * 2U;
+    memcpy(dst + 0, DEC_PAIRS + d0, 2);
+    memcpy(dst + 2, DEC_PAIRS + d1, 2);
+    memcpy(dst + 4, DEC_PAIRS + d2, 2);
+    memcpy(dst + 6, DEC_PAIRS + d3, 2);
+}
+
+static inline size_t fmt_head_u32(uint8_t *dst, uint32_t v) {
+    if (v < 10U) { dst[0] = (uint8_t)('0' + v); return 1; }
+    if (v < 100U) { memcpy(dst, DEC_PAIRS + v * 2U, 2); return 2; }
+    if (v < 10000U) {
+        uint32_t q = v / 100U, r = (v % 100U) * 2U;
+        if (q < 10U) { dst[0] = (uint8_t)('0' + q); memcpy(dst + 1, DEC_PAIRS + r, 2); return 3; }
+        memcpy(dst, DEC_PAIRS + q * 2U, 2); memcpy(dst + 2, DEC_PAIRS + r, 2); return 4;
+    }
+    uint32_t hi = v / 10000U, lo = v % 10000U;
+    size_t n = fmt_head_u32(dst, hi);
+    uint32_t d2 = (lo / 100U) * 2U, d3 = (lo % 100U) * 2U;
+    memcpy(dst + n, DEC_PAIRS + d2, 2);
+    memcpy(dst + n + 2, DEC_PAIRS + d3, 2);
+    return n + 4U;
+}
+
 void ferro_str_push_u64(FerroStr *s, uint64_t val) {
+    uint8_t *sb = (uint8_t *)s;
     uint8_t tmp[24];
-    size_t pos = sizeof(tmp);
-    do { tmp[--pos] = (uint8_t)('0' + (val % 10)); val /= 10; } while (val > 0);
-    ferro_str_push_bytes(s, tmp + pos, sizeof(tmp) - pos);
+    uint8_t *dst = (sb[23] == FERRO_STR_SSO_TAG) ? sb : tmp;
+    size_t n;
+    if (val < 100000000ULL) {
+        n = fmt_head_u32(dst, (uint32_t)val);
+    } else if (val < 10000000000000000ULL) {
+        uint32_t hi = (uint32_t)(val / 100000000ULL), lo = (uint32_t)(val % 100000000ULL);
+        n = fmt_head_u32(dst, hi);
+        write_8digits(dst + n, lo);
+        n += 8U;
+    } else {
+        uint64_t q = val / 100000000ULL;
+        uint32_t lo = (uint32_t)(val % 100000000ULL);
+        uint32_t top = (uint32_t)(q / 100000000ULL), mid = (uint32_t)(q % 100000000ULL);
+        n = fmt_head_u32(dst, top);
+        write_8digits(dst + n, mid);
+        write_8digits(dst + n + 8U, lo);
+        n += 16U;
+    }
+    if (dst == sb) {
+        sb[23] = (uint8_t)(FERRO_STR_SSO_TAG | (uint8_t)n);
+        return;
+    }
+    ferro_str_push_bytes(s, tmp, n);
 }
 
 FerroStr ferro_str_clone(const FerroStr *s) {
@@ -568,28 +657,75 @@ void ferro_rt_str_reset_empty(FerroStr *s) {
 uint8_t ferro_rt_str_byte(const FerroStr *s, uint64_t idx) { return ferro_str_data(s)[idx]; }
 uint64_t ferro_rt_str_len(const FerroStr *s) { return (uint64_t)ferro_str_len(s); }
 
+void *ferro_rt_vec_alloc_ptr(uint64_t elem_size, uint64_t cap) {
+    return cap > 0 ? ferro_buf_alloc((size_t)elem_size, (size_t)cap) : NULL;
+}
+
+void *ferro_rt_vec_calloc_ptr(uint64_t elem_size, uint64_t n) {
+    if (n == 0) return NULL;
+    ferro_rt_init();
+    size_t bytes = (size_t)n * (size_t)elem_size;
+    bool use_os_calloc = (!g_mi_malloc_aligned && bytes > 4096U);
+    uint8_t *p = use_os_calloc ? (uint8_t *)calloc(1, bytes + FERRO_BUF_GUARD_BYTES)
+                               : (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)n);
+    if (!p) ferro_trap(FERRO_TRAP_USE_AFTER_FREE, "vec_calloc_ptr:oom");
+    if (!use_os_calloc) memset(p, 0, bytes);
+    return p;
+}
+
+__attribute__((noinline, cold))
+void *ferro_rt_vec_grow_ptr(void *old_ptr, uint64_t elem_size, uint64_t old_cap, uint64_t new_cap) {
+    return ferro_buf_realloc(old_ptr, (size_t)elem_size, (size_t)old_cap, (size_t)new_cap);
+}
+
+void ferro_rt_vec_free_ptr(void *ptr, uint64_t elem_size, uint64_t cap) {
+    if (ptr && cap > 0) ferro_buf_free(ptr, (size_t)elem_size, (size_t)cap);
+}
+
 void ferro_rt_vec_with_cap(void *vec_slot, uint64_t elem_size, uint64_t cap) {
     FerroVecRaw *v = (FerroVecRaw *)vec_slot;
+    if (v->ptr && v->cap > 0) {
+        if ((uint64_t)v->cap >= cap) { v->len = 0; return; }
+        ferro_buf_free(v->ptr, (size_t)elem_size, (size_t)v->cap);
+    }
     v->ptr = cap > 0 ? (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)cap) : NULL;
     v->len = 0;
     v->cap = (int64_t)cap;
 }
 
+void ferro_rt_vec_drop(void *vec_slot, uint64_t elem_size) {
+    FerroVecRaw *v = (FerroVecRaw *)vec_slot;
+    if (v->ptr && v->cap > 0) {
+        ferro_buf_free(v->ptr, (size_t)elem_size, (size_t)v->cap);
+    }
+    v->ptr = NULL; v->len = 0; v->cap = 0;
+}
+
+void ferro_rt_str_drop(FerroStr *s) {
+    if (!ferro_str_is_sso(s) && s->ptr && s->cap > 0 && !ferro_str_is_niche(s)) {
+        ferro_buf_free(s->ptr, 1, (size_t)s->cap);
+    }
+    *s = ferro_str_from_bytes(NULL, 0);
+}
+
 void ferro_rt_vec_filled_zero(void *vec_slot, uint64_t elem_size, uint64_t n) {
     FerroVecRaw *v = (FerroVecRaw *)vec_slot;
     if (n == 0) { v->ptr = NULL; v->len = 0; v->cap = 0; return; }
+    ferro_rt_init();
     size_t bytes = (size_t)n * (size_t)elem_size;
-    uint8_t *p = (bytes >= 4096U) ? (uint8_t *)calloc(1, bytes + FERRO_BUF_GUARD_BYTES)
-                                  : (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)n);
+    bool use_os_calloc = (!g_mi_malloc_aligned && bytes > 4096U);
+    uint8_t *p = use_os_calloc ? (uint8_t *)calloc(1, bytes + FERRO_BUF_GUARD_BYTES)
+                               : (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)n);
     if (!p) ferro_trap(FERRO_TRAP_USE_AFTER_FREE, "vec_filled_zero:oom");
-    if (bytes < 4096U) memset(p, 0, bytes);
+    if (!use_os_calloc) memset(p, 0, bytes);
     v->ptr = p; v->len = (int64_t)n; v->cap = (int64_t)n;
 }
 
+__attribute__((noinline, cold))
 void ferro_rt_vec_grow(void *vec_slot, uint64_t elem_size) {
     FerroVecRaw *v = (FerroVecRaw *)vec_slot;
     size_t old_cap = v->cap > 0 ? (size_t)v->cap : 0;
-    size_t new_cap = old_cap < 8 ? 8 : old_cap * 2;
+    size_t new_cap = old_cap < 64 ? 64 : old_cap * 2;
     v->ptr = (uint8_t *)ferro_buf_realloc(v->ptr, (size_t)elem_size, old_cap, new_cap);
     v->cap = (int64_t)new_cap;
 }
@@ -605,22 +741,42 @@ void ferro_rt_bytes_from_str(void *bytes_slot, const FerroStr *s) {
 }
 
 bool ferro_rt_parse_u64(const FerroStr *s, uint64_t *out) {
-    const uint8_t *p = ferro_str_data(s);
-    size_t n = ferro_str_len(s);
-    if (n == 0) return false;
+    uint8_t tag = ((const uint8_t *)s)[23];
+    bool sso = tag >= FERRO_STR_SSO_TAG && tag <= (FERRO_STR_SSO_TAG + FERRO_STR_SSO_MAX);
+    const uint8_t *p = sso ? (const uint8_t *)s : s->ptr;
+    size_t n = sso ? (size_t)(tag & 0x1FU) : (size_t)s->len;
+    if (n == 0 || n > 20) return false;
     uint64_t acc = 0;
+    if (n <= 19) {
+        size_t i = 0;
+        for (; i + 8U <= n; i += 8U) {
+            uint64_t chunk;
+            memcpy(&chunk, p + i, 8);
+            if (((chunk & 0xF0F0F0F0F0F0F0F0ULL) | ((chunk + 0x0606060606060606ULL) & 0xF0F0F0F0F0F0F0F0ULL)) != 0x3030303030303030ULL) return false;
+            uint64_t val = chunk & 0x0F0F0F0F0F0F0F0FULL;
+            val = ((val * 10ULL) + (val >> 8)) & 0x00FF00FF00FF00FFULL;
+            val = ((val * 100ULL) + (val >> 16)) & 0x0000FFFF0000FFFFULL;
+            val = ((val * 10000ULL) + (val >> 32)) & 0xFFFFFFFFULL;
+            acc = acc * 100000000ULL + val;
+        }
+        for (; i < n; i++) {
+            uint8_t d = (uint8_t)(p[i] - (uint8_t)'0');
+            if (d > 9U) return false;
+            acc = acc * 10ULL + (uint64_t)d;
+        }
+        *out = acc;
+        return true;
+    }
     for (size_t i = 0; i < n; i++) {
-        uint8_t c = p[i];
-        if (c < '0' || c > '9') return false;
-        uint64_t d = (uint64_t)(c - '0');
-        if (acc > (UINT64_MAX - d) / 10ULL) return false;
-        acc = acc * 10ULL + d;
+        uint8_t d = (uint8_t)(p[i] - (uint8_t)'0');
+        if (d > 9U || acc > (UINT64_MAX - (uint64_t)d) / 10ULL) return false;
+        acc = acc * 10ULL + (uint64_t)d;
     }
     *out = acc;
     return true;
 }
 
-static void qsort_u64(uint64_t *a, int64_t lo, int64_t hi) {
+static void qsort_small_u64(uint64_t *a, int64_t lo, int64_t hi) {
     while (hi - lo > 20) {
         int64_t mid = lo + ((hi - lo) >> 1);
         if (a[mid] < a[lo]) { uint64_t t = a[lo]; a[lo] = a[mid]; a[mid] = t; }
@@ -633,12 +789,11 @@ static void qsort_u64(uint64_t *a, int64_t lo, int64_t hi) {
             while (a[j] > piv) j--;
             if (i <= j) { uint64_t t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
         }
-        if (j - lo < hi - i) { if (lo < j) qsort_u64(a, lo, j); lo = i; }
-        else { if (i < hi) qsort_u64(a, i, hi); hi = j; }
+        if (j - lo < hi - i) { if (lo < j) qsort_small_u64(a, lo, j); lo = i; }
+        else { if (i < hi) qsort_small_u64(a, i, hi); hi = j; }
     }
     for (int64_t i = lo + 1; i <= hi; i++) {
-        uint64_t v = a[i];
-        int64_t j = i - 1;
+        uint64_t v = a[i]; int64_t j = i - 1;
         while (j >= lo && a[j] > v) { a[j + 1] = a[j]; j--; }
         a[j + 1] = v;
     }
@@ -646,10 +801,33 @@ static void qsort_u64(uint64_t *a, int64_t lo, int64_t hi) {
 
 void ferro_rt_sort_u64(uint64_t *data, uint64_t len) {
     if (len <= 1) return;
-    if (len < 256) { qsort_u64(data, 0, (int64_t)len - 1); return; }
-    uint64_t stack_buf[4096];
-    uint64_t *tmp = (len <= 4096) ? stack_buf : (uint64_t *)malloc((size_t)len * sizeof(uint64_t));
-    if (!tmp) { qsort_u64(data, 0, (int64_t)len - 1); return; }
+    if (len < 128U) { qsort_small_u64(data, 0, (int64_t)len - 1); return; }
+    if (len <= 4096U) {
+        uint64_t tmp[4096];
+        uint16_t cnt[8][256];
+        memset(cnt, 0, sizeof(cnt));
+        uint16_t n16 = (uint16_t)len;
+        for (uint64_t i = 0; i < len; i++) {
+            uint64_t v = data[i];
+            cnt[0][v & 255U]++;         cnt[1][(v >> 8) & 255U]++;
+            cnt[2][(v >> 16) & 255U]++; cnt[3][(v >> 24) & 255U]++;
+            cnt[4][(v >> 32) & 255U]++; cnt[5][(v >> 40) & 255U]++;
+            cnt[6][(v >> 48) & 255U]++; cnt[7][(v >> 56) & 255U]++;
+        }
+        uint64_t *src = data, *dst = tmp;
+        for (int p = 0; p < 8; p++) {
+            int sh = p * 8;
+            if (cnt[p][(src[0] >> sh) & 255U] == n16) continue;
+            uint16_t off[256], acc = 0;
+            for (int b = 0; b < 256; b++) { off[b] = acc; acc = (uint16_t)(acc + cnt[p][b]); }
+            for (uint64_t i = 0; i < len; i++) { uint64_t v = src[i]; dst[off[(v >> sh) & 255U]++] = v; }
+            uint64_t *sw = src; src = dst; dst = sw;
+        }
+        if (src != data) memcpy(data, src, (size_t)len * sizeof(uint64_t));
+        return;
+    }
+    uint64_t *tmp = (uint64_t *)malloc((size_t)len * sizeof(uint64_t));
+    if (!tmp) { qsort_small_u64(data, 0, (int64_t)len - 1); return; }
     size_t cnt[8][256];
     memset(cnt, 0, sizeof(cnt));
     for (uint64_t i = 0; i < len; i++) {
@@ -666,18 +844,88 @@ void ferro_rt_sort_u64(uint64_t *data, uint64_t len) {
         uint64_t *sw = src; src = dst; dst = sw;
     }
     if (src != data) memcpy(data, src, (size_t)len * sizeof(uint64_t));
-    if (tmp != stack_buf) free(tmp);
+    free(tmp);
+}
+
+bool ferro_rt_bytes_eq(const uint8_t *a, const uint8_t *b, uint64_t len64) {
+    size_t len = (size_t)len64, i = 0;
+    if (a == b || len == 0) return true;
+#if defined(__aarch64__)
+    for (; i + 128U <= len; i += 128U) {
+        uint8x16_t d0 = veorq_u8(vld1q_u8(a + i),        vld1q_u8(b + i));
+        uint8x16_t d1 = veorq_u8(vld1q_u8(a + i + 16U),  vld1q_u8(b + i + 16U));
+        uint8x16_t d2 = veorq_u8(vld1q_u8(a + i + 32U),  vld1q_u8(b + i + 32U));
+        uint8x16_t d3 = veorq_u8(vld1q_u8(a + i + 48U),  vld1q_u8(b + i + 48U));
+        uint8x16_t d4 = veorq_u8(vld1q_u8(a + i + 64U),  vld1q_u8(b + i + 64U));
+        uint8x16_t d5 = veorq_u8(vld1q_u8(a + i + 80U),  vld1q_u8(b + i + 80U));
+        uint8x16_t d6 = veorq_u8(vld1q_u8(a + i + 96U),  vld1q_u8(b + i + 96U));
+        uint8x16_t d7 = veorq_u8(vld1q_u8(a + i + 112U), vld1q_u8(b + i + 112U));
+        uint8x16_t a0 = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
+        uint8x16_t a1 = vorrq_u8(vorrq_u8(d4, d5), vorrq_u8(d6, d7));
+        if (vmaxvq_u32(vreinterpretq_u32_u8(vorrq_u8(a0, a1))) != 0U) return false;
+    }
+#endif
+    return memcmp(a + i, b + i, len - i) == 0;
 }
 
 bool ferro_rt_validate_utf8(const uint8_t *s, uint64_t len64) {
     size_t len = (size_t)len64, i = 0;
-    while (i + 8U <= len) {
-        uint64_t w;
-        memcpy(&w, s + i, 8);
-        if ((w & 0x8080808080808080ULL) == 0ULL) { i += 8U; continue; }
-        break;
+#if defined(__aarch64__)
+    if (len >= 32U) {
+        static const uint8_t k_b1_hi[16] = {2,2,2,2,2,2,2,2, 0x80,0x80,0x80,0x80, 0x21,0x01,0x15,0x49};
+        static const uint8_t k_b1_lo[16] = {0xE7,0xA3,0x83,0x83,0x8B,0xCB,0xCB,0xCB,0xCB,0xCB,0xCB,0xCB,0xCB,0xDB,0xCB,0xCB};
+        static const uint8_t k_b2_hi[16] = {1,1,1,1,1,1,1,1, 0xE6,0xAE,0xBA,0xBA, 1,1,1,1};
+        const uint8x16_t t_b1h = vld1q_u8(k_b1_hi), t_b1l = vld1q_u8(k_b1_lo), t_b2h = vld1q_u8(k_b2_hi);
+        const uint8x16_t m0f = vdupq_n_u8(0x0FU), c_e0 = vdupq_n_u8(0xE0U), c_f0 = vdupq_n_u8(0xF0U), c_80 = vdupq_n_u8(0x80U);
+        uint8x16_t prev = vdupq_n_u8(0), err = vdupq_n_u8(0);
+        size_t end16 = (len - 16U) & ~(size_t)15U;
+        for (; i + 32U <= end16; i += 32U) {
+            uint8x16_t cur0 = vld1q_u8(s + i);
+            uint8x16_t p1_0 = vextq_u8(prev, cur0, 15);
+            uint8x16_t sc0 = vandq_u8(vandq_u8(vqtbl1q_u8(t_b1h, vshrq_n_u8(p1_0, 4)),
+                                               vqtbl1q_u8(t_b1l, vandq_u8(p1_0, m0f))),
+                                      vqtbl1q_u8(t_b2h, vshrq_n_u8(cur0, 4)));
+            uint8x16_t m23_0 = vandq_u8(vorrq_u8(vcgeq_u8(vextq_u8(prev, cur0, 14), c_e0),
+                                                 vcgeq_u8(vextq_u8(prev, cur0, 13), c_f0)), c_80);
+            err = vorrq_u8(err, veorq_u8(sc0, m23_0));
+
+            uint8x16_t cur1 = vld1q_u8(s + i + 16U);
+            uint8x16_t p1_1 = vextq_u8(cur0, cur1, 15);
+            uint8x16_t sc1 = vandq_u8(vandq_u8(vqtbl1q_u8(t_b1h, vshrq_n_u8(p1_1, 4)),
+                                               vqtbl1q_u8(t_b1l, vandq_u8(p1_1, m0f))),
+                                      vqtbl1q_u8(t_b2h, vshrq_n_u8(cur1, 4)));
+            uint8x16_t m23_1 = vandq_u8(vorrq_u8(vcgeq_u8(vextq_u8(cur0, cur1, 14), c_e0),
+                                                 vcgeq_u8(vextq_u8(cur0, cur1, 13), c_f0)), c_80);
+            err = vorrq_u8(err, veorq_u8(sc1, m23_1));
+            prev = cur1;
+        }
+        for (; i < end16; i += 16U) {
+            uint8x16_t cur = vld1q_u8(s + i);
+            uint8x16_t p1 = vextq_u8(prev, cur, 15);
+            uint8x16_t sc = vandq_u8(vandq_u8(vqtbl1q_u8(t_b1h, vshrq_n_u8(p1, 4)),
+                                              vqtbl1q_u8(t_b1l, vandq_u8(p1, m0f))),
+                                     vqtbl1q_u8(t_b2h, vshrq_n_u8(cur, 4)));
+            uint8x16_t m23 = vandq_u8(vorrq_u8(vcgeq_u8(vextq_u8(prev, cur, 14), c_e0),
+                                               vcgeq_u8(vextq_u8(prev, cur, 13), c_f0)), c_80);
+            err = vorrq_u8(err, veorq_u8(sc, m23));
+            prev = cur;
+        }
+        if (vmaxvq_u8(err) != 0U) return false;
+        if (s[i - 1] >= 0xC0U) i -= 1U;
+        else if (s[i - 2] >= 0xE0U) i -= 2U;
+        else if (s[i - 3] >= 0xF0U) i -= 3U;
     }
+#endif
     while (i < len) {
+        while (i + 16U <= len) {
+            uint64_t w0, w1;
+            memcpy(&w0, s + i, 8);
+            memcpy(&w1, s + i + 8U, 8);
+            if (((w0 | w1) & 0x8080808080808080ULL) == 0ULL) { i += 16U; continue; }
+            if ((w0 & 0x8080808080808080ULL) == 0ULL) { i += 8U; }
+            break;
+        }
+        if (i >= len) break;
         uint8_t b0 = s[i];
         if (b0 < 0x80U) { i++; continue; }
         if (b0 < 0xC2U) return false;
@@ -688,14 +936,14 @@ bool ferro_rt_validate_utf8(const uint8_t *s, uint64_t len64) {
         if (b0 <= 0xEFU) {
             if (i + 2 >= len) return false;
             uint8_t b1 = s[i + 1], b2 = s[i + 2];
-            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) return false;
+            if (((b1 & 0xC0U) | (b2 & 0xC0U)) != 0x80U) return false;
             if ((b0 == 0xE0U && b1 < 0xA0U) || (b0 == 0xEDU && b1 >= 0xA0U)) return false;
             i += 3; continue;
         }
         if (b0 <= 0xF4U) {
             if (i + 3 >= len) return false;
             uint8_t b1 = s[i + 1], b2 = s[i + 2], b3 = s[i + 3];
-            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return false;
+            if ((((b1 ^ 0x80U) | (b2 ^ 0x80U) | (b3 ^ 0x80U)) & 0xC0U) != 0U) return false;
             if ((b0 == 0xF0U && b1 < 0x90U) || (b0 == 0xF4U && b1 >= 0x90U)) return false;
             i += 4; continue;
         }

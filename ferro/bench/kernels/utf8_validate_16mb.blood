@@ -87,15 +87,12 @@ fn gen_utf8_bad_probes() -> Vec<Bytes> {
 }
 
 @overflow(wrap)
-pub fn run() -> u64 {
-    let buf: Bytes = gen_utf8_16mb(16777216)
-    let bv: [u8] = buf.view_of()
+fn row_utf8_validate(bv: [u8], probes: [Bytes]) -> u64 {
     let valid_len: u64 = try {
         std.bytes.validate_utf8(bv)?
         bv.len()
     } catch { _ => 0 }
 
-    let probes: Vec<Bytes> = gen_utf8_bad_probes()
     let mask: u64 = 0
     for i in 0..probes.len() {
         let ok: bool = try {
@@ -105,4 +102,29 @@ pub fn run() -> u64 {
         if !ok { mask = mask | (1u64 << i) }
     }
     fold(fold(0xcbf29ce484222325, valid_len), mask)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let buf: Bytes = gen_utf8_16mb(16777216)
+    let probes: Vec<Bytes> = gen_utf8_bad_probes()
+    row_utf8_validate(buf.view_of(), probes.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let buf: Bytes = gen_utf8_16mb(16777216)
+    let probes: Vec<Bytes> = gen_utf8_bad_probes()
+    let bv: [u8] = buf.view_of()
+    let pv: [Bytes] = probes.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_utf8_validate(bv, pv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW utf8_validate_16mb ${ck} ${ns}\n")
 }

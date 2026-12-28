@@ -18,6 +18,16 @@ fn pow10_u64(d: u64) -> u64 {
 }
 
 @overflow(wrap)
+fn row_str_to_u64(nv: [str]) -> u64 {
+    let s: u64 = 0
+    for i in 0..nv.len() {
+        let v: u64 = try { std.num.parse_u64(nv[i])? } catch { _ => 0 }
+        s = s + v
+    }
+    s
+}
+
+@overflow(wrap)
 pub fn run() -> u64 {
     let n: u64 = 200000
     let strs: Vec<str> = Vec.with_capacity<str>(n)
@@ -29,10 +39,30 @@ pub fn run() -> u64 {
         s.push_u64(v)
         strs.push(s)
     }
-    let s: u64 = 0
+    row_str_to_u64(strs.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let n: u64 = 200000
+    let strs: Vec<str> = Vec.with_capacity<str>(n)
     for i in 0..n {
-        let v: u64 = try { std.num.parse_u64(strs[i])? } catch { _ => 0 }
-        s = s + v
+        let d: u64 = 1 + (mix(i ^ 0x9e3779b97f4a7c15) % 19)
+        let lo: u64 = if d == 1 { 1 } else { pow10_u64(d - 1) }
+        let v: u64 = lo + (mix(i) % (pow10_u64(d) - lo))
+        let s: str = ""
+        s.push_u64(v)
+        strs.push(s)
     }
-    s
+    let nv: [str] = strs.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_str_to_u64(nv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW str_to_u64 ${ck} ${ns}\n")
 }

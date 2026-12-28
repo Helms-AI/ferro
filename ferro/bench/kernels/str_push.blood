@@ -9,7 +9,7 @@ pub fn run() -> u64 {
         s.push("abcdefgh")
         if s.len() == 4096 {
             sum = sum.wrapping_add(s.byte(i & 4095).to_u64())
-            s = ""
+            s.clear()
         }
     }
     sum ^ s.len()

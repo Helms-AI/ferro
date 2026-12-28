@@ -70,6 +70,71 @@ fn ensure_native_rt_objects(cc: &str) -> Result<(PathBuf, PathBuf), String> {
         .clone()
 }
 
+fn native_rt_lto_irs() -> Result<(&'static str, &'static str), String> {
+    static RT_LTO: OnceLock<Result<(String, String), String>> = OnceLock::new();
+    RT_LTO
+        .get_or_init(|| {
+            let dir = rt_dir();
+            let rt_c = dir.join("ferro_rt.c");
+            let hash_c = dir.join("ferro_hash.c");
+            let clang = ["/opt/homebrew/opt/llvm/bin/clang", "clang-23", "clang"]
+                .into_iter()
+                .find(|p| !p.starts_with('/') || Path::new(p).exists())
+                .unwrap_or("clang");
+            let sdk = ["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"]
+                .into_iter()
+                .find(|p| Path::new(p).exists());
+            let emit_ll = |c_file: &Path| -> Result<String, String> {
+                let mut cmd = Command::new(clang);
+                cmd.args([
+                    &format!("--target={}", TargetKind::NativeHost.triple()),
+                    "-std=c11",
+                    "-O3",
+                    "-S",
+                    "-emit-llvm",
+                    "-o",
+                    "-",
+                ]);
+                if let Some(s) = sdk {
+                    cmd.args(["-isysroot", s]);
+                }
+                let out = cmd.arg(c_file).output().map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    return Err(format!("LTO IR emit failed: {}", String::from_utf8_lossy(&out.stderr)));
+                }
+                Ok(strip_target_cpu_attrs(&String::from_utf8_lossy(&out.stdout)))
+            };
+            Ok((emit_ll(&rt_c)?, emit_ll(&hash_c)?))
+        })
+        .as_ref()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .map_err(Clone::clone)
+}
+
+fn strip_target_cpu_attrs(ir: &str) -> String {
+    let mut out = String::with_capacity(ir.len());
+    for line in ir.lines() {
+        if line.starts_with("attributes #") {
+            let mut cur = line.to_owned();
+            for key in ["\"target-cpu\"=\"", "\"target-features\"=\"", "\"tune-cpu\"=\""] {
+                while let Some(pos) = cur.find(key) {
+                    let after_key = pos + key.len();
+                    if let Some(end_q) = cur[after_key..].find('"') {
+                        cur.replace_range(pos..=after_key + end_q, "");
+                    } else {
+                        break;
+                    }
+                }
+            }
+            out.push_str(&cur);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn wasm_hash_ir() -> Result<&'static str, String> {
     static WASM_HASH_IR: OnceLock<Result<String, String>> = OnceLock::new();
     WASM_HASH_IR
@@ -177,7 +242,13 @@ pub fn emit_native_executable(
     } else {
         llvm.host_cpu_features()
     };
-    let obj_bytes = llvm.compile_ir_to_object(&ir, target.triple(), cpu, features, opt)?;
+    let use_full_lto = opt == OptLevel::O3 && native_rt_lto_irs().is_ok();
+    let obj_bytes = if use_full_lto {
+        let (rt_ll, hash_ll) = native_rt_lto_irs()?;
+        llvm.compile_ir_with_extras(&ir, &[rt_ll, hash_ll], target.triple(), cpu, features, opt)?
+    } else {
+        llvm.compile_ir_to_object(&ir, target.triple(), cpu, features, opt)?
+    };
 
     if let Some(parent) = out_bin.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -186,12 +257,13 @@ pub fn emit_native_executable(
     fs::write(&obj_path, &obj_bytes).map_err(|e| e.to_string())?;
 
     let cc = std::env::var("FERRO_CC").unwrap_or_else(|_| "/usr/bin/clang".to_owned());
-    let (rt_o, hash_o) = ensure_native_rt_objects(&cc)?;
     let mut cmd = Command::new(&cc);
-    cmd.arg(&obj_path)
-        .arg(&rt_o)
-        .arg(&hash_o)
-        .arg("-o")
+    cmd.arg(&obj_path);
+    if !use_full_lto {
+        let (rt_o, hash_o) = ensure_native_rt_objects(&cc)?;
+        cmd.arg(&rt_o).arg(&hash_o);
+    }
+    cmd.arg("-o")
         .arg(out_bin)
         .arg("-lm")
         .arg("-lpthread");
