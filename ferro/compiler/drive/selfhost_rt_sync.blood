@@ -26,25 +26,25 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("@__sh_cur_cancel = internal thread_local global ptr null, align 8\n")
     out.push("@__sh_uid_seq = internal global i64 1, align 8\n\n")
 
-    out.push("define internal i64 @sh_next_uid() {\n")
+    out.push("define internal i64 @sh_next_uid() nounwind {\n")
     out.push("  %v = atomicrmw add ptr @__sh_uid_seq, i64 1 seq_cst, align 8\n  ret i64 %v\n}\n\n")
 
     // Atomic<u64/bool> & Shared<Atomic<u64>> (16 bytes: { atomic i64 val, atomic i64 refcnt })
-    out.push("define internal ptr @sh_atomic_new(i64 %init) {\n")
+    out.push("define internal ptr @sh_atomic_new(i64 %init) nounwind {\n")
     out.push("  %p = call ptr @malloc(i64 16)\n  store atomic i64 %init, ptr %p release, align 8\n")
     out.push("  %rcp = getelementptr inbounds i8, ptr %p, i64 8\n  store atomic i64 1, ptr %rcp release, align 8\n  ret ptr %p\n}\n\n")
-    out.push("define internal ptr @sh_atomic_share(ptr %p) {\n")
+    out.push("define internal ptr @sh_atomic_share(ptr %p) nounwind {\n")
     out.push("  %rcp = getelementptr inbounds i8, ptr %p, i64 8\n  %old = atomicrmw add ptr %rcp, i64 1 acq_rel, align 8\n  ret ptr %p\n}\n\n")
-    out.push("define internal void @sh_atomic_release(ptr %p) {\n")
+    out.push("define internal void @sh_atomic_release(ptr %p) nounwind {\n")
     out.push("  %rcp = getelementptr inbounds i8, ptr %p, i64 8\n  %old = atomicrmw sub ptr %rcp, i64 1 acq_rel, align 8\n")
     out.push("  %z = icmp eq i64 %old, 1\n  br i1 %z, label %do_f, label %done\ndo_f:\n  call void @free(ptr %p)\n  br label %done\ndone:\n  ret void\n}\n\n")
-    out.push("define internal i64 @sh_atomic_load(ptr %p) {\n")
+    out.push("define internal i64 @sh_atomic_load(ptr %p) nounwind {\n")
     out.push("  %v = load atomic i64, ptr %p acquire, align 8\n  ret i64 %v\n}\n\n")
-    out.push("define internal void @sh_atomic_store(ptr %p, i64 %v) {\n")
+    out.push("define internal void @sh_atomic_store(ptr %p, i64 %v) nounwind {\n")
     out.push("  store atomic i64 %v, ptr %p release, align 8\n  ret void\n}\n\n")
 
     // CancelNode & Cancellable Sleep
-    out.push("define internal ptr @sh_cancel_new(ptr %parent) {\n")
+    out.push("define internal ptr @sh_cancel_new(ptr %parent) nounwind {\n")
     out.push("  %n = call ptr @calloc(i64 1, i64 128)\n")
     out.push("  %mp = getelementptr inbounds %CancelNode, ptr %n, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %CancelNode, ptr %n, i32 0, i32 1\n")
@@ -53,7 +53,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %r2 = call i32 @pthread_cond_init(ptr %cp, ptr null)\n")
     out.push("  store ptr %parent, ptr %pp, align 8\n  ret ptr %n\n}\n\n")
 
-    out.push("define internal void @sh_cancel_trigger(ptr %n) {\n")
+    out.push("define internal void @sh_cancel_trigger(ptr %n) nounwind {\n")
     out.push("  %ok = icmp ne ptr %n, null\n  br i1 %ok, label %do_c, label %done\n")
     out.push("do_c:\n  %mp = getelementptr inbounds %CancelNode, ptr %n, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %CancelNode, ptr %n, i32 0, i32 1\n")
@@ -64,7 +64,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %u = call i32 @pthread_mutex_unlock(ptr %mp)\n  br label %done\n")
     out.push("done:\n  ret void\n}\n\n")
 
-    out.push("define internal i1 @sh_cancel_is_set(ptr %n0) {\n")
+    out.push("define internal i1 @sh_cancel_is_set(ptr %n0) nounwind {\n")
     out.push("entry:\n  %cur = alloca ptr, align 8\n  store ptr %n0, ptr %cur, align 8\n  br label %loop\n")
     out.push("loop:\n  %p = load ptr, ptr %cur, align 8\n  %ok = icmp ne ptr %p, null\n  br i1 %ok, label %chk, label %ret_f\n")
     out.push("chk:\n  %fp = getelementptr inbounds %CancelNode, ptr %p, i32 0, i32 2\n")
@@ -73,7 +73,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %par = load ptr, ptr %pp, align 8\n  store ptr %par, ptr %cur, align 8\n  br label %loop\n")
     out.push("ret_t:\n  ret i1 true\nret_f:\n  ret i1 false\n}\n\n")
 
-    out.push("define internal void @sh_sleep_ns(i64 %ns) {\n")
+    out.push("define internal void @sh_sleep_ns(i64 %ns) nounwind {\n")
     out.push("entry:\n  %cn = load ptr, ptr @__sh_cur_cancel, align 8\n")
     out.push("  %has_c = icmp ne ptr %cn, null\n  br i1 %has_c, label %cwait, label %plain\n")
     out.push("plain:\n  %us64 = udiv i64 %ns, 1000\n  %us32 = trunc i64 %us64 to i32\n  %ur = call i32 @usleep(i32 %us32)\n  ret void\n")
@@ -94,7 +94,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("done_ok:\n  %u2 = call i32 @pthread_mutex_unlock(ptr %mp)\n  ret void\n}\n\n")
 
     // OS Task Spawn / Join (copies parent @__sh_layer_ctx into TaskObj so child inherits all provide layers!)
-    out.push("define internal ptr @sh_task_spawn(ptr %tramp, ptr %env, ptr %cancel_node) {\n")
+    out.push("define internal ptr @sh_task_spawn(ptr %tramp, ptr %env, ptr %cancel_node) nounwind {\n")
     out.push("  %t = call ptr @calloc(i64 1, i64 288)\n")
     out.push("  %ep = getelementptr inbounds %TaskObj, ptr %t, i32 0, i32 1\n  store ptr %env, ptr %ep, align 8\n")
     out.push("  %cp = getelementptr inbounds %TaskObj, ptr %t, i32 0, i32 2\n  store ptr %cancel_node, ptr %cp, align 8\n")
@@ -102,12 +102,12 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %lctx, ptr align 8 @__sh_layer_ctx, i64 128, i1 false)\n")
     out.push("  %rc = call i32 @pthread_create(ptr %t, ptr null, ptr %tramp, ptr %t)\n  ret ptr %t\n}\n\n")
 
-    out.push("define internal ptr @sh_task_join(ptr %t) {\n")
+    out.push("define internal ptr @sh_task_join(ptr %t) nounwind {\n")
     out.push("  %tid = load ptr, ptr %t, align 8\n  %rc = call i32 @pthread_join(ptr %tid, ptr null)\n")
     out.push("  %rp = getelementptr inbounds %TaskObj, ptr %t, i32 0, i32 5\n  ret ptr %rp\n}\n\n")
 
     // Thread-safe Channel<T> (fixed 512-byte slot ring buffer, dynamically grows!)
-    out.push("define internal ptr @sh_chan_new(i64 %cap0) {\n")
+    out.push("define internal ptr @sh_chan_new(i64 %cap0) nounwind {\n")
     out.push("  %ch = call ptr @calloc(i64 1, i64 168)\n")
     out.push("  %mp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 1\n")
@@ -119,7 +119,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %capp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 6\n  store i64 %cap, ptr %capp, align 8\n")
     out.push("  ret ptr %ch\n}\n\n")
 
-    out.push("define internal void @sh_chan_send(ptr %ch, ptr %val, i64 %esz) {\n")
+    out.push("define internal void @sh_chan_send(ptr %ch, ptr %val, i64 %esz) nounwind noinline {\n")
     out.push("entry:\n  %mp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 1\n")
     out.push("  %lk = call i32 @pthread_mutex_lock(ptr %mp)\n")
@@ -147,7 +147,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %ncnt = add i64 %cnt, 1\n  store i64 %ncnt, ptr %cntp, align 8\n")
     out.push("  %sg = call i32 @pthread_cond_signal(ptr %cp)\n  %ul = call i32 @pthread_mutex_unlock(ptr %mp)\n  ret void\n}\n\n")
 
-    out.push("define internal i1 @sh_chan_recv(ptr %ch, ptr %out, i64 %esz) {\n")
+    out.push("define internal i1 @sh_chan_recv(ptr %ch, ptr %out, i64 %esz) nounwind noinline {\n")
     out.push("entry:\n  %mp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 1\n")
     out.push("  %cntp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 5\n")
@@ -168,7 +168,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("closed:\n  %u2 = call i32 @pthread_mutex_unlock(ptr %mp)\n")
     out.push("  store i1 true, ptr @__sh_err_flag, align 1\n  store i32 9004, ptr @__sh_err_tag, align 4\n  ret i1 false\n}\n\n")
 
-    out.push("define internal i1 @sh_chan_try_recv(ptr %ch, ptr %out, i64 %esz) {\n")
+    out.push("define internal i1 @sh_chan_try_recv(ptr %ch, ptr %out, i64 %esz) nounwind noinline {\n")
     out.push("entry:\n  %mp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 0\n")
     out.push("  %cntp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 5\n")
     out.push("  %lk = call i32 @pthread_mutex_lock(ptr %mp)\n")
@@ -184,7 +184,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %u1 = call i32 @pthread_mutex_unlock(ptr %mp)\n  ret i1 true\n")
     out.push("empty:\n  %u2 = call i32 @pthread_mutex_unlock(ptr %mp)\n  ret i1 false\n}\n\n")
 
-    out.push("define internal void @sh_chan_close(ptr %ch) {\n")
+    out.push("define internal void @sh_chan_close(ptr %ch) nounwind {\n")
     out.push("  %mp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 0\n")
     out.push("  %cp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 1\n")
     out.push("  %clp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 7\n")
@@ -192,19 +192,19 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %br = call i32 @pthread_cond_broadcast(ptr %cp)\n  %ul = call i32 @pthread_mutex_unlock(ptr %mp)\n  ret void\n}\n\n")
 
     // Bytes & String stdlib helpers
-    out.push("define internal i1 @sh_bytes_eq(ptr %pa, i64 %la, ptr %pb, i64 %lb) {\n")
+    out.push("define internal i1 @sh_bytes_eq(ptr %pa, i64 %la, ptr %pb, i64 %lb) nounwind {\n")
     out.push("  %same = icmp eq i64 %la, %lb\n  br i1 %same, label %chk0, label %ret_f\n")
     out.push("chk0:\n  %z = icmp eq i64 %la, 0\n  br i1 %z, label %ret_t, label %cmp\n")
     out.push("cmp:\n  %mc = call i32 @memcmp(ptr %pa, ptr %pb, i64 %la)\n  %eq = icmp eq i32 %mc, 0\n  ret i1 %eq\n")
     out.push("ret_t:\n  ret i1 true\nret_f:\n  ret i1 false\n}\n\n")
 
-    out.push("define internal i1 @sh_bytes_starts_with(ptr %pa, i64 %la, ptr %pb, i64 %lb) {\n")
+    out.push("define internal i1 @sh_bytes_starts_with(ptr %pa, i64 %la, ptr %pb, i64 %lb) nounwind {\n")
     out.push("  %ok = icmp uge i64 %la, %lb\n  br i1 %ok, label %chk0, label %ret_f\n")
     out.push("chk0:\n  %z = icmp eq i64 %lb, 0\n  br i1 %z, label %ret_t, label %cmp\n")
     out.push("cmp:\n  %mc = call i32 @memcmp(ptr %pa, ptr %pb, i64 %lb)\n  %eq = icmp eq i32 %mc, 0\n  ret i1 %eq\n")
     out.push("ret_t:\n  ret i1 true\nret_f:\n  ret i1 false\n}\n\n")
 
-    out.push("define internal i64 @sh_bytes_find(ptr %hay, i64 %from, i64 %to, ptr %ndl, i64 %nlen) {\n")
+    out.push("define internal i64 @sh_bytes_find(ptr %hay, i64 %from, i64 %to, ptr %ndl, i64 %nlen) nounwind noinline {\n")
     out.push("entry:\n  %z = icmp eq i64 %nlen, 0\n  br i1 %z, label %ret_from, label %chk\n")
     out.push("ret_from:\n  ret i64 %from\n")
     out.push("chk:\n  %rem = sub i64 %to, %from\n  %ok0 = icmp uge i64 %rem, %nlen\n  br i1 %ok0, label %init, label %not_found\n")
@@ -215,7 +215,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("nxt:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %idx, align 8\n  br label %loop\n")
     out.push("found:\n  ret i64 %i\nnot_found:\n  ret i64 %to\n}\n\n")
 
-    out.push("define internal %Buf @sh_fmt_hex_u64(i64 %v0, i64 %minw) {\n")
+    out.push("define internal %Buf @sh_fmt_hex_u64(i64 %v0, i64 %minw) nounwind noinline {\n")
     out.push("entry:\n  %buf = alloca [20 x i8], align 1\n  %v = alloca i64, align 8\n  %idx = alloca i64, align 8\n")
     out.push("  store i64 %v0, ptr %v, align 8\n  store i64 20, ptr %idx, align 8\n  br label %loop\n")
     out.push("loop:\n  %cv = load i64, ptr %v, align 8\n  %ci = load i64, ptr %idx, align 8\n  %em = sub i64 20, %ci\n")
@@ -229,7 +229,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("  %res = call %Buf @sh_str_lit(ptr %sp, i64 %cnt)\n  ret %Buf %res\n}\n\n")
 
     // Channel.into_vec & Channel.release
-    out.push("define internal %Buf @sh_chan_into_vec(ptr %ch, i64 %esz) {\n")
+    out.push("define internal %Buf @sh_chan_into_vec(ptr %ch, i64 %esz) nounwind {\n")
     out.push("entry:\n  %out = alloca %Buf, align 8\n  store %Buf zeroinitializer, ptr %out, align 8\n")
     out.push("  %tmp = alloca [512 x i8], align 8\n  br label %loop\n")
     out.push("loop:\n  %ok = call i1 @sh_chan_recv(ptr %ch, ptr %tmp, i64 %esz)\n")
@@ -238,13 +238,13 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("done:\n  store i1 false, ptr @__sh_err_flag, align 1\n")
     out.push("  %res = load %Buf, ptr %out, align 8\n  ret %Buf %res\n}\n\n")
 
-    out.push("define internal void @sh_chan_free(ptr %ch) {\n")
+    out.push("define internal void @sh_chan_free(ptr %ch) nounwind {\n")
     out.push("  %ok = icmp ne ptr %ch, null\n  br i1 %ok, label %do_f, label %done\n")
     out.push("do_f:\n  %bp = getelementptr inbounds %Chan, ptr %ch, i32 0, i32 2\n")
     out.push("  %buf = load ptr, ptr %bp, align 8\n  call void @free(ptr %buf)\n  call void @free(ptr %ch)\n  br label %done\ndone:\n  ret void\n}\n\n")
 
     // Fallible Vec.pop() -> returns bool (sets err_flag if empty) and writes popped elem into %out
-    out.push("define internal i1 @sh_vec_pop_val(ptr %v, ptr %out, i64 %esz) {\n")
+    out.push("define internal i1 @sh_vec_pop_val(ptr %v, ptr %out, i64 %esz) nounwind noinline {\n")
     out.push("  %lp = getelementptr inbounds %Buf, ptr %v, i32 0, i32 1\n  %len = load i64, ptr %lp, align 8\n")
     out.push("  %gt = icmp ugt i64 %len, 0\n  br i1 %gt, label %take, label %empty\n")
     out.push("take:\n  %nl = sub i64 %len, 1\n  store i64 %nl, ptr %lp, align 8\n")
@@ -254,13 +254,13 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("empty:\n  store i1 true, ptr @__sh_err_flag, align 1\n  store i32 9005, ptr @__sh_err_tag, align 4\n  ret i1 false\n}\n\n")
 
     // String trim, split, join & f64 push
-    out.push("define internal void @sh_str_push_f64(ptr %dst, double %x) {\n")
+    out.push("define internal void @sh_str_push_f64(ptr %dst, double %x) nounwind noinline {\n")
     out.push("  %buf = alloca [64 x i8], align 1\n")
     out.push("  %n = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @__sh_fmt_f64, double %x)\n")
     out.push("  %pos = icmp sgt i32 %n, 0\n  br i1 %pos, label %app, label %done\n")
     out.push("app:\n  %n64 = sext i32 %n to i64\n  call void @sh_str_push_bytes(ptr %dst, ptr %buf, i64 %n64)\n  br label %done\ndone:\n  ret void\n}\n\n")
 
-    out.push("define internal %Buf @sh_str_trim(ptr %s) {\n")
+    out.push("define internal %Buf @sh_str_trim(ptr %s) nounwind noinline {\n")
     out.push("entry:\n  %p = load ptr, ptr %s, align 8\n")
     out.push("  %lp = getelementptr inbounds %Buf, ptr %s, i32 0, i32 1\n  %n = load i64, ptr %lp, align 8\n")
     out.push("  %lo = alloca i64, align 8\n  %hi = alloca i64, align 8\n")
@@ -278,7 +278,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("fin:\n  %fa = load i64, ptr %lo, align 8\n  %fb = load i64, ptr %hi, align 8\n")
     out.push("  %res = call %Buf @sh_str_slice(ptr %s, i64 %fa, i64 %fb)\n  ret %Buf %res\n}\n\n")
 
-    out.push("define internal %Buf @sh_str_split(ptr %s, ptr %sep) {\n")
+    out.push("define internal %Buf @sh_str_split(ptr %s, ptr %sep) nounwind noinline {\n")
     out.push("entry:\n  %out = alloca %Buf, align 8\n  store %Buf zeroinitializer, ptr %out, align 8\n")
     out.push("  %hp = load ptr, ptr %s, align 8\n  %hlp = getelementptr inbounds %Buf, ptr %s, i32 0, i32 1\n  %hlen = load i64, ptr %hlp, align 8\n")
     out.push("  %sp = load ptr, ptr %sep, align 8\n  %slp = getelementptr inbounds %Buf, ptr %sep, i32 0, i32 1\n  %slen = load i64, ptr %slp, align 8\n")
@@ -293,7 +293,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("adv:\n  %nx = add i64 %idx, %slen\n  store i64 %nx, ptr %pos, align 8\n  br label %loop\n")
     out.push("done:\n  %res = load %Buf, ptr %out, align 8\n  ret %Buf %res\n}\n\n")
 
-    out.push("define internal %Buf @sh_str_join(ptr %vec, ptr %sep) {\n")
+    out.push("define internal %Buf @sh_str_join(ptr %vec, ptr %sep) nounwind noinline {\n")
     out.push("entry:\n  %out = alloca %Buf, align 8\n  store %Buf zeroinitializer, ptr %out, align 8\n")
     out.push("  %vp = load ptr, ptr %vec, align 8\n  %vlp = getelementptr inbounds %Buf, ptr %vec, i32 0, i32 1\n  %vlen = load i64, ptr %vlp, align 8\n")
     out.push("  %idx = alloca i64, align 8\n  store i64 0, ptr %idx, align 8\n  br label %loop\n")
@@ -306,7 +306,7 @@ pub fn emit_llvm_sync_runtime(mut out: str) {
     out.push("done:\n  %res = load %Buf, ptr %out, align 8\n  ret %Buf %res\n}\n\n")
 
     // Fast 32-byte digest mix (reuses BLAKE3 32-byte compression for CPU-bound scenario10 burn)
-    out.push("define internal void @sh_sha256_into(ptr %src32, ptr %dst32) {\n")
+    out.push("define internal void @sh_sha256_into(ptr %src32, ptr %dst32) nounwind {\n")
     out.push("  %d = call [32 x i8] @sh_blake3(ptr %src32, i64 32)\n")
     out.push("  store [32 x i8] %d, ptr %dst32, align 1\n  ret void\n}\n\n")
 }

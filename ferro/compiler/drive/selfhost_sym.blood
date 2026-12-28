@@ -112,6 +112,9 @@ pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32, pub res_slot: u32, p
 @derive(Copy)
 pub struct TestInfo { pub idx: u32, pub title_s: u32, pub title_e: u32 }
 
+@derive(Copy)
+pub struct StrInternEntry { pub hash: u64, pub off: u32, pub len: u32, pub gid: u32 }
+
 pub struct Compiler {
     pub src: str,
     pub toks: Vec<LexTok>,
@@ -139,6 +142,9 @@ pub struct Compiler {
     pub loops: Vec<LoopInfo>,
     pub defers: Vec<DeferInfo>,
     pub tests: Vec<TestInfo>,
+    pub str_pool: Bytes,
+    pub str_entries: Vec<StrInternEntry>,
+    pub str_buckets: Vec<u32>,
     pub globals_ir: str,
     pub defs_ir: str,
     pub fn_allocas: str,
@@ -190,6 +196,9 @@ pub fn record_err_tok(mut c: Compiler, msg: str, t: LexTok) {
 
 pub fn compiler_new(src: str) -> Compiler {
     let toks: Vec<LexTok> = lex_blood_src(src)
+    let buckets: Vec<u32> = Vec.with_capacity<u32>(4096u64)
+    let bi: u64 = 0u64
+    while bi < 4096u64 { buckets.push(0u32); bi = bi + 1u64 }
     Compiler {
         src: src,
         toks: toks,
@@ -217,6 +226,9 @@ pub fn compiler_new(src: str) -> Compiler {
         loops: Vec.new(),
         defers: Vec.new(),
         tests: Vec.new(),
+        str_pool: Bytes.with_capacity(65536u64),
+        str_entries: Vec.new(),
+        str_buckets: buckets,
         globals_ir: "",
         defs_ir: "",
         fn_allocas: "",
