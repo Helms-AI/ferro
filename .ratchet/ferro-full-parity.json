@@ -85,7 +85,11 @@
         "ferro/std/*.blood"
       ],
       "expectedCeiling": 308,
-      "status": "pending"
+      "status": "in_progress",
+      "branch": "feat/s02-pure-ferro-core-std-pack-1",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s02-pure-ferro-core-std-pack-1",
+      "workerName": "session-b-std-pack-1",
+      "startedAt": "2026-12-28T10:35:23.867379Z"
     },
     {
       "id": "s03-pure-ferro-std-collections-and-bvr",
@@ -200,5 +204,5 @@
     }
   ],
   "createdAt": "2026-12-28T09:49:20.416774Z",
-  "updatedAt": "2026-12-28T10:35:03.629817Z"
+  "updatedAt": "2026-12-28T10:35:23.867379Z"
 }
