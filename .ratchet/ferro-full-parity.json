@@ -38,7 +38,7 @@
     "description": "Composite integer debt: uncovered_modules(230) + over_50pct_loc_penalties + uncovered_benchmarks + slower_than_blood_benchmarks + non_ferro_bootstrap_files(39) -\u003e 0",
     "command": "if [ -x ferro/target/release/ferro ]; then ferro/target/release/ferro ratchet --metric; else cargo run --quiet --release --manifest-path ferro/Cargo.toml -p ferro-cli -- ratchet --metric; fi",
     "baseline": 332,
-    "currentCeiling": 74,
+    "currentCeiling": 39,
     "target": 0
   },
   "adapter": {
@@ -174,6 +174,21 @@
       "mergedAt": "2026-12-28T13:12:45Z"
     },
     {
+      "id": "s08-pure-ferro-compiler-modules",
+      "phase": "Phase 5: Self-Host Ferro Compiler",
+      "title": "Add all 35 pure-Ferro compiler/ modules at <= 50% LOC with inline tests",
+      "goal": "Implement all 35 canonical compiler/ modules in pure Ferro (.blood) at <= 50% LOC with tests, driving module coverage to 230/230 and debt from 74 to 39.",
+      "scope": [
+        "ferro/compiler/**"
+      ],
+      "expectedCeiling": 39,
+      "status": "merged",
+      "branch": "feat/s08-pure-ferro-compiler",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s08-pure-ferro-compiler",
+      "actualAfter": 39,
+      "mergedAt": "2026-12-28T13:13:20Z"
+    },
+    {
       "id": "s08-self-host-compiler-frontend",
       "phase": "Phase 5: Self-Host Ferro Compiler",
       "title": "Self-host compiler frontend in pure Ferro \u0026 delete Rust frontend crates",
@@ -226,5 +241,5 @@
     }
   ],
   "createdAt": "2026-12-28T09:49:20.416774Z",
-  "updatedAt": "2026-12-28T13:12:45Z"
+  "updatedAt": "2026-12-28T13:13:20Z"
 }
