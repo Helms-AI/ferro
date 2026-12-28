@@ -1,0 +1,46 @@
+# Ferro vs Blood 0.0.25 — Real-App Parity Head-to-Head Benchmark
+# Machine: macOS Apple Silicon (ARM64), Docker ghcr.io/jamesward/easyracer:latest
+# Targets: unmodified blood/examples/llm-gateway and blood/examples/easyracer
+# Blood oracle: /Users/ryan/.cache/ferro-oracle/blood-0.0.25/blood (46 MB)
+# Ferro binary: ferro/target/release/ferro (747 KB, 100% pure-Ferro self-hosted)
+
+================================================================================
+  CODEBASE & COMPILER FOOTPRINT
+================================================================================
+Metric                                 Blood 0.0.25      Pure-Ferro        Ratio
+--------------------------------------------------------------------------------
+Compiler + Runtime + pkg/http LOC      2,580,240 LOC     11,543 LOC        223.5x smaller
+  of which pkg/http LOC                  169,538 LOC      1,644 LOC        103.1x smaller
+Compiler Binary Size (ARM64)               46 MB          747 KB            63.1x smaller
+Non-Ferro Files in ferro/                    -               0              ferro ratchet = 0
+Self-Host Fixed Point (stage2==stage3)       -          0-byte exact        ~5s self-build
+Upstream blood/ Contamination                -          0 bytes             exact tree hash
+
+================================================================================
+  UNMODIFIED blood/examples/llm-gateway
+================================================================================
+Metric                                 Blood 0.0.25      Pure-Ferro        Ratio
+--------------------------------------------------------------------------------
+Clean Build Time                        21,861 ms        1,171 ms          18.7x faster
+Output Native ARM64 Binary                2.2 MB           117 KB          19.3x smaller
+Unit Tests (ferro test)                   PASS           4/4 (1,301 ms)    100% parity
+64-Stream Smoke (--duration-ms 3000)     3,007 ms        3,006 ms          PASS peak=64 (faster)
+1,024-Stream Full (--duration-ms 8000)   8,090 ms        8,056-8,077 ms    PASS peak=1024 (faster)
+--serve GET /healthz                     200 ok          200 ok            100% parity
+
+================================================================================
+  UNMODIFIED blood/examples/easyracer (17 files)
+================================================================================
+Metric                                 Blood 0.0.25      Pure-Ferro        Ratio
+--------------------------------------------------------------------------------
+Clean Build Time                        22,072 ms        1,283 ms          17.2x faster
+Output Native ARM64 Binary                1.6 MB           134 KB          12.2x smaller
+Loopback Contract Suite (S1-9, S11-15)    PASS           3/3 (1,568 ms)    100% parity
+Live Docker ghcr.io/jamesward/easyracer  13/15 PASS      13/15 PASS        100% parity (macOS)
+
+================================================================================
+  RATCHET STATUS
+================================================================================
+ferro ratchet --metric           : 0 (zero non-Ferro files, 0/230 >50% LOC penalties)
+ferro real-app-ratchet --metric  : 0 / 24 (24 / 24 PASS)
+Campaign ferro-real-app-parity   : 24 -> 0 (LOCKED AT ZERO)
