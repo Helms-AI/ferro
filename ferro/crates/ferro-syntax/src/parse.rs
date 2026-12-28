@@ -1330,7 +1330,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            if self.eat(&TokenKind::Dot) {
+            if (!self.cur().had_newline_before || !self.looks_like_newline_dot_arm()) && self.eat(&TokenKind::Dot) {
                 if let TokenKind::Int { value, .. } = self.cur().kind {
                     self.pos += 1;
                     let span = self.arena.exprs[expr].span.merge(self.prev_span());
@@ -1425,6 +1425,30 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((fields, spread))
+    }
+
+    fn looks_like_newline_dot_arm(&self) -> bool {
+        if !self.at(&TokenKind::Dot) || !matches!(self.peek_kind(1), Some(TokenKind::Ident(_))) {
+            return false;
+        }
+        let mut idx = self.pos + 2;
+        if let Some(open @ (TokenKind::LParen | TokenKind::LBrace)) = self.tokens.get(idx).map(|t| &t.kind) {
+            let close = if matches!(open, TokenKind::LParen) { TokenKind::RParen } else { TokenKind::RBrace };
+            let mut depth = 1i32;
+            idx += 1;
+            while idx < self.tokens.len() && depth > 0 {
+                if self.tokens[idx].kind == *open {
+                    depth += 1;
+                } else if self.tokens[idx].kind == close {
+                    depth -= 1;
+                }
+                idx += 1;
+            }
+        }
+        matches!(
+            self.tokens.get(idx).map(|t| &t.kind),
+            Some(TokenKind::FatArrow | TokenKind::Pipe | TokenKind::Kw(Kw::If))
+        )
     }
 
     fn looks_like_brace_field_pat(&self) -> bool {

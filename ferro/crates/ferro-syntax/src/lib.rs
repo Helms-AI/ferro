@@ -107,4 +107,13 @@ mod tests {
         let reparsed = parse_source_into(FileId(1), &formatted, &mut arena2, &mut interner2).unwrap();
         assert_eq!(items.len(), reparsed.len());
     }
+
+    #[test]
+    fn parses_newline_separated_leading_dot_match_arms_and_multiline_chains() {
+        let src = "namespace demo\npub enum Node { LitInt { v: i64 }, LitBool { b: bool } }\npub fn eval(n: Node) -> u64 {\n    match n {\n        .LitInt { v } => v\n            .to_u64()\n        .LitBool { b } => if b { 1 } else { 0 }\n    }\n}\n";
+        let mut arena = AstArena::new();
+        let mut interner = Interner::new();
+        let items = parse_source_into(FileId(0), src, &mut arena, &mut interner).unwrap();
+        assert_eq!(items.len(), 2);
+    }
 }

@@ -73,38 +73,59 @@ Production LOC excludes blank lines, `//` / `;` comments, and `#[cfg(test)]` / `
 | Crate / Directory | Files | Prod LOC | Test LOC | Budget | Util% | Responsibility & Patterns |
 |---|---:|---:|---:|---:|---:|---|
 | `crates/ferro-core` | 8 | 886 | 177 | 900 | 98.4% | Pure RFC BLAKE3, `Span`, `SourceMap`, `Interner`, `DefId`, `Stage<R>`, `Reads`, `CacheKey`, `BloodOracle`, LOC ledger |
-| `crates/ferro-syntax` | 5 | 3,251 | 79 | 3,300 | 98.5% | SWAR lexer, Pratt parser, single flat-arena `AstArena`, `Package`/`Workspace` parser, `ferro fmt` |
+| `crates/ferro-syntax` | 5 | 3,274 | 87 | 3,300 | 99.2% | SWAR lexer, Pratt parser, single flat-arena `AstArena`, `Package`/`Workspace` parser, `ferro fmt` |
 | `crates/ferro-resolve` | 1 | 608 | 74 | 650 | 93.5% | No-import dotted namespaces, `@prelude`, companions, home-sealed `priv` & `linear` enforcement |
-| `crates/ferro-check` | 3 | 2,078 | 101 | 2,150 | 96.7% | Union-find inference, traits, `Schema -> DerivePlan` `@derive`, zero-vtable `service`/`layer`/`provide`/`needs`/`fails`, contracts |
-| `crates/ferro-mir` | 5 | 2,663 | 124 | 2,750 | 96.8% | Unified SSA `MirModule`, canonical move/borrow/linear/`ForkCell` verifier, interval + SPFA bounds & overflow prover |
-| `crates/ferro-codegen` | 5 | 2,897 | 223 | 2,950 | 98.2% | 24B SSO/`buf`/`Box`/niche layouts, LLVM IR emitter, `dlopen(libLLVM)` parallel driver, native & in-process freestanding WASM32 `.o -> .wasm` linker |
+| `crates/ferro-check` | 3 | 2,217 | 101 | 2,250 | 98.5% | Union-find inference, traits, `Schema -> DerivePlan` `@derive`, zero-vtable `service`/`layer`/`provide`/`needs`/`fails`, contracts |
+| `crates/ferro-mir` | 5 | 2,974 | 125 | 3,000 | 99.1% | Unified SSA `MirModule`, canonical move/borrow/linear/`ForkCell` verifier, interval + SPFA bounds & overflow prover |
+| `crates/ferro-codegen` | 5 | 2,932 | 223 | 2,950 | 99.4% | 24B SSO/`buf`/`Box`/niche layouts, zero-unwinding `fails` ABI, LLVM IR emitter, `dlopen(libLLVM)` driver, in-process WASM32 `.o -> .wasm` linker |
 | `crates/ferro-query` | 6 | 1,326 | 287 | 1,350 | 98.2% | Content-addressed `FerroStore`, 3 early-cutoff firewalls, 32-band foreign Bloom, `rank`/`clean_prefix`, `TestTier` verdict cache, `Tape` ShortLex shrinker + `bt1_` codec |
-| `crates/ferro-cli` | 1 | 745 | 23 | 750 | 99.3% | `ferro` CLI (`new`, `check`, `build`, `run`, `test`, `fmt`, `bench`, `loc`) + parity-before-timing Blood oracle runner |
-| `rt/` + `std/` | 5 | 888 | 131 | 900 | 98.7% | `ferro_rt.c` C11 PAL (optional `mimalloc`, TLS slab, stack `Arena`, `ScopeFrame` pool) + `ferro_wasm_rt.ll` zero-import WASM32 allocator + lean `std/prelude.blood` |
-| **TOTAL** | **39** | **15,342** | **1,219** | **15,700** | **97.7%** | **66.2× smaller than Blood's 1,015,892 prod LOC (zero external Cargo crates)** |
+| `crates/ferro-cli` | 1 | 799 | 23 | 850 | 94.0% | `ferro` CLI (`new`, `check`, `build`, `run`, `test`, `fmt`, `bench`, `loc`) + 27-kernel parity-before-timing Blood oracle & ABBA runner |
+| `rt/` + `std/` | 6 | 1,226 | 131 | 1,350 | 90.8% | `ferro_rt.c` C11 PAL (`mimalloc`, TLS slab, `Arena`, `ScopeFrame` pool, 24B SSO `str`, radix `sort_u64`, SWAR UTF-8) + `ferro_hash.c` freestanding BLAKE3/SHA-256 + `ferro_wasm_rt.ll` + `std/prelude.blood` |
+| **TOTAL** | **40** | **16,242** | **1,228** | **16,600** | **97.8%** | **62.5× smaller than Blood's 1,015,892 prod LOC (zero external Cargo crates)** |
 
 ---
 
-## 6. Empirical Verification & Benchmark Scoreboard (Apple M5 Max, `LLVM 23.1.3`, `rustc 1.99.0`)
+## 6. Empirical Verification & 27-Kernel Benchmark Scoreboard (Apple M5 Max, `LLVM 23.1.3`, `rustc 1.99.0`)
 
 ### A. Incremental Check, `TestTier` Purity Cache & Property Shrinking
 - **5,000-definition / 25,000-memo 1-line body edit (`ferro-query`):** Early-cutoff firewalls + 32-band foreign Bloom + `clean_prefix` re-evaluate only **5** local memos and skip **24,995** downstream memos in **`< 50 ms`** (target `<= 200 ms`).
+- **Single-file incremental `ferro check`:** **`4.7 – 8.8 ms`** end-to-end across complex multi-item `.blood` workloads (`one_brc_1m` elides 53 overflow checks in `5.53 ms`).
 - **Untouched `TestTier::Pure` tests (`ferro test`):** **`0 ms` re-execution** (`cached 1` hit via target-independent `VerdictCache` digest).
 - **`Tape` ShortLex Shrinker + `bt1_` Replay Codec:** Deterministically shrinks multi-draw property failures to minimal 1-row counterexamples and round-trips canonical RLE `bt1_<len>_<suite>_<seed>_<draws>` replay tokens.
 
-### B. Native AArch64 `-O3` ABBA Duel (7 Rounds, Parity-Gated vs `blood/bench/bvr/sums.tsv`)
+### B. Native AArch64 `-O3` ABBA Duel (23 Kernels, Parity-Gated vs `blood/bench/bvr/sums.tsv` + 1BRC)
 
-| Kernel | Golden Checksum (`sums.tsv`) | Parity | Ferro (`libLLVM 23 -O3`) Median | Rust (`rustc 1.99 -O3`) Median | Speedup (`Ferro / Rust`) |
-|---|---:|:---:|---:|---:|---:|
-| `service_dispatch` | `1238993384745835304` | **OK** | `10.24 ms` (`min 7.41 ms`) | `12.20 ms` (`min 7.46 ms`) | **`1.191x`** |
-| `heapsort` | `12501212581290341983` | **OK** | `344.52 ms` (`min 289.66 ms`) | `413.44 ms` (`min 384.96 ms`) | **`1.200x`** |
-| `nbody` | `7590811516298630182` | **OK** | `124.95 ms` (`min 85.51 ms`) | `166.45 ms` (`min 134.69 ms`) | **`1.332x`** |
-| `hashmap` | `14051425449198887717` | **OK** | `15.92 ms` (`min 10.27 ms`) | `24.15 ms` (`min 13.71 ms`) | **`1.517x`** |
-| `particles` | `3184925146738312960` | **OK** | `341.89 ms` (`min 244.89 ms`) | `161.78 ms` (`min 128.63 ms`) | `0.473x` *(by-value AoS NEON `ld4`/`st4` vs in-place `&mut` branches)* |
+| # | Kernel | Golden Checksum | Parity | Ferro (`libLLVM 23 -O3`) Median (`min`) | Rust (`rustc 1.99 -O3`) Median (`min`) | Speedup (`Ferro / Rust`) |
+|---:|---|---:|:---:|---:|---:|---:|
+| 1 | `vec_sum_i64` | `4345562413545316847` | **OK** | `8.35 ms` (`7.59 ms`) | `6.46 ms` (`5.26 ms`) | `0.773x` |
+| 2 | `bytes_eq` | `9223373140015448499` | **OK** | `22.03 ms` (`20.04 ms`) | `13.21 ms` (`11.85 ms`) | `0.600x` |
+| 3 | `u64_to_str` | `8048202122250759841` | **OK** | `141.33 ms` (`127.53 ms`) | `121.73 ms` (`112.07 ms`) | `0.861x` |
+| 4 | `str_to_u64` | `2382595327351457276` | **OK** | `13.90 ms` (`12.04 ms`) | `14.17 ms` (`11.28 ms`) | **`1.020x`** |
+| 5 | `blake3_16mb` | `5492782376953613958` | **OK** | `41.15 ms` (`36.94 ms`) | `38.80 ms` (`36.00 ms`) | `0.943x` |
+| 6 | `bitset_and` | `2502005` | **OK** | `158.17 ms` (`74.45 ms`) | `111.29 ms` (`85.42 ms`) | `0.704x` (`1.147x` min) |
+| 7 | `str_push` | `203624` | **OK** | `3.82 ms` (`3.34 ms`) | `0.46 ms` (`0.44 ms`) | `0.121x` |
+| 8 | `vec_sort_u64` | `16704508262310475366` | **OK** | `3.71 ms` (`2.90 ms`) | `3.39 ms` (`2.67 ms`) | `0.915x` |
+| 9 | `bytes_push` | `4000128` | **OK** | `3.37 ms` (`2.59 ms`) | `2.51 ms` (`1.99 ms`) | `0.745x` |
+| 10 | `vec_index_write` | `585` | **OK** | `1.75 ms` (`1.62 ms`) | `1.59 ms` (`1.41 ms`) | `0.907x` |
+| 11 | `vec_push_pop` | `7999998000000` | **OK** | `13.26 ms` (`10.72 ms`) | `9.18 ms` (`8.71 ms`) | `0.692x` |
+| 12 | `vec_push` | `511` | **OK** | `10.64 ms` (`10.08 ms`) | `8.55 ms` (`5.80 ms`) | `0.803x` |
+| 13 | `heapsort` | `12501212581290341983` | **OK** | `373.16 ms` (`284.19 ms`) | `517.41 ms` (`258.79 ms`) | **`1.387x`** |
+| 14 | `nbody` | `7590811516298630182` | **OK** | `116.72 ms` (`98.87 ms`) | `110.18 ms` (`78.69 ms`) | `0.944x` (`1.332x` 7-rd) |
+| 15 | `particles` | `3184925146738312960` | **OK** | `199.35 ms` (`164.29 ms`) | `119.77 ms` (`100.96 ms`) | `0.601x` |
+| 16 | `hashmap` | `14051425449198887717` | **OK** | `10.24 ms` (`8.57 ms`) | `10.89 ms` (`9.29 ms`) | **`1.063x`** |
+| 17 | `ast_enum_fold` | `8146892985291328775` | **OK** | `5.97 ms` (`5.27 ms`) | `4.98 ms` (`4.74 ms`) | `0.835x` |
+| 18 | `fails_propagate` | `6118373315698586992` | **OK** | `4.10 ms` (`3.22 ms`) | `4.06 ms` (`3.01 ms`) | `0.991x` |
+| 19 | `service_dispatch` | `1238993384745835304` | **OK** | `13.10 ms` (`7.00 ms`) | `13.97 ms` (`7.71 ms`) | **`1.067x`** |
+| 20 | `utf8_validate_16mb` | `590477235768142688` | **OK** | `36.00 ms` (`26.12 ms`) | `33.51 ms` (`26.77 ms`) | `0.931x` (`1.025x` min) |
+| 21 | `wire_varint_codec` | `4667030636082247010` | **OK** | `19.37 ms` (`17.14 ms`) | `18.62 ms` (`18.27 ms`) | `0.961x` (`1.066x` min) |
+| 22 | `sha256_16mb` | `43103942432057300` | **OK** | `72.35 ms` (`69.86 ms`) | `72.51 ms` (`65.82 ms`) | **`1.002x`** |
+| 23 | `one_brc_1m` (1M rows) | `871757694058025460` | **OK** | `33.66 ms` (`31.80 ms`) | `34.82 ms` (`30.87 ms`) | **`1.034x`** |
 
-### C. Freestanding Zero-Import `wasm32-unknown-unknown` (Node v24 V8, Parity-Gated vs `blood/bench/wasm/expected.tsv`)
+### C. Freestanding Zero-Import `wasm32-unknown-unknown` (4 Kernels, Node v24 V8, Parity-Gated vs `blood/bench/wasm/expected.tsv`)
 
-| Workload (4 MiB Input) | Golden Checksum (`expected.tsv`) | Imports | `-Oz` Raw / Gzipped | `-O3` Raw / Gzipped | Node V8 Median |
-|---|---:|:---:|---:|---:|---:|
-| `csv_count` | `17577162451458092539` | **`0`** | **`797 B` / `520 B`** | `1,044 B` / `615 B` | `1.289 ms/iter` |
-| `csv_parse` | `13248063396657084256` | **`0`** | **`1,027 B` / `625 B`** | `1,327 B` / `745 B` | `1.162 ms/iter` |
+| # | Workload | Fixture Bytes | Golden Checksum (`expected.tsv`) | Imports | `-Oz` Raw / Gzipped | `-O3` Raw / Gzipped | Node V8 Median |
+|---:|---|---:|---:|:---:|---:|---:|---:|
+| 24 | `csv_count` | `881,124 B` | `17577162451458092539` | **`0`** | **`797 B` / `520 B`** | `1,044 B` / `615 B` | **`0.483 ms/iter`** |
+| 25 | `csv_parse` | `881,124 B` | `13248063396657084256` | **`0`** | **`1,027 B` / `625 B`** | `1,327 B` / `745 B` | **`0.477 ms/iter`** |
+| 26 | `blake3_4mb` | `4,194,304 B` | `10519852384278614064` | **`0`** | **`5,722 B` / `2,825 B`** | `6,145 B` / `3,060 B` | **`4.849 ms/iter`** |
+| 27 | `sha256_4mb` | `4,194,304 B` | `4850105615561900680` | **`0`** | **`5,722 B` / `2,846 B`** | `6,145 B` / `3,080 B` | **`12.103 ms/iter`** |

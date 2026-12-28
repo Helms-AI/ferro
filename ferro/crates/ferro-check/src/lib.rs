@@ -647,9 +647,25 @@ impl<'a> TypeChecker<'a> {
                 segments,
                 type_args,
             } => {
-                if segments.len() == 1 && type_args.is_empty() {
-                    if let Some(local_ty) = self.lookup_local(segments[0]) {
-                        return self.record_expr(expr_id, local_ty);
+                if type_args.is_empty() {
+                    if let Some(mut cur_ty) = self.lookup_local(segments[0]) {
+                        for &fseg in &segments[1..] {
+                            let fname = self.interner.resolve(fseg);
+                            let r = self.prog.types.shallow_resolve(cur_ty);
+                            cur_ty = match self.prog.types.get(r).clone() {
+                                Ty::Str | Ty::Slice { .. } | Ty::Array { .. } if fname == "len" => {
+                                    TypeTable::U64
+                                }
+                                Ty::Nominal { def, .. } => self
+                                    .prog
+                                    .struct_fields
+                                    .get(&def)
+                                    .and_then(|fs| fs.iter().find(|(n, _)| n == fname).map(|(_, t)| *t))
+                                    .unwrap_or(TypeTable::UNKNOWN),
+                                _ => TypeTable::UNKNOWN,
+                            };
+                        }
+                        return self.record_expr(expr_id, cur_ty);
                     }
                 }
                 let seg_strs: Vec<&str> =
@@ -995,9 +1011,10 @@ impl<'a> TypeChecker<'a> {
                 let tt = self.check_expr(*then_branch, expected);
                 self.pop_scope();
                 if let Some(eb) = else_branch {
-                    let et = self.check_expr(*eb, Some(tt));
+                    let exp_else = if tt == TypeTable::NEVER { expected } else { Some(tt) };
+                    let et = self.check_expr(*eb, exp_else);
                     self.expect_unify(tt, et, span);
-                    tt
+                    if tt == TypeTable::NEVER { et } else { tt }
                 } else {
                     TypeTable::UNIT
                 }

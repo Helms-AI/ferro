@@ -17,6 +17,7 @@ fn native_c_runtime_compiles_warning_free_and_passes_all_unit_tests() {
     let compile = Command::new("clang")
         .args(["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread"])
         .arg(root.join("rt/ferro_rt.c"))
+        .arg(root.join("rt/ferro_hash.c"))
         .arg(root.join("rt/ferro_rt_tests.c"))
         .arg("-o")
         .arg(&bin)
@@ -108,7 +109,9 @@ fn std_prelude_and_all_22_blood_kernels_exist_and_rust_twins_match_blood_oracle(
         "vec_sum_i64", "bytes_eq", "u64_to_str", "str_to_u64", "bitset_and", "str_push",
         "vec_sort_u64", "bytes_push", "vec_index_write", "vec_push_pop", "vec_push",
         "heapsort", "nbody", "particles", "hashmap", "ast_enum_fold", "fails_propagate",
-        "service_dispatch", "blake3_16mb", "wasm_blake3_4mb", "wasm_csv_count", "wasm_csv_parse",
+        "service_dispatch", "blake3_16mb", "utf8_validate_16mb", "wire_varint_codec",
+        "sha256_16mb", "one_brc_1m", "wasm_blake3_4mb", "wasm_sha256_4mb",
+        "wasm_csv_count", "wasm_csv_parse",
     ];
     for k in expected_kernels {
         let p = root.join(format!("bench/kernels/{k}.blood"));

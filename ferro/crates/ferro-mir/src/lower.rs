@@ -566,10 +566,6 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         self.scopes.iter().rev().find_map(|s| s.get(&sym).copied())
     }
 
-    fn operand_for_local(&self, id: LocalId) -> Operand {
-        Operand::Copy(Place::local(id))
-    }
-
     fn lower_expr(&mut self, expr_id: ExprId) -> Operand {
         let expr = &self.lowerer.arena.exprs[expr_id];
         let span = expr.span;
@@ -606,10 +602,8 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 Operand::Copy(Place::local(dst))
             }
             ExprKind::Path { segments, .. } => {
-                if segments.len() == 1 {
-                    if let Some(lid) = self.lookup(segments[0]) {
-                        return self.operand_for_local(lid);
-                    }
+                if let Some(place) = self.try_lower_place(expr_id) {
+                    return Operand::Copy(place);
                 }
                 let last = self.lowerer.interner.resolve(*segments.last().unwrap());
                 for (_, item) in self.lowerer.arena.items.iter() {
@@ -1742,6 +1736,18 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         0
     }
 
+    fn struct_field_ty(&self, ty: TyId, idx: u32) -> TyId {
+        let r = self.lowerer.typed.types.shallow_resolve(ty);
+        if let Ty::Nominal { def, .. } = self.lowerer.typed.types.get(r) {
+            if let Some(fs) = self.lowerer.typed.struct_fields.get(def) {
+                if let Some(&(_, fty)) = fs.get(idx as usize) {
+                    return fty;
+                }
+            }
+        }
+        TypeTable::UNKNOWN
+    }
+
     fn materialize_in_local(&mut self, op: Operand, ty: TyId, span: Span) -> LocalId {
         if let Operand::Copy(p) = &op {
             if p.proj.is_empty() {
@@ -1769,8 +1775,17 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
     fn try_lower_place(&mut self, expr_id: ExprId) -> Option<Place> {
         match &self.lowerer.arena.exprs[expr_id].kind {
-            ExprKind::Path { segments, .. } if segments.len() == 1 => {
-                self.lookup(segments[0]).map(Place::local)
+            ExprKind::Path { segments, .. } if !segments.is_empty() => {
+                let lid = self.lookup(segments[0])?;
+                let mut p = Place::local(lid);
+                let mut cur_ty = self.func.locals[lid.0 as usize].ty;
+                for &fseg in &segments[1..] {
+                    let fname = self.lowerer.interner.resolve(fseg).to_owned();
+                    let fidx = self.field_index(cur_ty, &fname);
+                    p.proj.push(Projection::Field(fidx, fname));
+                    cur_ty = self.struct_field_ty(cur_ty, fidx);
+                }
+                Some(p)
             }
             ExprKind::Field { base, field } => {
                 let mut p = self.try_lower_place(*base)?;

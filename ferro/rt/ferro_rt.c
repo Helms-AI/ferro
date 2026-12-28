@@ -645,7 +645,28 @@ static void qsort_u64(uint64_t *a, int64_t lo, int64_t hi) {
 }
 
 void ferro_rt_sort_u64(uint64_t *data, uint64_t len) {
-    if (len > 1) qsort_u64(data, 0, (int64_t)len - 1);
+    if (len <= 1) return;
+    if (len < 256) { qsort_u64(data, 0, (int64_t)len - 1); return; }
+    uint64_t stack_buf[4096];
+    uint64_t *tmp = (len <= 4096) ? stack_buf : (uint64_t *)malloc((size_t)len * sizeof(uint64_t));
+    if (!tmp) { qsort_u64(data, 0, (int64_t)len - 1); return; }
+    size_t cnt[8][256];
+    memset(cnt, 0, sizeof(cnt));
+    for (uint64_t i = 0; i < len; i++) {
+        uint64_t v = data[i];
+        for (int p = 0; p < 8; p++) cnt[p][(v >> (p * 8)) & 255U]++;
+    }
+    uint64_t *src = data, *dst = tmp;
+    for (int p = 0; p < 8; p++) {
+        if (cnt[p][(src[0] >> (p * 8)) & 255U] == (size_t)len) continue;
+        size_t off[256], acc = 0;
+        for (int b = 0; b < 256; b++) { off[b] = acc; acc += cnt[p][b]; }
+        int sh = p * 8;
+        for (uint64_t i = 0; i < len; i++) { uint64_t v = src[i]; dst[off[(v >> sh) & 255U]++] = v; }
+        uint64_t *sw = src; src = dst; dst = sw;
+    }
+    if (src != data) memcpy(data, src, (size_t)len * sizeof(uint64_t));
+    if (tmp != stack_buf) free(tmp);
 }
 
 bool ferro_rt_validate_utf8(const uint8_t *s, uint64_t len64) {

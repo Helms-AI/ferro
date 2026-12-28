@@ -66,7 +66,7 @@ fn print_help() {
            run [path] [--dev|--release]              Compile and run a native package or .blood file\n  \
            test [path] [-k <filter>] [--replay <bt1>] Run tests with TestTier 0ms pure-verdict skipping\n  \
            fmt [--check] <file.blood...>             Format .blood source files canonically\n  \
-           bench [--rounds <n>]                      Run parity-gated Blood oracle & Rust -O3 ABBA benchmarks\n  \
+           bench [--rounds <n>] [--filter <sub_str>] Run parity-gated Blood oracle & Rust -O3 ABBA benchmarks\n  \
            loc                                       Measure production & test LOC against hard budgets"
     );
 }
@@ -581,11 +581,19 @@ fn cmd_fmt(args: &[String]) -> Result<(), String> {
 
 fn cmd_bench(args: &[String]) -> Result<(), String> {
     let mut rounds = 3usize;
+    let mut filter: Option<String> = None;
     let mut i = 0usize;
     while i < args.len() {
-        if args[i] == "--rounds" {
-            i += 1;
-            rounds = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(3);
+        match args[i].as_str() {
+            "--rounds" => {
+                i += 1;
+                rounds = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(3);
+            }
+            "--filter" => {
+                i += 1;
+                filter = args.get(i).cloned();
+            }
+            _ => {}
         }
         i += 1;
     }
@@ -617,15 +625,45 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         "compile abba.rs",
     )?;
 
-    println!("=== 1. Native AArch64 -O3 ABBA Benchmark Duel (Ferro libLLVM -O3 vs Rust 1.99 -O3, Parity-Gated vs blood/bench/bvr/sums.tsv) ===");
-    for kernel in [
-        "service_dispatch",
+    const NATIVE_BVR_KERNELS: &[&str] = &[
+        "vec_sum_i64",
+        "bytes_eq",
+        "u64_to_str",
+        "str_to_u64",
+        "blake3_16mb",
+        "bitset_and",
+        "str_push",
+        "vec_sort_u64",
+        "bytes_push",
+        "vec_index_write",
+        "vec_push_pop",
+        "vec_push",
         "heapsort",
         "nbody",
         "particles",
         "hashmap",
-    ] {
-        let expected_ck = oracle.bvr_sums[kernel];
+        "ast_enum_fold",
+        "fails_propagate",
+        "service_dispatch",
+        "utf8_validate_16mb",
+        "wire_varint_codec",
+        "sha256_16mb",
+        "one_brc_1m",
+    ];
+    const ONE_BRC_GOLDEN: u64 = 871_757_694_058_025_460;
+
+    println!("=== 1. Native AArch64 -O3 ABBA Benchmark Duel (23 Kernels: Ferro libLLVM -O3 vs Rust 1.99 -O3, Parity-Gated vs blood/bench/bvr/sums.tsv + 1BRC) ===");
+    for &kernel in NATIVE_BVR_KERNELS {
+        if let Some(f) = &filter {
+            if !kernel.contains(f.as_str()) {
+                continue;
+            }
+        }
+        let expected_ck = if kernel == "one_brc_1m" {
+            ONE_BRC_GOLDEN
+        } else {
+            oracle.bvr_sums[kernel]
+        };
         let k_src = fs::read_to_string(ferro_root.join(format!("bench/kernels/{kernel}.blood")))
             .map_err(|e| e.to_string())?;
         let driver_src = format!(
@@ -668,19 +706,21 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         );
     }
 
-    println!("\n=== 2. Freestanding WASM32 Zero-Import Parity & Size Gate (Node V8, vs blood/bench/wasm/expected.tsv) ===");
-    for (wkernel, export_fn, oracle_key) in [
-        ("wasm_csv_count", "b_bench_csv_count", "csv_count"),
-        ("wasm_csv_parse", "b_bench_csv_parse", "csv_parse"),
+    println!("\n=== 2. Freestanding WASM32 Zero-Import Parity & Size Gate (4 Kernels: Node V8, vs blood/bench/wasm/expected.tsv) ===");
+    for (wkernel, export_fn, call_fn, oracle_key, is_rand_4mb) in [
+        ("wasm_csv_count", "b_bench_csv_count", "one_csv_count", "csv_count", false),
+        ("wasm_csv_parse", "b_bench_csv_parse", "one_csv_parse", "csv_parse", false),
+        ("wasm_blake3_4mb", "b_bench_blake3_4mb", "one_blake3", "blake3_4mb", true),
+        ("wasm_sha256_4mb", "b_bench_sha256_4mb", "one_sha256", "sha256_4mb", true),
     ] {
+        if let Some(f) = &filter {
+            if !wkernel.contains(f.as_str()) && !oracle_key.contains(f.as_str()) {
+                continue;
+            }
+        }
         let exp_row = &oracle.wasm_expected[oracle_key];
         let k_src = fs::read_to_string(ferro_root.join(format!("bench/kernels/{wkernel}.blood")))
             .map_err(|e| e.to_string())?;
-        let call_fn = if oracle_key == "csv_count" {
-            "one_csv_count"
-        } else {
-            "one_csv_parse"
-        };
         let wasm_src = format!(
             "{k_src}\n@overflow(wrap)\n@export\npub fn {export_fn}(data: [u8], seed: u32, iters: u32) -> u64 {{\n    let h: u64 = 0\n    for i in 0..iters.to_u64() {{\n        h = h * 0x100000001b3u64 ^ ({call_fn}(data) ^ seed.to_u64() ^ i)\n    }}\n    h\n}}\n"
         );
@@ -697,12 +737,32 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
             &[export_fn, "blood_alloc", "blood_free"],
         )?;
         let wasm_path = out_dir.join(format!("{wkernel}.wasm"));
-        fs::write(&wasm_path, &wasm_oz).map_err(|e| e.to_string())?;
+        fs::write(&wasm_path, &wasm_o3).map_err(|e| e.to_string())?;
 
         let gz_o3 = gzip_size(&wasm_o3)?;
         let gz_oz = gzip_size(&wasm_oz)?;
 
-        // Run in Node V8 against Blood's exact 18,001-row RFC 4180 `csv_18k.csv` generator (881,124 bytes)!
+        let fixture_js = if is_rand_4mb {
+            r#"const u64s = new BigUint64Array(4194304 / 8);
+let s = 0x9e3779b97f4a7c15n;
+const mask = 0xffffffffffffffffn;
+for (let i = 0; i < u64s.length; i++) {
+  s = (s ^ (s >> 12n)) & mask;
+  s = (s ^ (s << 25n)) & mask;
+  s = (s ^ (s >> 27n)) & mask;
+  u64s[i] = (s * 0x2545f4914f6cdd1dn) & mask;
+}
+const fixtureBuf = new Uint8Array(u64s.buffer);"#
+        } else {
+            r#"const lines = ['id,name,city,note,amount\r\n'];
+for (let i = 0; i < 18000; i++) {
+  const d2 = String(i % 100).padStart(2, '0');
+  lines.push(`${i},"name, ${i % 997}","say ""hi"" ${i % 13}",note-${i % 250},${i % 1000}.${d2}\r\n`);
+}
+const fixtureBuf = Buffer.from(lines.join(''), 'latin1');"#
+        };
+        let v8_iters = if is_rand_4mb { 5 } else { 20 };
+
         let js = format!(
             r#"
 const fs = require('node:fs');
@@ -712,23 +772,18 @@ if (WebAssembly.Module.imports(mod).length !== 0) throw new Error('expected 0 im
 if (WebAssembly.Module.customSections(mod, 'name').length !== 0) throw new Error('expected 0 name custom sections');
 const inst = new WebAssembly.Instance(mod, {{}});
 
-const lines = ['id,name,city,note,amount\r\n'];
-for (let i = 0; i < 18000; i++) {{
-  const d2 = String(i % 100).padStart(2, '0');
-  lines.push(`${{i}},"name, ${{i % 997}}","say ""hi"" ${{i % 13}}",note-${{i % 250}},${{i % 1000}}.${{d2}}\r\n`);
-}}
-const csvBuf = Buffer.from(lines.join(''), 'latin1');
-if (csvBuf.length !== {}) throw new Error('fixture byte mismatch: ' + csvBuf.length);
-const ptr = inst.exports.blood_alloc(csvBuf.length, 8);
-new Uint8Array(inst.exports.memory.buffer, ptr, csvBuf.length).set(csvBuf);
+{}
+if (fixtureBuf.length !== {}) throw new Error('fixture byte mismatch: ' + fixtureBuf.length);
+const ptr = inst.exports.blood_alloc(fixtureBuf.length, 8);
+new Uint8Array(inst.exports.memory.buffer, ptr, fixtureBuf.length).set(fixtureBuf);
 
-const ck = BigInt.asUintN(64, inst.exports.{}(ptr, csvBuf.length, 0, 1));
+const ck = BigInt.asUintN(64, inst.exports.{}(ptr, fixtureBuf.length, 0, 1));
 const t0 = performance.now();
-const ck5 = BigInt.asUintN(64, inst.exports.{}(ptr, csvBuf.length, 0, 20));
-const ms = (performance.now() - t0) / 20.0;
+const ckN = BigInt.asUintN(64, inst.exports.{}(ptr, fixtureBuf.length, 0, {}));
+const ms = (performance.now() - t0) / {}.0;
 console.log(ck.toString() + ' ' + ms.toFixed(3));
 "#,
-            wasm_path, exp_row.fixture_bytes, export_fn, export_fn
+            wasm_path, fixture_js, exp_row.fixture_bytes, export_fn, export_fn, v8_iters, v8_iters
         );
         let node_out = Command::new("/opt/homebrew/bin/node")
             .arg("-e")
