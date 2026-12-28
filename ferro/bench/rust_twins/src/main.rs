@@ -895,6 +895,96 @@ fn k_wasm_sha256_4mb() -> u64 {
     h
 }
 
+fn k_wasm_json_ndjson() -> u64 {
+    const LEVELS: [&str; 4] = ["info", "warn", "error", "debug"];
+    const FILLER: [&str; 10] = ["amber", "birch", "cedar", "dune", "ember", "fern", "gale", "harbor", "iris", "juno"];
+    let mut buf = String::with_capacity(6_200_000);
+    for i in 0..64_000usize {
+        let lvl = LEVELS[i % 4];
+        buf.push_str(&format!(
+            "{{\"id\":{i},\"ts\":{},\"level\":\"{lvl}\",\"msg\":\"{} {} {} {} {} #{}\",\"lat\":{}}}\n",
+            1_765_000_000 + i,
+            FILLER[i % 10], FILLER[(i * 3) % 10], FILLER[(i * 7) % 10], FILLER[(i * 11) % 10], FILLER[(i * 13) % 10],
+            i % 977, 100 + (i % 4000)
+        ));
+    }
+    let data = buf.as_bytes();
+    let n = data.len();
+    let (mut h, mut records, mut sum_id, mut sum_lat, mut levels, mut at) = (FNV0, 0u64, 0u64, 0u64, 0u64, 0usize);
+    while at < n {
+        while at < n && data[at] <= 32 { at += 1; }
+        if at >= n { break; }
+        if data[at] != b'{' { return 0xdead_beef_dead_beef; }
+        at += 6;
+        let mut id = 0u64;
+        while at < n && data[at].is_ascii_digit() { id = id * 10 + u64::from(data[at] - b'0'); at += 1; }
+        at += 6;
+        let mut ts = 0u64;
+        while at < n && data[at].is_ascii_digit() { ts = ts * 10 + u64::from(data[at] - b'0'); at += 1; }
+        at += 10;
+        let ls = at;
+        while at < n && data[at] != b'"' { at += 1; }
+        let lcode = match (at - ls, data[ls]) {
+            (4, b'i') => 1, (4, b'w') => 2, (5, b'e') => 3, (5, b'd') => 4, _ => 5,
+        };
+        at += 9;
+        let mut mh = fold(h, id);
+        while at < n && data[at] != b'"' { mh = fold(mh, u64::from(data[at])); at += 1; }
+        at += 8;
+        let mut lat = 0u64;
+        while at < n && data[at].is_ascii_digit() { lat = lat * 10 + u64::from(data[at] - b'0'); at += 1; }
+        while at < n && data[at] != b'}' { at += 1; }
+        if at < n { at += 1; }
+        h = fold(mh, fold(ts, lat));
+        records += 1; sum_id += id; sum_lat += lat; levels += lcode;
+    }
+    fold(fold(fold(fold(h, records), sum_id), sum_lat), levels)
+}
+
+fn k_wasm_regex_teddy() -> u64 {
+    const NEEDLES: [&[u8]; 16] = [
+        b"GET /api/v1/users", b"POST /api/v1/orders", b"401 Unauthorized", b"500 Internal Server Error",
+        b"timeout after", b"connection reset", b"cache miss", b"TLS handshake", b"rate limit",
+        b"permission denied", b"not found", b"invalid token", b"cold start", b"queue depth", b"heap grow",
+        b"checksum mismatch",
+    ];
+    const LEVELS: [&str; 4] = ["info", "warn", "error", "debug"];
+    const FILLER: [&str; 10] = ["amber", "birch", "cedar", "dune", "ember", "fern", "gale", "harbor", "iris", "juno"];
+    let mut buf = String::with_capacity(4_800_000);
+    for i in 0..50_609usize {
+        let hit = if i % 37 == 0 {
+            format!("{} ", std::str::from_utf8(NEEDLES[(i / 37) % 16]).unwrap())
+        } else {
+            String::new()
+        };
+        buf.push_str(&format!(
+            "2026-12-09T10:{:02}:{:02}.{:03}Z level={} svc=api-{} msg={} {} {} {} {hit}dur={}ms id={i}\n",
+            i % 60, (i * 7) % 60, (i * 13) % 1000, LEVELS[i % 4], i % 17,
+            FILLER[i % 10], FILLER[(i * 3) % 10], FILLER[(i * 7) % 10], FILLER[(i * 11) % 10], i % 500
+        ));
+    }
+    let data = buf.as_bytes();
+    let n = data.len();
+    let (mut h, mut count, mut at) = (FNV0, 0u64, 0usize);
+    while at + 9 <= n {
+        let mut matched: Option<(usize, usize)> = None;
+        for (pid, pat) in NEEDLES.iter().enumerate() {
+            if at + pat.len() <= n && &data[at..at + pat.len()] == *pat {
+                matched = Some((pid, pat.len()));
+                break;
+            }
+        }
+        if let Some((pid, mlen)) = matched {
+            h = fold(fold(fold(h, at as u64), mlen as u64), pid as u64);
+            count += 1;
+            at += mlen;
+        } else {
+            at += 1;
+        }
+    }
+    fold(fold(h, count), n as u64)
+}
+
 fn k_one_brc_1m() -> u64 {
     const N_ROWS: u64 = 1_000_000;
     const N_STATIONS: u64 = 64;
@@ -1041,6 +1131,8 @@ const KERNELS: &[KernelEntry] = &[
     ("sha256_4mb", OracleKind::Wasm, k_wasm_sha256_4mb),
     ("csv_count", OracleKind::Wasm, k_wasm_csv_count),
     ("csv_parse", OracleKind::Wasm, k_wasm_csv_parse),
+    ("json_ndjson", OracleKind::Wasm, k_wasm_json_ndjson),
+    ("regex_teddy", OracleKind::Wasm, k_wasm_regex_teddy),
     ("one_brc_1m", OracleKind::Local(ONE_BRC_1M_GOLDEN), k_one_brc_1m),
 ];
 

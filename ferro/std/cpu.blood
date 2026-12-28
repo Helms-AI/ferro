@@ -1,0 +1,19 @@
+// Ferro runtime CPU feature bitmask probes (<= 18 prod LOC).
+namespace std.cpu;
+pub const AVX512_V4: u16 = 1u16
+pub const AVX512_VNNI: u16 = 2u16
+pub const AVX512_VBMI2: u16 = 4u16
+pub const AVX512_BITALG: u16 = 8u16
+pub const AVX512_VBMI: u16 = 16u16
+pub const AES: u16 = 32u16
+pub const VAES: u16 = 64u16
+pub const NEON_CRYPTO: u16 = 128u16
+pub fn mask_has(caps: u16, req: u16) -> bool { (caps & req) == req }
+pub fn has_avx512_v4(caps: u16) -> bool { mask_has(caps, AVX512_V4) }
+pub fn has_avx512_vnni(caps: u16) -> bool { mask_has(caps, AVX512_V4 | AVX512_VNNI) }
+pub fn has_aes(caps: u16) -> bool { mask_has(caps, AES) }
+pub fn has_vaes(caps: u16) -> bool { mask_has(caps, AES | VAES) }
+test "cpu_feature_masks" {
+    let f: u16 = AVX512_V4 | AVX512_VNNI | AES | NEON_CRYPTO
+    assert has_avx512_v4(f) && has_avx512_vnni(f) && has_aes(f) && !has_vaes(f) && mask_has(f, NEON_CRYPTO)
+}

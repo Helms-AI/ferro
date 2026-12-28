@@ -1,0 +1,114 @@
+// Ferro RFC 3986 URL parsing, percent encoding/decoding & default scheme ports (<= 2297 prod LOC).
+namespace std.url;
+
+@derive(Copy)
+pub struct UrlSpans {
+    pub scheme_end: u64,
+    pub host_start: u64,
+    pub host_end: u64,
+    pub port: u16,
+    pub path_start: u64,
+    pub query_start: u64,
+}
+
+pub fn is_unreserved(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8
+}
+
+fn hex_upper(n: u64) -> u8 { if n < 10u64 { (48u64 + n).to_u8() } else { (55u64 + n).to_u8() } }
+
+fn hex_val(b: u8) -> u64 fails { Malformed } {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u64() }
+    else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u64() }
+    else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u64() }
+    else { fail Malformed {} }
+}
+
+pub fn percent_encode(src: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len() + 16u64)
+    for i in 0..src.len() {
+        let b: u8 = src[i]
+        if is_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_upper((b.to_u64() >> 4u64) & 15u64))
+            out.push_byte(hex_upper(b.to_u64() & 15u64))
+        }
+    }
+    out
+}
+
+pub fn percent_decode(src: [u8]) -> Bytes fails { Malformed } {
+    let out: Bytes = Bytes.with_capacity(src.len())
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b: u8 = src[i]
+        if b == 37u8 {
+            if i + 2u64 >= n { fail Malformed {} }
+            let hi: u64 = hex_val(src[i + 1u64])?
+            let lo: u64 = hex_val(src[i + 2u64])?
+            out.push_byte(((hi << 4u64) | lo).to_u8())
+            i = i + 3u64
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+pub fn default_port(scheme: str) -> u16 {
+    if scheme == "http" || scheme == "ws" { 80u16 }
+    else if scheme == "https" || scheme == "wss" { 443u16 }
+    else if scheme == "ftp" { 21u16 }
+    else { 0u16 }
+}
+
+pub fn parse_url_spans(u: str) -> UrlSpans fails { Malformed } {
+    let n: u64 = u.len()
+    let scheme_end: u64 = n
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        if u.byte(i) == 58u8 && u.byte(i + 1u64) == 47u8 && u.byte(i + 2u64) == 47u8 {
+            scheme_end = i
+            break
+        }
+        i = i + 1u64
+    }
+    if scheme_end == 0u64 || scheme_end == n { fail Malformed {} }
+    let host_start: u64 = scheme_end + 3u64
+    let p: u64 = host_start
+    while p < n && u.byte(p) != 58u8 && u.byte(p) != 47u8 && u.byte(p) != 63u8 { p = p + 1u64 }
+    let host_end: u64 = p
+    let port: u64 = 0u64
+    if p < n && u.byte(p) == 58u8 {
+        p = p + 1u64
+        while p < n && u.byte(p) >= 48u8 && u.byte(p) <= 57u8 {
+            port = port * 10u64 + (u.byte(p) - 48u8).to_u64()
+            if port > 65535u64 { fail Malformed {} }
+            p = p + 1u64
+        }
+    }
+    let path_start: u64 = p
+    while p < n && u.byte(p) != 63u8 { p = p + 1u64 }
+    UrlSpans {
+        scheme_end: scheme_end,
+        host_start: host_start,
+        host_end: host_end,
+        port: port.to_u16(),
+        path_start: path_start,
+        query_start: p,
+    }
+}
+
+test "url_percent_codec_and_parse" {
+    let raw: Bytes = std.bytes.from_str("hello world/a?b=1")
+    let enc: Bytes = percent_encode(raw.view_of())
+    let dec: Bytes = try { percent_decode(enc.view_of())? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(raw.view_of(), dec.view_of()) && default_port("https") == 443u16 && default_port("http") == 80u16
+    let sp: UrlSpans = try { parse_url_spans("https://ferro.dev:8443/v1/pkg?q=ok")? } catch { _ => UrlSpans { scheme_end: 0, host_start: 0, host_end: 0, port: 0u16, path_start: 0, query_start: 0 } }
+    assert sp.scheme_end == 5u64 && sp.host_start == 8u64 && sp.host_end == 17u64 && sp.port == 8443u16 && sp.path_start == 22u64 && sp.query_start == 29u64
+}

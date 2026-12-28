@@ -1,0 +1,81 @@
+// Ferro conformance & benchmark kernel: interner_100k
+// Golden checksum (blood/bench/bvr/sums.tsv): 335537939388404528
+namespace bench.kernels.interner_100k;
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn hash_str(s: str) -> u64 {
+    let n: u64 = s.len()
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..n { h = (h ^ s.byte(i).to_u64()) * 0x100000001b3 }
+    h ^ (h >> 32)
+}
+
+fn gen_keys(n: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        let s: str = "k"
+        s.push_u64(i)
+        out.push(s)
+    }
+    out
+}
+
+@overflow(wrap)
+fn row_interner(keys: [str]) -> u64 {
+    let n: u64 = keys.len()
+    let cap: u64 = 262144
+    let mask: u64 = cap - 1
+    provide { Arena } {
+        let buckets: [u32] = std.slice.new<u32>(cap, 0u32)
+        let dkeys: [str] = std.slice.new<str>(n, "")
+        let count: u64 = 0
+        let s: u64 = 0
+        for i in 0..n {
+            let k: str = keys[i]
+            let slot: u64 = hash_str(k) & mask
+            loop {
+                let b: u32 = buckets[slot]
+                if b == 0u32 {
+                    let id: u64 = count
+                    dkeys[count] = k
+                    count = count + 1
+                    buckets[slot] = count.to_u32()
+                    s = s + id
+                    break
+                }
+                let idx: u64 = (b - 1u32).to_u64()
+                if dkeys[idx] == k {
+                    s = s + idx
+                    break
+                }
+                slot = (slot + 1) & mask
+            }
+        }
+        fold(s, count)
+    }
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let ks: Vec<str> = gen_keys(100000)
+    row_interner(ks.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let ks: Vec<str> = gen_keys(100000)
+    let kv: [str] = ks.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_interner(kv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW interner_100k ${ck} ${ns}\n")
+}

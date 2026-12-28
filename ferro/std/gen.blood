@@ -1,0 +1,58 @@
+// Ferro property-testing generators over deterministic SplitMix64 streams (<= 88 prod LOC).
+namespace std.gen;
+
+@derive(Copy)
+pub struct GenRng { pub state: u64 }
+
+pub fn gen_seed(seed: u64) -> GenRng { GenRng { state: seed } }
+
+@overflow(wrap)
+pub fn gen_u64(mut g: GenRng) -> u64 {
+    g.state = g.state + 0x9e3779b97f4a7c15u64
+    let z: u64 = g.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+pub fn gen_bool(mut g: GenRng) -> bool { (gen_u64(mut g) & 1u64) != 0u64 }
+
+pub fn gen_range(mut g: GenRng, lo: u64, hi: u64) -> u64 requires lo < hi {
+    lo + (gen_u64(mut g) % (hi - lo))
+}
+
+pub fn gen_i64_range(mut g: GenRng, lo: i64, hi: i64) -> i64 requires lo < hi {
+    let span: u64 = (hi - lo).to_u64()
+    lo + (gen_u64(mut g) % span).to_i64()
+}
+
+pub fn gen_ascii_bytes(mut g: GenRng, n: u64) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(n)
+    for _i in 0..n {
+        out.push_byte((97u64 + (gen_u64(mut g) % 26u64)).to_u8())
+    }
+    out
+}
+
+pub fn gen_even_bounded(mut g: GenRng, limit: u64, max_tries: u64) -> u64 fails { NotFound } {
+    for _t in 0..max_tries {
+        let v: u64 = gen_range(mut g, 0u64, limit)
+        if (v & 1u64) == 0u64 { return v }
+    }
+    fail NotFound {}
+}
+
+test "gen_deterministic_replay_and_ranges" {
+    let a: GenRng = gen_seed(0x12345678u64)
+    let b: GenRng = gen_seed(0x12345678u64)
+    assert gen_u64(mut a) == gen_u64(mut b) && gen_u64(mut a) == gen_u64(mut b)
+    for _i in 0..32u64 {
+        let r: u64 = gen_range(mut a, 10u64, 25u64)
+        let s: i64 = gen_i64_range(mut a, -50i64, 50i64)
+        assert r >= 10u64 && r < 25u64 && s >= -50i64 && s < 50i64
+    }
+    let bs: Bytes = gen_ascii_bytes(mut a, 16u64)
+    assert bs.len() == 16u64 && bs.byte(0u64) >= 97u8 && bs.byte(0u64) <= 122u8
+    let ev: u64 = try { gen_even_bounded(mut a, 100u64, 64u64)? } catch { _ => 1u64 }
+    assert (ev & 1u64) == 0u64
+}

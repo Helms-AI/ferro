@@ -1,0 +1,85 @@
+// Ferro binary wire serialization: unsigned LEB128, ZigZag signed varint & framed records (<= 668 prod LOC).
+namespace std.bind;
+
+@overflow(wrap)
+pub fn zigzag_encode(x: i64) -> u64 {
+    let u: u64 = x.to_u64()
+    if x < 0i64 { (u << 1u64) ^ 0xffffffffffffffffu64 } else { u << 1u64 }
+}
+
+@overflow(wrap)
+pub fn zigzag_decode(z: u64) -> i64 {
+    let hi: u64 = z >> 1u64
+    let mask: u64 = 0u64 - (z & 1u64)
+    (hi ^ mask).to_i64()
+}
+
+@overflow(wrap)
+pub fn pack_u64(mut out: Bytes, x0: u64) {
+    let x: u64 = x0
+    while x >= 128u64 {
+        out.push_byte(((x & 127u64) | 128u64).to_u8())
+        x = x >> 7u64
+    }
+    out.push_byte(x.to_u8())
+}
+
+@overflow(wrap)
+pub fn unpack_u64(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    if at >= buf.len() { fail Malformed {} }
+    let b0: u8 = buf[at]
+    at = at + 1u64
+    if b0 < 128u8 { return b0.to_u64() }
+    let val: u64 = (b0 & 127u8).to_u64()
+    let shift: u64 = 7u64
+    while at < buf.len() {
+        let b: u8 = buf[at]
+        at = at + 1u64
+        if shift >= 64u64 { fail Malformed {} }
+        val = val | ((b & 127u8).to_u64() << shift)
+        if b < 128u8 { return val }
+        shift = shift + 7u64
+    }
+    fail Malformed {}
+}
+
+pub fn pack_i64(mut out: Bytes, x: i64) { pack_u64(mut out, zigzag_encode(x)) }
+
+pub fn unpack_i64(buf: [u8], mut at: u64) -> i64 fails { Malformed } {
+    zigzag_decode(unpack_u64(buf, mut at)?)
+}
+
+pub fn pack_bytes(mut out: Bytes, data: [u8]) {
+    pack_u64(mut out, data.len())
+    for i in 0..data.len() { out.push_byte(data[i]) }
+}
+
+pub fn unpack_bytes(buf: [u8], mut at: u64) -> Bytes fails { Malformed } {
+    let n: u64 = unpack_u64(buf, mut at)?
+    if at + n > buf.len() { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { out.push_byte(buf[at + i]) }
+    at = at + n
+    out
+}
+
+test "bind_leb128_zigzag_and_frames" {
+    let wire: Bytes = Bytes.with_capacity(64u64)
+    pack_u64(mut wire, 0u64)
+    pack_u64(mut wire, 300u64)
+    pack_u64(mut wire, 0x00ffffffffffffffu64)
+    pack_i64(mut wire, -1i64)
+    pack_i64(mut wire, -123456789i64)
+    let msg: Bytes = std.bytes.from_str("ferro-wire")
+    pack_bytes(mut wire, msg.view_of())
+    let bv: [u8] = wire.view_of()
+    let at: u64 = 0u64
+    let v0: u64 = try { unpack_u64(bv, mut at)? } catch { _ => 9u64 }
+    let v1: u64 = try { unpack_u64(bv, mut at)? } catch { _ => 0u64 }
+    let v2: u64 = try { unpack_u64(bv, mut at)? } catch { _ => 0u64 }
+    let s0: i64 = try { unpack_i64(bv, mut at)? } catch { _ => 0i64 }
+    let s1: i64 = try { unpack_i64(bv, mut at)? } catch { _ => 0i64 }
+    let bs: Bytes = try { unpack_bytes(bv, mut at)? } catch { _ => Bytes.new() }
+    assert v0 == 0u64 && v1 == 300u64 && v2 == 0x00ffffffffffffffu64
+    assert s0 == -1i64 && s1 == -123456789i64 && std.bytes.eq(bs.view_of(), msg.view_of()) && at == bv.len()
+}

@@ -1,0 +1,62 @@
+// Ferro deduplicated fixpoint Worklist with O(1) membership guard (<= 90 prod LOC).
+namespace std.worklist;
+
+pub struct Worklist {
+    priv queue: Vec<u64>,
+    priv queued: Vec<u8>,
+    priv head: u64,
+}
+
+pub fn wl_new(capacity_nodes: u64) -> Worklist {
+    Worklist {
+        queue: Vec.with_capacity<u64>(capacity_nodes),
+        queued: Vec.filled<u8>(capacity_nodes, 0u8),
+        head: 0u64,
+    }
+}
+
+pub fn wl_len(w: Worklist) -> u64 { w.queue.len() - w.head }
+pub fn wl_is_empty(w: Worklist) -> bool { w.head >= w.queue.len() }
+
+pub fn wl_push(mut w: Worklist, node: u64) -> bool {
+    if node >= w.queued.len() { return false }
+    if w.queued[node] != 0u8 { return false }
+    w.queued[node] = 1u8
+    w.queue.push(node)
+    true
+}
+
+pub fn wl_pop(mut w: Worklist) -> u64 fails { NotFound } {
+    if w.head >= w.queue.len() { fail NotFound {} }
+    let node: u64 = w.queue[w.head]
+    w.head = w.head + 1u64
+    w.queued[node] = 0u8
+    if w.head == w.queue.len() {
+        w.queue.clear()
+        w.head = 0u64
+    }
+    node
+}
+
+pub fn wl_clear(mut w: Worklist) {
+    while w.head < w.queue.len() {
+        w.queued[w.queue[w.head]] = 0u8
+        w.head = w.head + 1u64
+    }
+    w.queue.clear()
+    w.head = 0u64
+}
+
+test "worklist_dedup_fifo_fixpoint" {
+    let w: Worklist = wl_new(16u64)
+    assert wl_is_empty(w)
+    assert wl_push(mut w, 3u64) && !wl_push(mut w, 3u64) && wl_push(mut w, 7u64) && wl_push(mut w, 1u64)
+    assert wl_len(w) == 3u64
+    let a: u64 = try { wl_pop(mut w)? } catch { _ => 99u64 }
+    let b: u64 = try { wl_pop(mut w)? } catch { _ => 99u64 }
+    assert a == 3u64 && b == 7u64 && wl_len(w) == 1u64
+    assert wl_push(mut w, 3u64)
+    let c: u64 = try { wl_pop(mut w)? } catch { _ => 99u64 }
+    let d: u64 = try { wl_pop(mut w)? } catch { _ => 99u64 }
+    assert c == 1u64 && d == 3u64 && wl_is_empty(w)
+}

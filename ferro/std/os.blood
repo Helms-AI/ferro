@@ -1,0 +1,54 @@
+// Ferro POSIX OS error taxonomy, open flags & waitpid status decoders (<= 3296 prod LOC).
+namespace std.os;
+
+pub const ENOENT: i32 = 2i32
+pub const EINTR: i32 = 4i32
+pub const EIO: i32 = 5i32
+pub const EBADF: i32 = 9i32
+pub const EAGAIN: i32 = 11i32
+pub const EACCES: i32 = 13i32
+pub const EEXIST: i32 = 17i32
+pub const EINVAL: i32 = 22i32
+pub const EPIPE: i32 = 32i32
+pub const ETIMEDOUT: i32 = 60i32
+
+pub const O_RDONLY: u32 = 0u32
+pub const O_WRONLY: u32 = 1u32
+pub const O_RDWR: u32 = 2u32
+pub const O_CREAT: u32 = 0x0200u32
+pub const O_TRUNC: u32 = 0x0400u32
+pub const O_CLOEXEC: u32 = 0x1000000u32
+
+@derive(Copy)
+pub struct Errno { pub code: i32 }
+
+pub fn errno_name(e: Errno) -> str {
+    if e.code == ENOENT { "ENOENT" }
+    else if e.code == EINTR { "EINTR" }
+    else if e.code == EIO { "EIO" }
+    else if e.code == EBADF { "EBADF" }
+    else if e.code == EAGAIN { "EAGAIN" }
+    else if e.code == EACCES { "EACCES" }
+    else if e.code == EEXIST { "EEXIST" }
+    else if e.code == EINVAL { "EINVAL" }
+    else if e.code == EPIPE { "EPIPE" }
+    else if e.code == ETIMEDOUT { "ETIMEDOUT" }
+    else { "EUNKNOWN" }
+}
+
+pub fn errno_is_retryable(e: Errno) -> bool { e.code == EINTR || e.code == EAGAIN }
+
+pub fn wait_if_exited(status: i32) -> bool { (status & 0x7fi32) == 0i32 }
+pub fn wait_exit_code(status: i32) -> i32 { ((status.to_u64() >> 8u64) & 0xffu64).to_i32() }
+pub fn wait_term_sig(status: i32) -> i32 { status & 0x7fi32 }
+
+pub fn make_exit_status(code: i32) -> i32 { ((code.to_u64() & 0xffu64) << 8u64).to_i32() }
+
+test "os_errno_flags_and_wait_status" {
+    assert errno_name(Errno { code: ENOENT }) == "ENOENT" && errno_name(Errno { code: EPIPE }) == "EPIPE"
+    assert errno_is_retryable(Errno { code: EINTR }) && errno_is_retryable(Errno { code: EAGAIN }) && !errno_is_retryable(Errno { code: EINVAL })
+    let st: i32 = make_exit_status(42i32)
+    assert wait_if_exited(st) && wait_exit_code(st) == 42i32 && wait_term_sig(st) == 0i32
+    assert !wait_if_exited(9i32) && wait_term_sig(9i32) == 9i32
+    assert (O_RDWR | O_CREAT | O_CLOEXEC) != 0u32
+}

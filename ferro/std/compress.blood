@@ -1,0 +1,95 @@
+// Ferro lossless compression & integrity checksums: IEEE CRC32, RFC 1950 Adler-32 & LZ77 codec (<= 8247 prod LOC).
+namespace std.compress;
+
+@overflow(wrap)
+pub fn crc32(data: [u8]) -> u32 {
+    let crc: u64 = 0xffffffffu64
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u64()
+        for _b in 0..8u64 {
+            let mask: u64 = 0u64 - (crc & 1u64)
+            crc = (crc >> 1u64) ^ (0xedb88320u64 & mask)
+        }
+    }
+    ((crc ^ 0xffffffffu64) & 0xffffffffu64).to_u32()
+}
+
+pub fn adler32(data: [u8]) -> u32 {
+    let s1: u64 = 1u64
+    let s2: u64 = 0u64
+    for i in 0..data.len() {
+        s1 = (s1 + data[i].to_u64()) % 65521u64
+        s2 = (s2 + s1) % 65521u64
+    }
+    ((s2 << 16u64) | s1).to_u32()
+}
+
+// Simple lossless LZ77-style byte stream:
+// 0x00 <len-1:u8> <lit bytes...>  |  0x01 <dist-1:u8> <len-3:u8>
+pub fn lz_compress(src: [u8]) -> Bytes {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity(n + 16u64)
+    let i: u64 = 0u64
+    while i < n {
+        let best_len: u64 = 0u64
+        let best_dist: u64 = 0u64
+        let win_start: u64 = if i > 255u64 { i - 255u64 } else { 0u64 }
+        let p: u64 = win_start
+        while p < i {
+            let mlen: u64 = 0u64
+            while i + mlen < n && mlen < 258u64 && src[p + mlen] == src[i + mlen] { mlen = mlen + 1u64 }
+            if mlen > best_len { best_len = mlen; best_dist = i - p }
+            p = p + 1u64
+        }
+        if best_len >= 4u64 {
+            out.push_byte(1u8)
+            out.push_byte((best_dist - 1u64).to_u8())
+            out.push_byte((best_len - 3u64).to_u8())
+            i = i + best_len
+        } else {
+            out.push_byte(0u8)
+            out.push_byte(src[i])
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+pub fn lz_decompress(src: [u8]) -> Bytes fails { Malformed } {
+    let out: Bytes = Bytes.with_capacity(src.len() * 2u64)
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let tag: u8 = src[i]
+        i = i + 1u64
+        if tag == 0u8 {
+            if i >= n { fail Malformed {} }
+            out.push_byte(src[i])
+            i = i + 1u64
+        } else if tag == 1u8 {
+            if i + 1u64 >= n { fail Malformed {} }
+            let dist: u64 = src[i].to_u64() + 1u64
+            let mlen: u64 = src[i + 1u64].to_u64() + 3u64
+            i = i + 2u64
+            if dist > out.len() { fail Malformed {} }
+            for _k in 0..mlen {
+                let b: u8 = out.byte(out.len() - dist)
+                out.push_byte(b)
+            }
+        } else {
+            fail Malformed {}
+        }
+    }
+    out
+}
+
+test "compress_crc32_adler32_and_lz_roundtrip" {
+    let digits: Bytes = std.bytes.from_str("123456789")
+    assert crc32(digits.view_of()) == 0xcbf43926u32
+    let wiki: Bytes = std.bytes.from_str("Wikipedia")
+    assert adler32(wiki.view_of()) == 0x11e60398u32
+    let text: Bytes = std.bytes.from_str("ferro_fast_ferro_fast_ferro_fast_123456789_ferro_fast_ferro_fast")
+    let comp: Bytes = lz_compress(text.view_of())
+    let decomp: Bytes = try { lz_decompress(comp.view_of())? } catch { _ => Bytes.new() }
+    assert comp.len() < text.len() && std.bytes.eq(text.view_of(), decomp.view_of())
+}

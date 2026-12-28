@@ -1,0 +1,83 @@
+// Ferro monotonic Duration/Instant & exact Howard Hinnant UTC Gregorian calendar math (<= 390 prod LOC).
+namespace std.time;
+
+pub const NS_PER_US: u64 = 1000u64
+pub const NS_PER_MS: u64 = 1000000u64
+pub const NS_PER_SEC: u64 = 1000000000u64
+pub const SECS_PER_DAY: i64 = 86400i64
+
+@derive(Copy)
+pub struct Duration { pub ns: u64 }
+
+@derive(Copy)
+pub struct CivilDate { pub year: i64, pub month: u8, pub day: u8 }
+
+@derive(Copy)
+pub struct DateTimeUtc { pub year: i64, pub month: u8, pub day: u8, pub hour: u8, pub minute: u8, pub second: u8 }
+
+pub fn dur_from_ms(ms: u64) -> Duration { Duration { ns: ms * NS_PER_MS } }
+pub fn dur_from_secs(s: u64) -> Duration { Duration { ns: s * NS_PER_SEC } }
+pub fn dur_as_ms(d: Duration) -> u64 { d.ns / NS_PER_MS }
+pub fn dur_add(a: Duration, b: Duration) -> Duration { Duration { ns: a.ns + b.ns } }
+pub fn dur_saturating_sub(a: Duration, b: Duration) -> Duration {
+    Duration { ns: if a.ns >= b.ns { a.ns - b.ns } else { 0u64 } }
+}
+
+pub fn is_leap_year(y: i64) -> bool {
+    (y % 4i64 == 0i64 && y % 100i64 != 0i64) || (y % 400i64 == 0i64)
+}
+
+pub fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+    let m: i64 = month.to_i64()
+    let d: i64 = day.to_i64()
+    let y: i64 = if m <= 2i64 { year - 1i64 } else { year }
+    let era: i64 = (if y >= 0i64 { y } else { y - 399i64 }) / 400i64
+    let yoe: i64 = y - era * 400i64
+    let mp: i64 = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy: i64 = (153i64 * mp + 2i64) / 5i64 + d - 1i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+pub fn civil_from_days(z0: i64) -> CivilDate {
+    let z: i64 = z0 + 719468i64
+    let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe: i64 = z - era * 146097i64
+    let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y: i64 = yoe + era * 400i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year: i64 = if m <= 2i64 { y + 1i64 } else { y }
+    CivilDate { year: year, month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn unix_secs_to_utc(secs: i64) -> DateTimeUtc {
+    let days: i64 = if secs >= 0i64 { secs / SECS_PER_DAY } else { (secs - SECS_PER_DAY + 1i64) / SECS_PER_DAY }
+    let rem: i64 = secs - days * SECS_PER_DAY
+    let cd: CivilDate = civil_from_days(days)
+    let hr: i64 = rem / 3600i64
+    let mn: i64 = (rem % 3600i64) / 60i64
+    let sc: i64 = rem % 60i64
+    DateTimeUtc { year: cd.year, month: cd.month, day: cd.day, hour: hr.to_u8(), minute: mn.to_u8(), second: sc.to_u8() }
+}
+
+pub fn utc_to_unix_secs(dt: DateTimeUtc) -> i64 {
+    days_from_civil(dt.year, dt.month, dt.day) * SECS_PER_DAY
+        + dt.hour.to_i64() * 3600i64 + dt.minute.to_i64() * 60i64 + dt.second.to_i64()
+}
+
+pub fn monotonic_ns() -> u64 { std.perf.now_ns() }
+
+test "time_duration_and_civil_calendar" {
+    let d: Duration = dur_add(dur_from_secs(2), dur_from_ms(500))
+    assert dur_as_ms(d) == 2500u64 && dur_saturating_sub(dur_from_ms(10), d).ns == 0u64
+    assert is_leap_year(2000) && is_leap_year(2024) && !is_leap_year(1900) && !is_leap_year(2025)
+    assert days_from_civil(1970, 1u8, 1u8) == 0i64 && days_from_civil(2024, 2u8, 29u8) == 19782i64
+    let dt: DateTimeUtc = unix_secs_to_utc(1709251199i64)
+    assert dt.year == 2024i64 && dt.month == 2u8 && dt.day == 29u8 && dt.hour == 23u8 && dt.minute == 59u8 && dt.second == 59u8
+    assert utc_to_unix_secs(dt) == 1709251199i64
+    let t0: u64 = monotonic_ns(); let t1: u64 = monotonic_ns()
+    assert t1 >= t0
+}

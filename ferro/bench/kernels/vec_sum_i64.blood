@@ -11,9 +11,10 @@ fn mix(x0: u64) -> u64 {
 }
 
 @overflow(wrap)
-fn row_vec_sum(wv: [u64], n: u64) -> u64 {
+fn row_vec_sum(wv: [u64]) -> u64 {
+    let len: u64 = wv.len()
     let s: u64 = 0
-    for i in 0..n { s = s + wv[i] }
+    for i in 0..len { s = s + wv[i] }
     s
 }
 
@@ -22,7 +23,7 @@ pub fn run() -> u64 {
     let n: u64 = 4000000
     let data: Vec<u64> = Vec.with_capacity<u64>(n)
     for i in 0..n { data.push(mix(i)) }
-    row_vec_sum(data.view_of(), n)
+    row_vec_sum(data.view_of())
 }
 
 pub fn bench_row_entry() {
@@ -34,7 +35,7 @@ pub fn bench_row_entry() {
     let ck: u64 = 0
     for _r in 0..5u64 {
         let t0: u64 = std.perf.now_ns()
-        ck = row_vec_sum(wv, n)
+        ck = row_vec_sum(wv)
         samples.push(std.perf.now_ns().wrapping_sub(t0))
     }
     samples.sort_u64()

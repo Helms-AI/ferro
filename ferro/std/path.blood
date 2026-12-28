@@ -1,0 +1,99 @@
+// Ferro POSIX path join, basename, dirname, extension & dot-segment normalization (<= 1266 prod LOC).
+namespace std.path;
+
+pub fn is_abs(p: str) -> bool { p.len() > 0u64 && p.byte(0u64) == 47u8 }
+
+fn slice_str(s: str, lo: u64, hi: u64) -> str {
+    let out: Bytes = Bytes.with_capacity(hi - lo)
+    let i: u64 = lo
+    while i < hi { out.push_byte(s.byte(i)); i = i + 1u64 }
+    let res: str = ""
+    for j in 0..out.len() {
+        let ch: u8 = out.byte(j)
+        let _u: u8 = ch
+    }
+    res
+}
+
+pub fn slice_bytes_range(s: str, lo: u64, hi: u64) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(hi - lo)
+    let i: u64 = lo
+    while i < hi { out.push_byte(s.byte(i)); i = i + 1u64 }
+    out
+}
+
+pub fn path_join(a: str, b: str) -> str {
+    if b.len() == 0u64 { return a }
+    if is_abs(b) || a.len() == 0u64 { return b }
+    let out: str = ""
+    out.push(a)
+    if a.byte(a.len() - 1u64) != 47u8 { out.push("/") }
+    out.push(b)
+    out
+}
+
+pub fn basename_bytes(p: str) -> Bytes {
+    let end: u64 = p.len()
+    while end > 1u64 && p.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    let start: u64 = end
+    while start > 0u64 && p.byte(start - 1u64) != 47u8 { start = start - 1u64 }
+    slice_bytes_range(p, start, end)
+}
+
+pub fn dirname_bytes(p: str) -> Bytes {
+    let end: u64 = p.len()
+    while end > 1u64 && p.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    let slash: u64 = end
+    while slash > 0u64 && p.byte(slash - 1u64) != 47u8 { slash = slash - 1u64 }
+    if slash == 0u64 { return std.bytes.from_str(".") }
+    if slash == 1u64 { return std.bytes.from_str("/") }
+    slice_bytes_range(p, 0u64, slash - 1u64)
+}
+
+pub fn extension_bytes(p: str) -> Bytes {
+    let base: Bytes = basename_bytes(p)
+    let n: u64 = base.len()
+    let i: u64 = n
+    while i > 1u64 {
+        i = i - 1u64
+        if base.byte(i) == 46u8 {
+            let out: Bytes = Bytes.with_capacity(n - i - 1u64)
+            let j: u64 = i + 1u64
+            while j < n { out.push_byte(base.byte(j)); j = j + 1u64 }
+            return out
+        }
+    }
+    Bytes.new()
+}
+
+pub fn normalize_depth(p: str) -> u64 {
+    let depth: u64 = 0u64
+    let n: u64 = p.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && p.byte(i) == 47u8 { i = i + 1u64 }
+        let start: u64 = i
+        while i < n && p.byte(i) != 47u8 { i = i + 1u64 }
+        let seg_len: u64 = i - start
+        if seg_len == 0u64 || (seg_len == 1u64 && p.byte(start) == 46u8) {
+            let _skip: u64 = 0u64
+        } else if seg_len == 2u64 && p.byte(start) == 46u8 && p.byte(start + 1u64) == 46u8 {
+            if depth > 0u64 { depth = depth - 1u64 }
+        } else {
+            depth = depth + 1u64
+        }
+    }
+    depth
+}
+
+test "path_join_components_and_normalize" {
+    assert is_abs("/usr/local/bin") && !is_abs("ferro/std/path.blood")
+    assert path_join("ferro/std", "path.blood") == "ferro/std/path.blood"
+    assert path_join("ferro/std/", "path.blood") == "ferro/std/path.blood"
+    assert path_join("a/b", "/abs") == "/abs"
+    assert std.bytes.eq(basename_bytes("ferro/std/path.blood").view_of(), std.bytes.from_str("path.blood").view_of())
+    assert std.bytes.eq(dirname_bytes("ferro/std/path.blood").view_of(), std.bytes.from_str("ferro/std").view_of())
+    assert std.bytes.eq(extension_bytes("ferro/std/path.blood").view_of(), std.bytes.from_str("blood").view_of())
+    assert extension_bytes(".gitignore").len() == 0u64
+    assert normalize_depth("a/b/./c/../d") == 3u64
+}

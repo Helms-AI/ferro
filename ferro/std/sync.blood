@@ -1,0 +1,68 @@
+// Ferro synchronization primitives: AtomicU64, CachePadded, Barrier, Once & RwLock state machine (<= 2465 prod LOC).
+namespace std.sync;
+
+@derive(Copy)
+pub struct AtomicU64 { priv value: u64 }
+
+@derive(Copy)
+pub struct CachePaddedU64 { pub value: u64, priv pad: [u64; 7] }
+
+@derive(Copy)
+pub struct RwState { priv readers: u32, priv writer: bool }
+
+@derive(Copy)
+pub struct Barrier { priv parties: u64, priv arrived: u64, pub generation: u64 }
+
+@derive(Copy)
+pub struct OnceFlag { priv done: bool }
+
+pub fn atomic_new(v: u64) -> AtomicU64 { AtomicU64 { value: v } }
+pub fn atomic_load(a: AtomicU64) -> u64 { a.value }
+pub fn atomic_store(mut a: AtomicU64, v: u64) { a.value = v }
+pub fn atomic_fetch_add(mut a: AtomicU64, d: u64) -> u64 { let prev: u64 = a.value; a.value = prev.wrapping_add(d); prev }
+pub fn atomic_cas(mut a: AtomicU64, expected: u64, desired: u64) -> bool {
+    if a.value == expected { a.value = desired; true } else { false }
+}
+
+pub fn padded_new(v: u64) -> CachePaddedU64 { CachePaddedU64 { value: v, pad: [0u64; 7] } }
+
+pub fn rw_new() -> RwState { RwState { readers: 0u32, writer: false } }
+pub fn rw_try_read(mut rw: RwState) -> bool { if rw.writer { false } else { rw.readers = rw.readers + 1u32; true } }
+pub fn rw_read_unlock(mut rw: RwState) { if rw.readers > 0u32 { rw.readers = rw.readers - 1u32 } }
+pub fn rw_try_write(mut rw: RwState) -> bool { if rw.writer || rw.readers > 0u32 { false } else { rw.writer = true; true } }
+pub fn rw_write_unlock(mut rw: RwState) { rw.writer = false }
+
+pub fn barrier_new(parties: u64) -> Barrier requires parties > 0u64 {
+    Barrier { parties: parties, arrived: 0u64, generation: 0u64 }
+}
+
+pub fn barrier_wait(mut b: Barrier) -> bool {
+    b.arrived = b.arrived + 1u64
+    if b.arrived == b.parties {
+        b.arrived = 0u64
+        b.generation = b.generation + 1u64
+        true
+    } else {
+        false
+    }
+}
+
+pub fn once_new() -> OnceFlag { OnceFlag { done: false } }
+pub fn once_claim(mut f: OnceFlag) -> bool { if f.done { false } else { f.done = true; true } }
+
+test "sync_atomic_rw_barrier_once" {
+    let a: AtomicU64 = atomic_new(10u64)
+    assert atomic_fetch_add(mut a, 5u64) == 10u64 && atomic_load(a) == 15u64
+    assert atomic_cas(mut a, 15u64, 42u64) && !atomic_cas(mut a, 15u64, 99u64) && atomic_load(a) == 42u64
+    let cp: CachePaddedU64 = padded_new(7u64)
+    assert cp.value == 7u64
+    let rw: RwState = rw_new()
+    assert rw_try_read(mut rw) && rw_try_read(mut rw) && !rw_try_write(mut rw)
+    rw_read_unlock(mut rw); rw_read_unlock(mut rw)
+    assert rw_try_write(mut rw) && !rw_try_read(mut rw)
+    rw_write_unlock(mut rw)
+    let bar: Barrier = barrier_new(2u64)
+    assert !barrier_wait(mut bar) && barrier_wait(mut bar) && bar.generation == 1u64
+    let once: OnceFlag = once_new()
+    assert once_claim(mut once) && !once_claim(mut once)
+}

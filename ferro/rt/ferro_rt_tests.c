@@ -141,6 +141,71 @@ static void test_traps_and_telemetry(void) {
     assert(ferro_peak_rss_bytes() > 0);
 }
 
+static uint64_t rt_mix(uint64_t x) {
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void test_f64_shortest_roundtrip_100k_golden(void) {
+    FerroStr buf = ferro_str_from_bytes(NULL, 0);
+    uint64_t acc = 0xcbf29ce484222325ULL;
+    for (uint64_t i = 0; i < 100000ULL; i++) {
+        uint64_t h = rt_mix(i + 0x9e3779b97f4a7c15ULL);
+        uint64_t kind = i & 3ULL;
+        bool neg = ((h >> 63) & 1ULL) != 0ULL;
+        double v;
+        if (kind == 0ULL) {
+            double mag = (double)(h % 1000001ULL);
+            v = neg ? -mag : mag;
+        } else if (kind == 1ULL) {
+            double raw = (double)(h % 100000000ULL);
+            uint64_t sel = (h >> 28) & 3ULL;
+            double scale = sel == 0ULL ? 10.0 : (sel == 1ULL ? 100.0 : (sel == 2ULL ? 1000.0 : 10000.0));
+            double mag = raw / scale;
+            v = neg ? -mag : mag;
+        } else if (kind == 2ULL) {
+            uint64_t bits = (neg ? (1ULL << 63) : 0ULL) | ((980ULL + ((h >> 52) % 41ULL)) << 52) | (h & 0x000FFFFFFFFFFFFFULL);
+            memcpy(&v, &bits, 8);
+        } else {
+            uint64_t bits = (neg ? (1ULL << 63) : 0ULL) | ((1040ULL + ((h >> 52) % 51ULL)) << 52) | (h & 0x000FFFFFFFFFFFFFULL);
+            memcpy(&v, &bits, 8);
+        }
+        ferro_rt_str_reset_empty(&buf);
+        ferro_rt_push_f64_shortest(&buf, v);
+        double parsed = 0.0;
+        assert(ferro_rt_parse_f64(&buf, &parsed));
+        uint64_t want_b, got_b;
+        memcpy(&want_b, &v, 8);
+        memcpy(&got_b, &parsed, 8);
+        assert(want_b == got_b);
+        acc = (acc ^ got_b) * 0x100000001b3ULL;
+    }
+    ferro_str_drop(&buf);
+    assert(acc == 12830139582734319371ULL);
+}
+
+static void test_swar_varint_roundtrip(void) {
+    struct { uint8_t *ptr; int64_t len; int64_t cap; } b = { NULL, 0, 0 };
+    ferro_rt_vec_with_cap(&b, 1, 4096);
+    uint64_t vals[140];
+    size_t nv = 0;
+    vals[nv++] = 0ULL;
+    vals[nv++] = UINT64_MAX;
+    for (unsigned sh = 0; sh < 64; sh++) {
+        vals[nv++] = (1ULL << sh) - 1ULL;
+        vals[nv++] = (1ULL << sh);
+    }
+    for (size_t i = 0; i < nv; i++) ferro_rt_pack_varint(&b, vals[i]);
+    uint64_t at = 0;
+    for (size_t i = 0; i < nv; i++) {
+        uint64_t got = ferro_rt_unpack_varint(b.ptr, (uint64_t)b.len, &at);
+        assert(got == vals[i]);
+    }
+    assert(at == (uint64_t)b.len);
+    ferro_rt_vec_drop(&b, 1);
+}
+
 int main(void) {
     ferro_rt_init();
     test_buf_guard_and_box_niche();
@@ -148,6 +213,8 @@ int main(void) {
     test_sso_str_and_niches();
     test_scope_pool_and_cancellation();
     test_traps_and_telemetry();
+    test_f64_shortest_roundtrip_100k_golden();
+    test_swar_varint_roundtrip();
     ferro_pool_shutdown();
     printf("ferro_rt_tests: ALL PASSED (mimalloc=%d, peak_rss=%llu)\n",
            ferro_rt_using_mimalloc() ? 1 : 0,

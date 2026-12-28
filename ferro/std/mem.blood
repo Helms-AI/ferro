@@ -1,0 +1,67 @@
+// Ferro memory layout arithmetic, swap/replace/take & TLS slab size-class binning (<= 391 prod LOC).
+namespace std.mem;
+
+@derive(Copy)
+pub struct Layout { pub size: u64, pub align: u64 }
+
+@overflow(wrap)
+pub fn align_up(n: u64, align: u64) -> u64 requires align > 0u64 {
+    let m: u64 = align - 1u64
+    (n + m) & (0xffffffffffffffffu64 ^ m)
+}
+
+pub fn align_down(n: u64, align: u64) -> u64 requires align > 0u64 {
+    n & (0xffffffffffffffffu64 ^ (align - 1u64))
+}
+
+pub fn padding_for(offset: u64, align: u64) -> u64 requires align > 0u64 {
+    align_up(offset, align) - offset
+}
+
+pub fn extend_layout(acc: Layout, field: Layout) -> Layout {
+    let new_align: u64 = if field.align > acc.align { field.align } else { acc.align }
+    let off: u64 = align_up(acc.size, field.align)
+    Layout { size: off + field.size, align: new_align }
+}
+
+pub fn finish_layout(acc: Layout) -> Layout {
+    Layout { size: align_up(acc.size, acc.align), align: acc.align }
+}
+
+pub fn swap_u64(mut a: u64, mut b: u64) {
+    let t: u64 = a; a = b; b = t
+}
+
+pub fn replace_u64(mut dst: u64, val: u64) -> u64 {
+    let prev: u64 = dst; dst = val; prev
+}
+
+pub fn take_u64(mut dst: u64) -> u64 { replace_u64(mut dst, 0u64) }
+
+pub fn slab_class_index(bytes: u64) -> u64 {
+    if bytes <= 16u64 { 0u64 }
+    else if bytes <= 32u64 { 1u64 }
+    else if bytes <= 64u64 { 2u64 }
+    else if bytes <= 128u64 { 3u64 }
+    else if bytes <= 256u64 { 4u64 }
+    else if bytes <= 512u64 { 5u64 }
+    else if bytes <= 1024u64 { 6u64 }
+    else if bytes <= 2048u64 { 7u64 }
+    else { 8u64 }
+}
+
+pub fn zero_bytes(mut buf: [u8]) {
+    for i in 0..buf.len() { buf[i] = 0u8 }
+}
+
+test "mem_layout_swap_and_slab_classes" {
+    assert align_up(17, 8) == 24 && align_down(23, 8) == 16 && padding_for(9, 8) == 7
+    let l0: Layout = Layout { size: 1, align: 1 }
+    let l1: Layout = extend_layout(l0, Layout { size: 8, align: 8 })
+    let l2: Layout = finish_layout(extend_layout(l1, Layout { size: 1, align: 1 }))
+    assert l1.size == 16 && l2.size == 24 && l2.align == 8
+    let a: u64 = 11; let b: u64 = 22
+    swap_u64(mut a, mut b)
+    assert a == 22 && b == 11 && replace_u64(mut a, 99) == 22 && take_u64(mut a) == 99 && a == 0
+    assert slab_class_index(8) == 0 && slab_class_index(64) == 2 && slab_class_index(4096) == 8
+}

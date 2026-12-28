@@ -1,0 +1,83 @@
+// Ferro sorted-set & map relational algebra (union, intersection, difference, symmetric diff, merge; <= 132 prod LOC).
+namespace std.algebra;
+
+pub fn set_union(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(a.len() + b.len())
+    let i: u64 = 0u64; let j: u64 = 0u64
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] { out.push(a[i]); i = i + 1u64 }
+        else if b[j] < a[i] { out.push(b[j]); j = j + 1u64 }
+        else { out.push(a[i]); i = i + 1u64; j = j + 1u64 }
+    }
+    while i < a.len() { out.push(a[i]); i = i + 1u64 }
+    while j < b.len() { out.push(b[j]); j = j + 1u64 }
+    out
+}
+
+pub fn set_intersection(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64; let j: u64 = 0u64
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] { i = i + 1u64 }
+        else if b[j] < a[i] { j = j + 1u64 }
+        else { out.push(a[i]); i = i + 1u64; j = j + 1u64 }
+    }
+    out
+}
+
+pub fn set_difference(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64; let j: u64 = 0u64
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] { out.push(a[i]); i = i + 1u64 }
+        else if b[j] < a[i] { j = j + 1u64 }
+        else { i = i + 1u64; j = j + 1u64 }
+    }
+    while i < a.len() { out.push(a[i]); i = i + 1u64 }
+    out
+}
+
+pub fn set_symmetric_diff(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64; let j: u64 = 0u64
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] { out.push(a[i]); i = i + 1u64 }
+        else if b[j] < a[i] { out.push(b[j]); j = j + 1u64 }
+        else { i = i + 1u64; j = j + 1u64 }
+    }
+    while i < a.len() { out.push(a[i]); i = i + 1u64 }
+    while j < b.len() { out.push(b[j]); j = j + 1u64 }
+    out
+}
+
+pub fn is_subset(sub: [u64], sup: [u64]) -> bool {
+    let i: u64 = 0u64; let j: u64 = 0u64
+    while i < sub.len() && j < sup.len() {
+        if sub[i] < sup[j] { return false }
+        else if sub[i] > sup[j] { j = j + 1u64 }
+        else { i = i + 1u64; j = j + 1u64 }
+    }
+    i == sub.len()
+}
+
+pub fn is_disjoint(a: [u64], b: [u64]) -> bool {
+    set_intersection(a, b).len() == 0u64
+}
+
+test "algebra_sorted_set_operations" {
+    provide { Arena } {
+        let a: [u64] = std.slice.new<u64>(4, 0u64)
+        a[0] = 1; a[1] = 3; a[2] = 5; a[3] = 7
+        let b: [u64] = std.slice.new<u64>(4, 0u64)
+        b[0] = 3; b[1] = 4; b[2] = 7; b[3] = 9
+        let u: Vec<u64> = set_union(a, b)
+        let inter: Vec<u64> = set_intersection(a, b)
+        let diff: Vec<u64> = set_difference(a, b)
+        let sym: Vec<u64> = set_symmetric_diff(a, b)
+        assert u.len() == 6 && u[0] == 1 && u[5] == 9
+        assert inter.len() == 2 && inter[0] == 3 && inter[1] == 7
+        assert diff.len() == 2 && diff[0] == 1 && diff[1] == 5
+        assert sym.len() == 4 && is_subset(inter.view_of(), a) && is_subset(inter.view_of(), b)
+        assert is_disjoint(diff.view_of(), b) && !is_disjoint(a, b)
+    }
+}

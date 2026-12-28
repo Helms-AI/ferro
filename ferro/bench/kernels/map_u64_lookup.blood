@@ -1,0 +1,80 @@
+// Ferro conformance & benchmark kernel: map_u64_lookup
+// Golden checksum (blood/bench/bvr/sums.tsv): 13369913820321557215
+namespace bench.kernels.map_u64_lookup;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn build_table(n: u64, mut kv: [u64]) {
+    let mask: u64 = (kv.len() >> 1) - 1
+    for i in 0..n {
+        let kp1: u64 = i + 1
+        let slot: u64 = ((i * 0x9e3779b97f4a7c15) >> 45) & mask
+        loop {
+            let cur: u64 = kv[slot << 1]
+            if cur == 0 || cur == kp1 {
+                kv[slot << 1] = kp1
+                kv[(slot << 1) + 1] = mix(i)
+                break
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+}
+
+@overflow(wrap)
+fn row_map_u64(n: u64, kv: [u64]) -> u64 {
+    let mask: u64 = (kv.len() >> 1) - 1
+    let s: u64 = 0
+    for i in 0..n {
+        let kp1: u64 = i + 1
+        let slot: u64 = ((i * 0x9e3779b97f4a7c15) >> 45) & mask
+        loop {
+            let cur: u64 = kv[slot << 1]
+            if cur == kp1 {
+                s = s + kv[(slot << 1) + 1]
+                break
+            }
+            if cur == 0 { break }
+            slot = (slot + 1) & mask
+        }
+    }
+    s
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 200000
+    let cap2: u64 = 1048576
+    provide { Arena } {
+        let kv: [u64] = std.slice.new<u64>(cap2, 0)
+        build_table(n, mut kv)
+        row_map_u64(n, kv)
+    }
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let n: u64 = 200000
+    let cap2: u64 = 1048576
+    provide { Arena } {
+        let kv: [u64] = std.slice.new<u64>(cap2, 0)
+        build_table(n, mut kv)
+        let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+        let ck: u64 = 0
+        for _r in 0..5u64 {
+            let t0: u64 = std.perf.now_ns()
+            ck = row_map_u64(n, kv)
+            samples.push(std.perf.now_ns().wrapping_sub(t0))
+        }
+        samples.sort_u64()
+        let ns: u64 = samples[2]
+        std.sys.Stdio.write_out("ROW map_u64_lookup ${ck} ${ns}\n")
+    }
+}

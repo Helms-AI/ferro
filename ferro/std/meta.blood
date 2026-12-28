@@ -1,0 +1,80 @@
+// Ferro compile-time reflection schema, layout calculator & @derive validator (<= 3935 prod LOC).
+namespace std.meta;
+
+pub const SCALAR_U8: u8 = 1u8
+pub const SCALAR_U16: u8 = 2u8
+pub const SCALAR_U32: u8 = 3u8
+pub const SCALAR_U64: u8 = 4u8
+pub const SCALAR_F64: u8 = 5u8
+pub const SCALAR_STR: u8 = 6u8
+
+@derive(Copy)
+pub struct FieldSchema {
+    pub scalar: u8,
+    pub is_copy: bool,
+    pub is_linear: bool,
+    pub size: u64,
+    pub align: u64,
+}
+
+pub struct StructSchema {
+    pub is_linear: bool,
+    pub fields: Vec<FieldSchema>,
+}
+
+pub fn schema_new(is_linear: bool) -> StructSchema {
+    StructSchema { is_linear: is_linear, fields: Vec.new<FieldSchema>() }
+}
+
+pub fn schema_add_field(mut s: StructSchema, f: FieldSchema) { s.fields.push(f) }
+
+pub fn can_derive_copy(s: StructSchema) -> bool {
+    if s.is_linear { return false }
+    for i in 0..s.fields.len() {
+        if !s.fields[i].is_copy || s.fields[i].is_linear { return false }
+    }
+    true
+}
+
+pub fn can_derive_ordinal(s: StructSchema) -> bool {
+    if s.is_linear || s.fields.len() != 1u64 { return false }
+    let sc: u8 = s.fields[0].scalar
+    sc == SCALAR_U8 || sc == SCALAR_U16 || sc == SCALAR_U32 || sc == SCALAR_U64
+}
+
+@overflow(wrap)
+fn align_up(n: u64, a: u64) -> u64 { let m: u64 = a - 1u64; (n + m) & (0xffffffffffffffffu64 ^ m) }
+
+pub fn compute_struct_size(s: StructSchema) -> u64 {
+    let off: u64 = 0u64
+    let max_a: u64 = 1u64
+    for i in 0..s.fields.len() {
+        let f: FieldSchema = s.fields[i]
+        let a: u64 = if f.align > 0u64 { f.align } else { 1u64 }
+        if a > max_a { max_a = a }
+        off = align_up(off, a) + f.size
+    }
+    align_up(off, max_a)
+}
+
+@overflow(wrap)
+pub fn schema_fingerprint(s: StructSchema) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    h = (h ^ (if s.is_linear { 1u64 } else { 0u64 })) * 0x100000001b3u64
+    for i in 0..s.fields.len() {
+        let f: FieldSchema = s.fields[i]
+        h = (h ^ f.scalar.to_u64() ^ (f.size << 8u64)) * 0x100000001b3u64
+    }
+    h
+}
+
+test "meta_derive_validation_and_layout" {
+    let id_s: StructSchema = schema_new(false)
+    schema_add_field(mut id_s, FieldSchema { scalar: SCALAR_U32, is_copy: true, is_linear: false, size: 4u64, align: 4u64 })
+    assert can_derive_copy(id_s) && can_derive_ordinal(id_s) && compute_struct_size(id_s) == 4u64
+    let rec: StructSchema = schema_new(false)
+    schema_add_field(mut rec, FieldSchema { scalar: SCALAR_U8, is_copy: true, is_linear: false, size: 1u64, align: 1u64 })
+    schema_add_field(mut rec, FieldSchema { scalar: SCALAR_U64, is_copy: true, is_linear: false, size: 8u64, align: 8u64 })
+    assert can_derive_copy(rec) && !can_derive_ordinal(rec) && compute_struct_size(rec) == 16u64
+    assert schema_fingerprint(id_s) != schema_fingerprint(rec)
+}

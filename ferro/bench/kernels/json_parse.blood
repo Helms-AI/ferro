@@ -1,0 +1,260 @@
+// Ferro conformance & benchmark kernel: json_parse
+// Golden checksum (blood/bench/bvr/sums.tsv): 6145850015119858939
+namespace bench.kernels.json_parse;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+fn push_ascii(mut b: Bytes, s: str) {
+    let n: u64 = s.len()
+    for i in 0..n { b.push_byte(s.byte(i)) }
+}
+
+fn push_dec(mut b: Bytes, v: u64) {
+    let s: str = ""
+    s.push_u64(v)
+    push_ascii(mut b, s)
+}
+
+@overflow(wrap)
+fn gen_json(n: u64) -> Bytes {
+    let t: Bytes = Bytes.with_capacity(n * 64 + 8)
+    t.push_byte(91u8)
+    for i in 0..n {
+        if i > 0 { t.push_byte(44u8) }
+        push_ascii(mut t, "{\"id\":")
+        push_dec(mut t, mix(i) % 1000000)
+        push_ascii(mut t, ",\"name\":\"user")
+        push_dec(mut t, mix(i + 1) % 10000)
+        push_ascii(mut t, "\",\"ok\":")
+        if (mix(i + 2) & 1) == 0 {
+            push_ascii(mut t, "true")
+        } else {
+            push_ascii(mut t, "false")
+        }
+        push_ascii(mut t, ",\"v\":")
+        push_dec(mut t, mix(i + 3) % 100000000)
+        t.push_byte(125u8)
+    }
+    t.push_byte(93u8)
+    t
+}
+
+fn skip_ws(src: [u8], mut at: u64) {
+    let n: u64 = src.len()
+    while at < n && src[at] <= 32u8 { at = at + 1 }
+}
+
+fn scan_string_len(src: [u8], mut at: u64) -> u64 {
+    let n: u64 = src.len()
+    at = at + 1
+    let len: u64 = 0
+    while at < n {
+        let c: u8 = src[at]
+        if c == 34u8 {
+            at = at + 1
+            return len
+        }
+        if c == 92u8 && at + 1 < n {
+            at = at + 2
+            len = len + 1
+        } else {
+            at = at + 1
+            len = len + 1
+        }
+    }
+    len
+}
+
+fn scan_number_len(src: [u8], mut at: u64) -> u64 {
+    let n: u64 = src.len()
+    let start: u64 = at
+    while at < n {
+        let c: u8 = src[at]
+        if (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 43u8 || c == 46u8 || c == 101u8 || c == 69u8 {
+            at = at + 1
+        } else {
+            break
+        }
+    }
+    at - start
+}
+
+@derive(Copy)
+struct JNode {
+    kind: u8,
+    aux: u32,
+    first: u32,
+    next: u32,
+}
+
+@overflow(wrap)
+fn parse_value(src: [u8], mut at: u64, mut nodes: Vec<JNode>) -> u32 {
+    skip_ws(src, mut at)
+    let n: u64 = src.len()
+    if at >= n { return 0u32 }
+    let c: u8 = src[at]
+    if c == 34u8 {
+        let slen: u64 = scan_string_len(src, mut at)
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 4u8, aux: slen.to_u32(), first: 0u32, next: 0u32 })
+        return id
+    }
+    if c == 116u8 {
+        at = at + 4
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 2u8, aux: 1u32, first: 0u32, next: 0u32 })
+        return id
+    }
+    if c == 102u8 {
+        at = at + 5
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 2u8, aux: 0u32, first: 0u32, next: 0u32 })
+        return id
+    }
+    if c == 110u8 {
+        at = at + 4
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 1u8, aux: 0u32, first: 0u32, next: 0u32 })
+        return id
+    }
+    if c == 91u8 {
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 5u8, aux: 0u32, first: 0xffffffffu32, next: 0xffffffffu32 })
+        at = at + 1
+        skip_ws(src, mut at)
+        if at < n && src[at] == 93u8 {
+            at = at + 1
+            return id
+        }
+        let head: u32 = 0xffffffffu32
+        let tail: u32 = 0xffffffffu32
+        let cnt: u32 = 0u32
+        while at < n {
+            let child: u32 = parse_value(src, mut at, mut nodes)
+            let cur: JNode = nodes[child.to_u64()]
+            nodes[child.to_u64()] = JNode { kind: cur.kind, aux: cur.aux, first: cur.first, next: 0xffffffffu32 }
+            if head == 0xffffffffu32 { head = child } else {
+                let prev: JNode = nodes[tail.to_u64()]
+                nodes[tail.to_u64()] = JNode { kind: prev.kind, aux: prev.aux, first: prev.first, next: child }
+            }
+            tail = child
+            cnt = cnt + 1u32
+            skip_ws(src, mut at)
+            if at < n && src[at] == 44u8 {
+                at = at + 1
+            } else {
+                if at < n && src[at] == 93u8 { at = at + 1 }
+                break
+            }
+        }
+        nodes[id.to_u64()] = JNode { kind: 5u8, aux: cnt, first: head, next: 0xffffffffu32 }
+        return id
+    }
+    if c == 123u8 {
+        let id: u32 = nodes.len().to_u32()
+        nodes.push(JNode { kind: 6u8, aux: 0u32, first: 0xffffffffu32, next: 0xffffffffu32 })
+        at = at + 1
+        skip_ws(src, mut at)
+        if at < n && src[at] == 125u8 {
+            at = at + 1
+            return id
+        }
+        let head: u32 = 0xffffffffu32
+        let tail: u32 = 0xffffffffu32
+        let cnt: u32 = 0u32
+        while at < n {
+            skip_ws(src, mut at)
+            let klen: u64 = scan_string_len(src, mut at)
+            skip_ws(src, mut at)
+            if at < n && src[at] == 58u8 { at = at + 1 }
+            let val_id: u32 = parse_value(src, mut at, mut nodes)
+            let kv_id: u32 = nodes.len().to_u32()
+            nodes.push(JNode { kind: 7u8, aux: klen.to_u32(), first: val_id, next: 0xffffffffu32 })
+            if head == 0xffffffffu32 { head = kv_id } else {
+                let prev: JNode = nodes[tail.to_u64()]
+                nodes[tail.to_u64()] = JNode { kind: prev.kind, aux: prev.aux, first: prev.first, next: kv_id }
+            }
+            tail = kv_id
+            cnt = cnt + 1u32
+            skip_ws(src, mut at)
+            if at < n && src[at] == 44u8 {
+                at = at + 1
+            } else {
+                if at < n && src[at] == 125u8 { at = at + 1 }
+                break
+            }
+        }
+        nodes[id.to_u64()] = JNode { kind: 6u8, aux: cnt, first: head, next: 0xffffffffu32 }
+        return id
+    }
+    let nlen: u64 = scan_number_len(src, mut at)
+    let id: u32 = nodes.len().to_u32()
+    nodes.push(JNode { kind: 3u8, aux: nlen.to_u32(), first: 0u32, next: 0u32 })
+    id
+}
+
+@overflow(wrap)
+fn fold_jnode(acc0: u64, nodes: [JNode], id: u32) -> u64 {
+    let nd: JNode = nodes[id.to_u64()]
+    if nd.kind == 1u8 { return fold(acc0, 0x11) }
+    if nd.kind == 2u8 { return fold(acc0, if nd.aux != 0u32 { 0x22 } else { 0x33 }) }
+    if nd.kind == 3u8 { return fold(acc0, 0x44 + nd.aux.to_u64()) }
+    if nd.kind == 4u8 { return fold(acc0, 0x55 + nd.aux.to_u64()) }
+    if nd.kind == 5u8 {
+        let acc: u64 = fold(acc0, 0x66 + nd.aux.to_u64())
+        let cur: u32 = nd.first
+        while cur != 0xffffffffu32 {
+            acc = fold_jnode(acc, nodes, cur)
+            cur = nodes[cur.to_u64()].next
+        }
+        return acc
+    }
+    let acc: u64 = fold(acc0, 0x77 + nd.aux.to_u64())
+    let cur: u32 = nd.first
+    while cur != 0xffffffffu32 {
+        let kv: JNode = nodes[cur.to_u64()]
+        acc = fold(acc, 0x88 + kv.aux.to_u64())
+        acc = fold_jnode(acc, nodes, kv.first)
+        cur = kv.next
+    }
+    acc
+}
+
+@overflow(wrap)
+fn row_json(doc: [u8]) -> u64 {
+    let nodes: Vec<JNode> = Vec.with_capacity<JNode>(200010)
+    let at: u64 = 0
+    let root: u32 = parse_value(doc, mut at, mut nodes)
+    fold_jnode(0, nodes.view_of(), root)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let doc: Bytes = gen_json(20000)
+    row_json(doc.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let doc: Bytes = gen_json(20000)
+    let dv: [u8] = doc.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_json(dv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW json_parse ${ck} ${ns}\n")
+}

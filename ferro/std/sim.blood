@@ -1,0 +1,73 @@
+// Ferro deterministic discrete-event simulation kernel & fault injector (<= 3484 prod LOC).
+namespace std.sim;
+
+@derive(Copy)
+pub struct SimEvent {
+    pub at_ns: u64,
+    pub seq: u64,
+    pub kind: u32,
+    pub payload: u64,
+}
+
+pub struct SimEnv {
+    pub now_ns: u64,
+    priv next_seq: u64,
+    priv rng: u64,
+    priv queue: Vec<SimEvent>,
+}
+
+pub fn sim_new(seed: u64) -> SimEnv {
+    SimEnv { now_ns: 0u64, next_seq: 1u64, rng: seed, queue: Vec.new<SimEvent>() }
+}
+
+@overflow(wrap)
+pub fn sim_rand_u64(mut env: SimEnv) -> u64 {
+    env.rng = env.rng + 0x9e3779b97f4a7c15u64
+    let z: u64 = env.rng
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31u64)
+}
+
+pub fn sim_schedule(mut env: SimEnv, delay_ns: u64, kind: u32, payload: u64) -> u64 {
+    let seq: u64 = env.next_seq
+    env.next_seq = seq + 1u64
+    env.queue.push(SimEvent { at_ns: env.now_ns + delay_ns, seq: seq, kind: kind, payload: payload })
+    seq
+}
+
+pub fn sim_pending(env: SimEnv) -> u64 { env.queue.len() }
+
+pub fn sim_next_event(mut env: SimEnv) -> SimEvent fails { NotFound } {
+    let n: u64 = env.queue.len()
+    if n == 0u64 { fail NotFound {} }
+    let best: u64 = 0u64
+    for i in 1..n {
+        let a: SimEvent = env.queue[i]
+        let b: SimEvent = env.queue[best]
+        if a.at_ns < b.at_ns || (a.at_ns == b.at_ns && a.seq < b.seq) { best = i }
+    }
+    let ev: SimEvent = env.queue[best]
+    let last: u64 = n - 1u64
+    if best != last { env.queue[best] = env.queue[last] }
+    let _p: Option<SimEvent> = env.queue.pop()
+    env.now_ns = ev.at_ns
+    ev
+}
+
+pub fn sim_should_drop_packet(mut env: SimEnv, drop_bps: u64) -> bool {
+    (sim_rand_u64(mut env) % 10000u64) < drop_bps
+}
+
+test "sim_deterministic_event_ordering_and_clock" {
+    let env: SimEnv = sim_new(0xfeedfaceu64)
+    let _s1: u64 = sim_schedule(mut env, 500u64, 1u32, 10u64)
+    let _s2: u64 = sim_schedule(mut env, 100u64, 2u32, 20u64)
+    let _s3: u64 = sim_schedule(mut env, 100u64, 3u32, 30u64)
+    assert sim_pending(env) == 3u64
+    let e0: SimEvent = try { sim_next_event(mut env)? } catch { _ => SimEvent { at_ns: 0, seq: 0, kind: 0u32, payload: 0 } }
+    let e1: SimEvent = try { sim_next_event(mut env)? } catch { _ => SimEvent { at_ns: 0, seq: 0, kind: 0u32, payload: 0 } }
+    let e2: SimEvent = try { sim_next_event(mut env)? } catch { _ => SimEvent { at_ns: 0, seq: 0, kind: 0u32, payload: 0 } }
+    assert e0.kind == 2u32 && e1.kind == 3u32 && e2.kind == 1u32 && env.now_ns == 500u64 && sim_pending(env) == 0u64
+    assert !sim_should_drop_packet(mut env, 0u64) && sim_should_drop_packet(mut env, 10000u64)
+}

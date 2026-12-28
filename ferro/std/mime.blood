@@ -1,0 +1,64 @@
+// Ferro RFC 9110 MIME media-type classification, extension mapping & token validation (<= 187 prod LOC).
+namespace std.mime;
+
+pub fn is_tchar(b: u8) -> bool {
+    if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { return true }
+    b == 33u8 || b == 35u8 || b == 36u8 || b == 37u8 || b == 38u8 || b == 39u8 || b == 42u8
+        || b == 43u8 || b == 45u8 || b == 46u8 || b == 94u8 || b == 95u8 || b == 96u8 || b == 124u8 || b == 126u8
+}
+
+pub fn is_valid_token(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 { return false }
+    for i in 0..n { if !is_tchar(s.byte(i)) { return false } }
+    true
+}
+
+pub fn is_valid_mime(s: str) -> bool {
+    let n: u64 = s.len()
+    let slash: u64 = n
+    for i in 0..n {
+        let ch: u8 = s.byte(i)
+        if ch == 47u8 {
+            if slash != n { return false }
+            slash = i
+        } else if ch == 59u8 {
+            return slash > 0u64 && slash < i - 1u64
+        } else if !is_tchar(ch) {
+            return false
+        }
+    }
+    slash > 0u64 && slash + 1u64 < n
+}
+
+pub fn from_extension(ext: str) -> str {
+    if ext == "html" || ext == "htm" { "text/html; charset=utf-8" }
+    else if ext == "css" { "text/css; charset=utf-8" }
+    else if ext == "js" || ext == "mjs" { "text/javascript; charset=utf-8" }
+    else if ext == "json" { "application/json" }
+    else if ext == "wasm" { "application/wasm" }
+    else if ext == "svg" { "image/svg+xml" }
+    else if ext == "png" { "image/png" }
+    else if ext == "jpg" || ext == "jpeg" { "image/jpeg" }
+    else if ext == "webp" { "image/webp" }
+    else if ext == "txt" || ext == "blood" { "text/plain; charset=utf-8" }
+    else if ext == "xml" { "application/xml" }
+    else if ext == "pdf" { "application/pdf" }
+    else { "application/octet-stream" }
+}
+
+pub fn is_compressible(mime: str) -> bool {
+    mime == "application/json" || mime == "application/wasm" || mime == "application/xml"
+        || mime == "image/svg+xml" || mime == "text/html; charset=utf-8"
+        || mime == "text/css; charset=utf-8" || mime == "text/javascript; charset=utf-8"
+        || mime == "text/plain; charset=utf-8"
+}
+
+test "mime_validation_and_extension_lookup" {
+    assert is_valid_token("json") && is_valid_token("svg+xml") && !is_valid_token("") && !is_valid_token("a b")
+    assert is_valid_mime("application/json") && is_valid_mime("image/svg+xml") && is_valid_mime("text/html; charset=utf-8")
+    assert !is_valid_mime("noslash") && !is_valid_mime("/bad") && !is_valid_mime("bad/")
+    assert from_extension("wasm") == "application/wasm" && from_extension("blood") == "text/plain; charset=utf-8"
+    assert from_extension("bin") == "application/octet-stream"
+    assert is_compressible(from_extension("json")) && is_compressible(from_extension("wasm")) && !is_compressible(from_extension("png"))
+}
