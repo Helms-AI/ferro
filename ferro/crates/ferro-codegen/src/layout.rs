@@ -247,21 +247,20 @@ pub fn layout_of(prog: &TypedProgram, ty: TyId, width: PtrWidth) -> TypeLayout {
                         niche: NicheKind::None,
                     };
                 }
-                let mut max_payload_sz = 0usize;
-                let mut max_align = 4usize;
-                for (_, fs) in variants {
-                    let ftys: Vec<TyId> = fs.iter().map(|&(_, t)| t).collect();
-                    let pl = layout_product(prog, &ftys, width);
-                    max_payload_sz = max_payload_sz.max(pl.size);
-                    max_align = max_align.max(pl.align);
-                }
-                let payload_off = align_up(4, max_align);
-                let total = align_up(payload_off + max_payload_sz, max_align);
-                let words = max_payload_sz.div_ceil(8).max(1);
+                let max_words = variants
+                    .iter()
+                    .map(|(_, fs)| {
+                        fs.iter()
+                            .map(|&(_, t)| layout_of(prog, t, width).size.div_ceil(8).max(1))
+                            .sum::<usize>()
+                    })
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
                 return TypeLayout {
-                    size: total,
-                    align: max_align,
-                    llvm_ty: format!("{{ i32, [{words} x i64] }}"),
+                    size: 8 + max_words * 8,
+                    align: 8,
+                    llvm_ty: format!("{{ i32, [{max_words} x i64] }}"),
                     niche: NicheKind::None,
                 };
             }

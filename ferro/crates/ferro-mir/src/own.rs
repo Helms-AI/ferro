@@ -235,12 +235,16 @@ fn step_stmt(
             consume_operand(func, state, index, *span, emit, diags);
             consume_operand(func, state, len, *span, emit, diags);
         }
-        MirStmt::Call { dst, args, span, .. } => {
+        MirStmt::Call { dst, failable, args, span, .. } => {
             for a in args {
                 consume_operand(func, state, a, *span, emit, diags);
             }
             if let Some(d) = dst {
                 state.occ[d.local.0 as usize] = Occ::Init;
+            }
+            if let Some((flag_loc, err_loc)) = failable {
+                state.occ[flag_loc.0 as usize] = Occ::Init;
+                state.occ[err_loc.0 as usize] = Occ::Init;
             }
         }
         MirStmt::ArenaEnter { region, .. } => {

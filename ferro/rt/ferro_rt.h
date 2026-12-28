@@ -92,4 +92,20 @@ uint64_t ferro_heap_allocs(void);
 uint64_t ferro_heap_bytes(void);
 uint64_t ferro_buffer_copies(void);
 
+void ferro_rt_write_stdout(const FerroStr *s);
+void ferro_rt_str_concat(FerroStr *out, const FerroStr *a, const FerroStr *b);
+void ferro_rt_str_push_str(FerroStr *dst, const FerroStr *rhs);
+void ferro_rt_str_reset_empty(FerroStr *s);
+uint8_t ferro_rt_str_byte(const FerroStr *s, uint64_t idx);
+uint64_t ferro_rt_str_len(const FerroStr *s);
+void ferro_rt_vec_grow(void *vec_slot, uint64_t elem_size);
+void ferro_rt_vec_with_cap(void *vec_slot, uint64_t elem_size, uint64_t cap);
+void ferro_rt_vec_filled_zero(void *vec_slot, uint64_t elem_size, uint64_t n);
+bool ferro_rt_parse_u64(const FerroStr *s, uint64_t *out);
+void ferro_rt_sort_u64(uint64_t *data, uint64_t len);
+bool ferro_rt_validate_utf8(const uint8_t *data, uint64_t len);
+void ferro_rt_bytes_from_str(void *bytes_slot, const FerroStr *s);
+void ferro_rt_blake3(const uint8_t *data, uint64_t len, uint8_t out32[32]);
+void ferro_rt_sha256(const uint8_t *data, uint64_t len, uint8_t out32[32]);
+
 #endif

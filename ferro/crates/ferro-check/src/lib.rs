@@ -52,6 +52,7 @@ pub struct TypedProgram {
     pub layers: HashMap<String, LayerDef>,
     /// Static zero-vtable service-call dispatch map: `Call ExprId -> (layer_name, op_name)`
     pub static_service_calls: HashMap<ExprId, (String, String)>,
+    pub catch_err_types: HashMap<ExprId, TyId>,
     pub derive_plans: HashMap<DefId, DerivePlan>,
     pub derived_traits: HashMap<DefId, HashSet<BuiltinDerive>>,
 }
@@ -97,6 +98,7 @@ impl<'a> TypeChecker<'a> {
                 services: HashMap::new(),
                 layers: HashMap::new(),
                 static_service_calls: HashMap::new(),
+                catch_err_types: HashMap::new(),
                 derive_plans: HashMap::new(),
                 derived_traits: HashMap::new(),
             },
@@ -123,12 +125,13 @@ impl<'a> TypeChecker<'a> {
         for &item_id in items {
             self.check_item_body(item_id);
         }
-        // Normalize all recorded expression types
-        let keys: Vec<ExprId> = self.prog.expr_types.keys().copied().collect();
-        for k in keys {
-            let t = self.prog.expr_types[&k];
-            let norm = self.prog.types.normalize(t);
-            self.prog.expr_types.insert(k, norm);
+        // Normalize all recorded expression & catch-error types
+        for map in [&mut self.prog.expr_types, &mut self.prog.catch_err_types] {
+            let keys: Vec<ExprId> = map.keys().copied().collect();
+            for k in keys {
+                let norm = self.prog.types.normalize(map[&k]);
+                map.insert(k, norm);
+            }
         }
 
         if self.diags.is_empty() {
@@ -696,21 +699,36 @@ impl<'a> TypeChecker<'a> {
                     .index
                     .resolve_path(&self.pkg_name, &self.cur_ns, self.cur_file, &seg_strs, span)
                     .ok();
-                let field_map: HashMap<String, TyId> = resolved_def
+                let enum_def = if resolved_def.is_none() && seg_strs.len() >= 2 {
+                    self.index
+                        .resolve_path(&self.pkg_name, &self.cur_ns, self.cur_file, &seg_strs[..seg_strs.len() - 1], span)
+                        .ok()
+                } else {
+                    None
+                };
+                let mut field_map: HashMap<String, TyId> = resolved_def
                     .and_then(|d| self.prog.struct_fields.get(&d))
                     .cloned()
                     .unwrap_or_default()
                     .into_iter()
                     .collect();
+                if let Some(edef) = enum_def {
+                    let vname = *seg_strs.last().unwrap();
+                    if let Some(vars) = self.prog.enum_variants.get(&edef) {
+                        if let Some((_, vfs)) = vars.iter().find(|(n, _)| n == vname) {
+                            for (fn_opt, fty) in vfs {
+                                if let Some(fn_str) = fn_opt {
+                                    field_map.insert(fn_str.clone(), *fty);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 for &(fname, fval_opt) in fields {
                     let fname_str = self.interner.resolve(fname);
                     let fexp = field_map.get(fname_str).copied().and_then(|t| {
-                        if matches!(self.prog.types.get(t), Ty::Param(_)) {
-                            None
-                        } else {
-                            Some(t)
-                        }
+                        (!matches!(self.prog.types.get(t), Ty::Param(_))).then_some(t)
                     });
                     if let Some(vid) = fval_opt {
                         let vt = self.check_expr(vid, fexp);
@@ -728,29 +746,10 @@ impl<'a> TypeChecker<'a> {
                 }
                 if let Some(def_id) = resolved_def {
                     let short = (*seg_strs.last().unwrap()).to_owned();
-                    self.prog.types.intern(Ty::Nominal {
-                        def: def_id,
-                        name: short,
-                        args: lowered_args,
-                    })
-                } else if seg_strs.len() >= 2 {
-                    // Qualified enum variant struct literal `Option.Some { value: x }`
-                    let enum_segs = &seg_strs[..seg_strs.len() - 1];
-                    if let Ok(edef) = self.index.resolve_path(
-                        &self.pkg_name,
-                        &self.cur_ns,
-                        self.cur_file,
-                        enum_segs,
-                        span,
-                    ) {
-                        self.prog.types.intern(Ty::Nominal {
-                            def: edef,
-                            name: (*enum_segs.last().unwrap()).to_owned(),
-                            args: lowered_args,
-                        })
-                    } else {
-                        expected.unwrap_or(TypeTable::UNKNOWN)
-                    }
+                    self.prog.types.intern(Ty::Nominal { def: def_id, name: short, args: lowered_args })
+                } else if let Some(edef) = enum_def {
+                    let ename = seg_strs[seg_strs.len() - 2].to_owned();
+                    self.prog.types.intern(Ty::Nominal { def: edef, name: ename, args: lowered_args })
                 } else {
                     expected.unwrap_or(TypeTable::UNKNOWN)
                 }
@@ -866,13 +865,19 @@ impl<'a> TypeChecker<'a> {
                 method,
                 type_args,
                 args,
-            } => self.check_method_call(expr_id, *receiver, *method, type_args, args, span),
+            } => self.check_method_call(expr_id, *receiver, *method, type_args, args, expected, span),
             ExprKind::Unary { op, expr: sub } => {
                 let st = self.check_expr(*sub, expected);
                 if *op == UnaryOp::Not {
                     self.expect_unify(TypeTable::BOOL, st, self.arena.exprs[*sub].span);
                     TypeTable::BOOL
                 } else {
+                    if *op == UnaryOp::Neg && expected.is_none() {
+                        let rs = self.prog.types.shallow_resolve(st);
+                        if matches!(self.prog.types.get(rs), Ty::InferInt(_)) {
+                            let _ = self.prog.types.unify(st, TypeTable::I64);
+                        }
+                    }
                     st
                 }
             }
@@ -925,10 +930,10 @@ impl<'a> TypeChecker<'a> {
                 self.in_catch_depth += 1;
                 let it = self.check_expr(*inner, expected);
                 self.in_catch_depth -= 1;
+                let err_var = self.prog.types.fresh_var();
                 for arm in arms {
                     self.push_scope();
-                    let pv = self.prog.types.fresh_var();
-                    self.bind_pattern(arm.pat, pv);
+                    self.bind_pattern(arm.pat, err_var);
                     if let Some(g) = arm.guard {
                         let gt = self.check_expr(g, Some(TypeTable::BOOL));
                         self.expect_unify(TypeTable::BOOL, gt, self.arena.exprs[g].span);
@@ -937,6 +942,7 @@ impl<'a> TypeChecker<'a> {
                     let _ = self.prog.types.unify(it, at);
                     self.pop_scope();
                 }
+                self.prog.catch_err_types.insert(expr_id, err_var);
                 it
             }
             ExprKind::Fail(err_expr) => {
@@ -1250,6 +1256,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_method_call(
         &mut self,
         call_id: ExprId,
@@ -1257,13 +1264,45 @@ impl<'a> TypeChecker<'a> {
         method: Sym,
         type_args: &[TypeId],
         args: &[CallArg],
+        expected: Option<TyId>,
         span: Span,
     ) -> TyId {
         let mname = self.interner.resolve(method).to_owned();
 
-        // Check static Service operation dispatch (`Scorer.score(...)`, `std.sys.Stdio.write_out(...)`)
-        if let ExprKind::Path { segments, .. } = &self.arena.exprs[receiver].kind {
+        // Check static type constructors, stdlib modules & Service operation dispatch
+        if let ExprKind::Path { segments, type_args: recv_targs } = &self.arena.exprs[receiver].kind {
             let svc_name = join_syms(self.interner, segments);
+            if (svc_name == "Vec" || svc_name == "std.Vec") && matches!(mname.as_str(), "new" | "with_capacity" | "filled") {
+                let elem = type_args
+                    .first()
+                    .or_else(|| recv_targs.first())
+                    .map(|&t| self.lower_type(t))
+                    .or_else(|| {
+                        expected.and_then(|e| match self.prog.types.get(self.prog.types.shallow_resolve(e)) {
+                            Ty::Nominal { name, args, .. } if name == "Vec" && args.len() == 1 => Some(args[0]),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or_else(|| self.prog.types.fresh_var());
+                if !args.is_empty() {
+                    let lt = self.check_expr(args[0].expr, Some(TypeTable::U64));
+                    self.expect_unify(TypeTable::U64, lt, self.arena.exprs[args[0].expr].span);
+                }
+                if mname == "filled" && args.len() >= 2 {
+                    let ft = self.check_expr(args[1].expr, Some(elem));
+                    self.expect_unify(elem, ft, self.arena.exprs[args[1].expr].span);
+                }
+                let vec_def = self.index.prelude["Vec"];
+                return self.prog.types.intern(Ty::Nominal { def: vec_def, name: "Vec".to_owned(), args: vec![elem] });
+            }
+            if (svc_name == "Bytes" || svc_name == "std.bytes.Bytes") && matches!(mname.as_str(), "new" | "with_capacity") {
+                if let Some(a0) = args.first() {
+                    let lt = self.check_expr(a0.expr, Some(TypeTable::U64));
+                    self.expect_unify(TypeTable::U64, lt, self.arena.exprs[a0.expr].span);
+                }
+                let b_def = self.index.prelude["Bytes"];
+                return self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
+            }
             if svc_name == "std.slice" && mname == "new" && args.len() == 2 {
                 let elem = type_args
                     .first()
@@ -1277,6 +1316,63 @@ impl<'a> TypeChecker<'a> {
             }
             if svc_name == "std.perf" && mname == "now_ns" {
                 return TypeTable::U64;
+            }
+            if svc_name == "std.u64" && matches!(mname.as_str(), "popcount" | "leading_zeros" | "trailing_zeros") && args.len() == 1 {
+                let xt = self.check_expr(args[0].expr, Some(TypeTable::U64));
+                self.expect_unify(TypeTable::U64, xt, self.arena.exprs[args[0].expr].span);
+                return TypeTable::U64;
+            }
+            if svc_name == "std.f64" && mname == "from_bits" && args.len() == 1 {
+                let xt = self.check_expr(args[0].expr, Some(TypeTable::U64));
+                self.expect_unify(TypeTable::U64, xt, self.arena.exprs[args[0].expr].span);
+                return TypeTable::F64;
+            }
+            if svc_name == "std.num" && mname == "parse_u64" && args.len() == 1 {
+                let st = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                self.expect_unify(TypeTable::STR, st, self.arena.exprs[args[0].expr].span);
+                return TypeTable::U64;
+            }
+            if svc_name == "std.hash" && matches!(mname.as_str(), "blake3" | "sha256") && args.len() == 1 {
+                let u8_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 });
+                let dt = self.check_expr(args[0].expr, Some(u8_slice));
+                self.expect_unify(u8_slice, dt, self.arena.exprs[args[0].expr].span);
+                return self.prog.types.intern(Ty::Array { elem: TypeTable::U8, len: 32 });
+            }
+            if svc_name == "std.bytes" {
+                let u8_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 });
+                match mname.as_str() {
+                    "eq" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        let a1 = self.check_expr(args[1].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(u8_slice, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::BOOL;
+                    }
+                    "validate_utf8" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::UNIT;
+                    }
+                    "is_utf8" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::BOOL;
+                    }
+                    "from_str" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        let b_def = self.index.prelude["Bytes"];
+                        return self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
+                    }
+                    "load_u64_le" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::U64, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::U64;
+                    }
+                    _ => {}
+                }
             }
             if let Some(svc) = self.prog.services.get(&svc_name).cloned() {
                 self.require_service(&svc_name, span);
@@ -1322,13 +1418,29 @@ impl<'a> TypeChecker<'a> {
         }
 
         let rty = self.check_expr(receiver, None);
-        for a in args {
-            self.check_expr(a.expr, None);
-        }
         let rr = self.prog.types.shallow_resolve(rty);
+        let recv_ty_clone = self.prog.types.get(rr).clone();
 
-        // Built-in numeric, str, Vec, Option, Result dot methods
-        match (self.prog.types.get(rr).clone(), mname.as_str()) {
+        // Pass expected parameter types for builtin methods so unsuffixed integer arguments infer properly!
+        for (idx, a) in args.iter().enumerate() {
+            let arg_exp = match (&recv_ty_clone, mname.as_str(), idx) {
+                (Ty::Nominal { name, args: vargs, .. }, "push", 0) if name == "Vec" && vargs.len() == 1 => Some(vargs[0]),
+                (Ty::Nominal { name, .. }, "push_byte", 0) if name == "Bytes" => Some(TypeTable::U8),
+                (Ty::Nominal { name, .. }, "byte" | "truncate", 0) if name == "Bytes" => Some(TypeTable::U64),
+                (Ty::Nominal { name, .. }, "push_u64", 0) if name == "Bytes" => Some(TypeTable::U64),
+                (Ty::Str, "byte" | "push_u64", 0) => Some(TypeTable::U64),
+                (Ty::Str, "push", 0) => Some(TypeTable::STR),
+                (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", 0) if t.is_int() => Some(rr),
+                _ => None,
+            };
+            let at = self.check_expr(a.expr, arg_exp);
+            if let Some(ae) = arg_exp {
+                self.expect_unify(ae, at, self.arena.exprs[a.expr].span);
+            }
+        }
+
+        // Built-in numeric, str, Vec, Bytes, Option, Result dot methods
+        match (recv_ty_clone, mname.as_str()) {
             (_, "to_u64") => TypeTable::U64,
             (_, "to_u32" | "to_u32_sat") => TypeTable::U32,
             (_, "to_u16") => TypeTable::U16,
@@ -1347,42 +1459,27 @@ impl<'a> TypeChecker<'a> {
             (Ty::F64, "to_bits") => TypeTable::U64,
             (_, "cmp") => {
                 let ord_def = self.index.prelude["Ordering"];
-                self.prog.types.intern(Ty::Nominal {
-                    def: ord_def,
-                    name: "Ordering".to_owned(),
-                    args: Vec::new(),
-                })
+                self.prog.types.intern(Ty::Nominal { def: ord_def, name: "Ordering".to_owned(), args: Vec::new() })
             }
             (Ty::Str, "byte") => TypeTable::U8,
-            (Ty::Str, "push" | "clear") => TypeTable::UNIT,
+            (Ty::Str, "push" | "push_u64" | "clear") => TypeTable::UNIT,
             (Ty::Str, "trim" | "replace") => TypeTable::STR,
             (Ty::Str, "split" | "lines") => {
                 let vec_def = self.index.prelude["Vec"];
-                self.prog.types.intern(Ty::Nominal {
-                    def: vec_def,
-                    name: "Vec".to_owned(),
-                    args: vec![TypeTable::STR],
-                })
+                self.prog.types.intern(Ty::Nominal { def: vec_def, name: "Vec".to_owned(), args: vec![TypeTable::STR] })
             }
-            (Ty::Nominal { name, args, .. }, "push" | "clear" | "sort" | "retain")
-                if name == "Vec" =>
-            {
-                let _ = args;
-                TypeTable::UNIT
-            }
-            (Ty::Nominal { name, args, .. }, "get_cloned") if name == "Vec" && args.len() == 1 => {
+            (Ty::Nominal { name, .. }, "push" | "push_bytes" | "clear" | "sort" | "sort_u64" | "retain") if name == "Vec" => TypeTable::UNIT,
+            (Ty::Nominal { name, args, .. }, "pop" | "get_cloned") if name == "Vec" && args.len() == 1 => {
                 let opt_def = self.index.prelude["Option"];
-                self.prog.types.intern(Ty::Nominal {
-                    def: opt_def,
-                    name: "Option".to_owned(),
-                    args: vec![args[0]],
-                })
+                self.prog.types.intern(Ty::Nominal { def: opt_def, name: "Option".to_owned(), args: vec![args[0]] })
             }
             (Ty::Nominal { name, args, .. }, "view_of") if name == "Vec" && args.len() == 1 => {
-                self.prog.types.intern(Ty::Slice {
-                    is_mut: false,
-                    elem: args[0],
-                })
+                self.prog.types.intern(Ty::Slice { is_mut: false, elem: args[0] })
+            }
+            (Ty::Nominal { name, .. }, "push_byte" | "push_bytes" | "push_str" | "push_u64" | "truncate" | "clear") if name == "Bytes" => TypeTable::UNIT,
+            (Ty::Nominal { name, .. }, "byte") if name == "Bytes" => TypeTable::U8,
+            (Ty::Nominal { name, .. }, "view_of") if name == "Bytes" => {
+                self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 })
             }
             (Ty::Nominal { def, name, .. }, _) => {
                 if let Some(&comp_def) = self
@@ -1565,40 +1662,66 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             PatKind::Variant {
+                ty_path,
                 variant,
                 positional,
                 named,
                 ..
             } => {
+                if !ty_path.is_empty() {
+                    let segs: Vec<&str> = ty_path.iter().map(|&s| self.interner.resolve(s)).collect();
+                    if let Ok(edef) = self.index.resolve_path(
+                        &self.pkg_name,
+                        &self.cur_ns,
+                        self.cur_file,
+                        &segs,
+                        self.arena.pats[pat_id].span,
+                    ) {
+                        let nty = self.prog.types.intern(Ty::Nominal {
+                            def: edef,
+                            name: (*segs.last().unwrap()).to_owned(),
+                            args: Vec::new(),
+                        });
+                        let _ = self.prog.types.unify(ty, nty);
+                    }
+                }
                 let r = self.prog.types.shallow_resolve(ty);
                 let vname = self.interner.resolve(*variant);
-                let payload_ty = match self.prog.types.get(r).clone() {
+                let variant_fields: Vec<(Option<String>, TyId)> = match self.prog.types.get(r).clone() {
                     Ty::Nominal { name, args, .. }
                         if (name == "Option" && vname == "Some")
                             || (name == "Result" && vname == "Ok") =>
                     {
-                        args.first().copied().unwrap_or(TypeTable::UNKNOWN)
+                        vec![(Some("value".to_owned()), args.first().copied().unwrap_or(TypeTable::UNKNOWN))]
                     }
                     Ty::Nominal { name, args, .. } if name == "Result" && vname == "Err" => {
-                        args.get(1).copied().unwrap_or(TypeTable::UNKNOWN)
+                        vec![(Some("error".to_owned()), args.get(1).copied().unwrap_or(TypeTable::UNKNOWN))]
                     }
                     Ty::Nominal { def, .. } => self
                         .prog
                         .enum_variants
                         .get(&def)
-                        .and_then(|vs| vs.iter().find(|(n, _)| n == vname))
-                        .and_then(|(_, fs)| fs.first().map(|(_, t)| *t))
-                        .unwrap_or(TypeTable::UNKNOWN),
-                    _ => TypeTable::UNKNOWN,
+                        .and_then(|vs| vs.iter().find(|(n, _)| n == vname).map(|(_, fs)| fs.clone()))
+                        .or_else(|| self.prog.struct_fields.get(&def).map(|fs| fs.iter().map(|(n, t)| (Some(n.clone()), *t)).collect()))
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
                 };
-                for &p in positional {
-                    self.bind_pattern(p, payload_ty);
+                for (i, &p) in positional.iter().enumerate() {
+                    let fty = variant_fields.get(i).map(|(_, t)| *t).unwrap_or(TypeTable::UNKNOWN);
+                    self.bind_pattern(p, fty);
                 }
-                for nf in named {
+                for (i, nf) in named.iter().enumerate() {
+                    let fname = self.interner.resolve(nf.name);
+                    let fty = variant_fields
+                        .iter()
+                        .find(|(n, _)| n.as_deref() == Some(fname))
+                        .or_else(|| variant_fields.get(i))
+                        .map(|(_, t)| *t)
+                        .unwrap_or(TypeTable::UNKNOWN);
                     if let Some(sub) = nf.pat {
-                        self.bind_pattern(sub, payload_ty);
+                        self.bind_pattern(sub, fty);
                     } else {
-                        self.bind_local(nf.name, payload_ty);
+                        self.bind_local(nf.name, fty);
                     }
                 }
             }

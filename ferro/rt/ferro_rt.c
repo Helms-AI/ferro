@@ -541,3 +541,144 @@ uint64_t __blood_peak_rss_bytes(void) { return ferro_peak_rss_bytes(); }
 uint64_t __blood_heap_allocs(void) { return ferro_heap_allocs(); }
 uint64_t __blood_heap_bytes(void) { return ferro_heap_bytes(); }
 uint64_t __blood_buffer_copies(void) { return ferro_buffer_copies(); }
+
+// ── 6. Compiler ABI Bridges for 24B SSO `str`, `Vec<T>`, `Bytes`, `sort_u64` & UTF-8 ────
+typedef struct { uint8_t *ptr; int64_t len; int64_t cap; } FerroVecRaw;
+
+void ferro_rt_write_stdout(const FerroStr *s) {
+    size_t n = ferro_str_len(s);
+    if (n > 0) { ssize_t _ = write(1, ferro_str_data(s), n); (void)_; }
+}
+
+void ferro_rt_str_concat(FerroStr *out, const FerroStr *a, const FerroStr *b) {
+    *out = ferro_str_from_bytes(NULL, 0);
+    ferro_str_push_bytes(out, ferro_str_data(a), ferro_str_len(a));
+    ferro_str_push_bytes(out, ferro_str_data(b), ferro_str_len(b));
+}
+
+void ferro_rt_str_push_str(FerroStr *dst, const FerroStr *rhs) {
+    ferro_str_push_bytes(dst, ferro_str_data(rhs), ferro_str_len(rhs));
+}
+
+void ferro_rt_str_reset_empty(FerroStr *s) {
+    if (!ferro_str_is_sso(s) && s->cap > 0) { s->len = 0; return; }
+    *s = ferro_str_from_bytes(NULL, 0);
+}
+
+uint8_t ferro_rt_str_byte(const FerroStr *s, uint64_t idx) { return ferro_str_data(s)[idx]; }
+uint64_t ferro_rt_str_len(const FerroStr *s) { return (uint64_t)ferro_str_len(s); }
+
+void ferro_rt_vec_with_cap(void *vec_slot, uint64_t elem_size, uint64_t cap) {
+    FerroVecRaw *v = (FerroVecRaw *)vec_slot;
+    v->ptr = cap > 0 ? (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)cap) : NULL;
+    v->len = 0;
+    v->cap = (int64_t)cap;
+}
+
+void ferro_rt_vec_filled_zero(void *vec_slot, uint64_t elem_size, uint64_t n) {
+    FerroVecRaw *v = (FerroVecRaw *)vec_slot;
+    if (n == 0) { v->ptr = NULL; v->len = 0; v->cap = 0; return; }
+    size_t bytes = (size_t)n * (size_t)elem_size;
+    uint8_t *p = (bytes >= 4096U) ? (uint8_t *)calloc(1, bytes + FERRO_BUF_GUARD_BYTES)
+                                  : (uint8_t *)ferro_buf_alloc((size_t)elem_size, (size_t)n);
+    if (!p) ferro_trap(FERRO_TRAP_USE_AFTER_FREE, "vec_filled_zero:oom");
+    if (bytes < 4096U) memset(p, 0, bytes);
+    v->ptr = p; v->len = (int64_t)n; v->cap = (int64_t)n;
+}
+
+void ferro_rt_vec_grow(void *vec_slot, uint64_t elem_size) {
+    FerroVecRaw *v = (FerroVecRaw *)vec_slot;
+    size_t old_cap = v->cap > 0 ? (size_t)v->cap : 0;
+    size_t new_cap = old_cap < 8 ? 8 : old_cap * 2;
+    v->ptr = (uint8_t *)ferro_buf_realloc(v->ptr, (size_t)elem_size, old_cap, new_cap);
+    v->cap = (int64_t)new_cap;
+}
+
+void ferro_rt_bytes_from_str(void *bytes_slot, const FerroStr *s) {
+    FerroVecRaw *b = (FerroVecRaw *)bytes_slot;
+    size_t n = ferro_str_len(s);
+    size_t cap = n < 16 ? 16 : n;
+    b->ptr = (uint8_t *)ferro_buf_alloc(1, cap);
+    if (n > 0) memcpy(b->ptr, ferro_str_data(s), n);
+    b->len = (int64_t)n;
+    b->cap = (int64_t)cap;
+}
+
+bool ferro_rt_parse_u64(const FerroStr *s, uint64_t *out) {
+    const uint8_t *p = ferro_str_data(s);
+    size_t n = ferro_str_len(s);
+    if (n == 0) return false;
+    uint64_t acc = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = p[i];
+        if (c < '0' || c > '9') return false;
+        uint64_t d = (uint64_t)(c - '0');
+        if (acc > (UINT64_MAX - d) / 10ULL) return false;
+        acc = acc * 10ULL + d;
+    }
+    *out = acc;
+    return true;
+}
+
+static void qsort_u64(uint64_t *a, int64_t lo, int64_t hi) {
+    while (hi - lo > 20) {
+        int64_t mid = lo + ((hi - lo) >> 1);
+        if (a[mid] < a[lo]) { uint64_t t = a[lo]; a[lo] = a[mid]; a[mid] = t; }
+        if (a[hi] < a[lo])  { uint64_t t = a[lo]; a[lo] = a[hi];  a[hi] = t; }
+        if (a[hi] < a[mid]) { uint64_t t = a[mid]; a[mid] = a[hi]; a[hi] = t; }
+        uint64_t piv = a[mid];
+        int64_t i = lo, j = hi;
+        while (i <= j) {
+            while (a[i] < piv) i++;
+            while (a[j] > piv) j--;
+            if (i <= j) { uint64_t t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+        }
+        if (j - lo < hi - i) { if (lo < j) qsort_u64(a, lo, j); lo = i; }
+        else { if (i < hi) qsort_u64(a, i, hi); hi = j; }
+    }
+    for (int64_t i = lo + 1; i <= hi; i++) {
+        uint64_t v = a[i];
+        int64_t j = i - 1;
+        while (j >= lo && a[j] > v) { a[j + 1] = a[j]; j--; }
+        a[j + 1] = v;
+    }
+}
+
+void ferro_rt_sort_u64(uint64_t *data, uint64_t len) {
+    if (len > 1) qsort_u64(data, 0, (int64_t)len - 1);
+}
+
+bool ferro_rt_validate_utf8(const uint8_t *s, uint64_t len64) {
+    size_t len = (size_t)len64, i = 0;
+    while (i + 8U <= len) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        if ((w & 0x8080808080808080ULL) == 0ULL) { i += 8U; continue; }
+        break;
+    }
+    while (i < len) {
+        uint8_t b0 = s[i];
+        if (b0 < 0x80U) { i++; continue; }
+        if (b0 < 0xC2U) return false;
+        if (b0 <= 0xDFU) {
+            if (i + 1 >= len || (s[i + 1] & 0xC0U) != 0x80U) return false;
+            i += 2; continue;
+        }
+        if (b0 <= 0xEFU) {
+            if (i + 2 >= len) return false;
+            uint8_t b1 = s[i + 1], b2 = s[i + 2];
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) return false;
+            if ((b0 == 0xE0U && b1 < 0xA0U) || (b0 == 0xEDU && b1 >= 0xA0U)) return false;
+            i += 3; continue;
+        }
+        if (b0 <= 0xF4U) {
+            if (i + 3 >= len) return false;
+            uint8_t b1 = s[i + 1], b2 = s[i + 2], b3 = s[i + 3];
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return false;
+            if ((b0 == 0xF0U && b1 < 0x90U) || (b0 == 0xF4U && b1 >= 0x90U)) return false;
+            i += 4; continue;
+        }
+        return false;
+    }
+    return true;
+}

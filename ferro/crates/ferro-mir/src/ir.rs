@@ -142,6 +142,7 @@ pub enum MirStmt {
     },
     Call {
         dst: Option<Place>,
+        failable: Option<(LocalId, LocalId)>,
         callee: MirCallee,
         args: Vec<Operand>,
         span: Span,
@@ -232,6 +233,7 @@ pub struct MirFn {
     pub wrap_overflow: bool,
     pub param_count: usize,
     pub ret_ty: TyId,
+    pub fail_ty: Option<TyId>,
     pub locals: Vec<MirLocal>,
     pub blocks: Vec<BasicBlock>,
     pub span: Span,

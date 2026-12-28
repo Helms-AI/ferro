@@ -4,11 +4,13 @@ pub mod libllvm;
 pub mod wasm_link;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use emit_ir::{IrEmitter, TargetKind};
 use ferro_check::{TypeChecker, TypedProgram};
+use ferro_core::blake3::hash;
 use ferro_core::diag::{Diagnostic, FileId};
 use ferro_core::intern::Interner;
 use ferro_mir::build_and_verify_mir;
@@ -18,6 +20,95 @@ use ferro_resolve::{validate_package_items, SymbolIndex};
 use ferro_syntax::ast::{AstArena, ItemId};
 use ferro_syntax::parse_source_into;
 use libllvm::{LibLlvm, OptLevel};
+
+fn rt_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rt")
+}
+
+fn ensure_native_rt_objects(cc: &str) -> Result<(PathBuf, PathBuf), String> {
+    static RT_OBJS: OnceLock<Result<(PathBuf, PathBuf), String>> = OnceLock::new();
+    RT_OBJS
+        .get_or_init(|| {
+            let dir = rt_dir();
+            let rt_c = dir.join("ferro_rt.c");
+            let rt_h = dir.join("ferro_rt.h");
+            let hash_c = dir.join("ferro_hash.c");
+            let mut src_bytes = fs::read(&rt_c).map_err(|e| e.to_string())?;
+            src_bytes.extend_from_slice(&fs::read(&rt_h).map_err(|e| e.to_string())?);
+            src_bytes.extend_from_slice(&fs::read(&hash_c).map_err(|e| e.to_string())?);
+            let tag = &hash(&src_bytes).to_hex()[..16];
+            let cache_dir = std::env::temp_dir().join("ferro_rt_cache");
+            fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+            let rt_o = cache_dir.join(format!("ferro_rt_{tag}.o"));
+            let hash_o = cache_dir.join(format!("ferro_hash_{tag}.o"));
+            if !rt_o.exists() {
+                let out = Command::new(cc)
+                    .args(["-std=c11", "-O3", "-c"])
+                    .arg(&rt_c)
+                    .arg("-o")
+                    .arg(&rt_o)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    return Err(format!("failed to compile ferro_rt.c: {}", String::from_utf8_lossy(&out.stderr)));
+                }
+            }
+            if !hash_o.exists() {
+                let out = Command::new(cc)
+                    .args(["-std=c11", "-O3", "-c"])
+                    .arg(&hash_c)
+                    .arg("-o")
+                    .arg(&hash_o)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !out.status.success() {
+                    return Err(format!("failed to compile ferro_hash.c: {}", String::from_utf8_lossy(&out.stderr)));
+                }
+            }
+            Ok((rt_o, hash_o))
+        })
+        .clone()
+}
+
+fn wasm_hash_ir() -> Result<&'static str, String> {
+    static WASM_HASH_IR: OnceLock<Result<String, String>> = OnceLock::new();
+    WASM_HASH_IR
+        .get_or_init(|| {
+            let hash_c = rt_dir().join("ferro_hash.c");
+            let clang = ["/opt/homebrew/opt/llvm/bin/clang", "clang-23", "clang"]
+                .into_iter()
+                .find(|p| !p.starts_with('/') || Path::new(p).exists())
+                .unwrap_or("clang");
+            let out = Command::new(clang)
+                .args([
+                    "--target=wasm32-unknown-unknown",
+                    "-std=c11",
+                    "-O2",
+                    "-msimd128",
+                    "-mbulk-memory",
+                    "-msign-ext",
+                    "-ffreestanding",
+                    "-nostdlib",
+                    "-fno-builtin",
+                    "-S",
+                    "-emit-llvm",
+                    "-o",
+                    "-",
+                ])
+                .arg(&hash_c)
+                .output()
+                .map_err(|e| format!("failed to emit wasm hash IR via `{clang}`: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "clang wasm IR emission failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+        .as_deref()
+        .map_err(Clone::clone)
+}
 
 pub struct CompiledUnit {
     pub arena: AstArena,
@@ -95,8 +186,15 @@ pub fn emit_native_executable(
     fs::write(&obj_path, &obj_bytes).map_err(|e| e.to_string())?;
 
     let cc = std::env::var("FERRO_CC").unwrap_or_else(|_| "/usr/bin/clang".to_owned());
+    let (rt_o, hash_o) = ensure_native_rt_objects(&cc)?;
     let mut cmd = Command::new(&cc);
-    cmd.arg(&obj_path).arg("-o").arg(out_bin).arg("-lm");
+    cmd.arg(&obj_path)
+        .arg(&rt_o)
+        .arg(&hash_o)
+        .arg("-o")
+        .arg(out_bin)
+        .arg("-lm")
+        .arg("-lpthread");
     if opt == OptLevel::O3 {
         cmd.arg("-Wl,-dead_strip");
     }
@@ -114,7 +212,7 @@ pub fn emit_native_executable(
 }
 
 /// Compiles a verified `CompiledUnit` 100% in-memory via `dlopen(libLLVM)` + `wasm_link`
-/// into a stripped, zero-import freestanding `wasm32-unknown-unknown` `.wasm` binary (zero subprocesses!).
+/// into a stripped, zero-import freestanding `wasm32-unknown-unknown` `.wasm` binary.
 pub fn emit_freestanding_wasm(
     unit: &CompiledUnit,
     opt: OptLevel,
@@ -132,9 +230,16 @@ pub fn emit_freestanding_wasm(
         target.features()
     ));
 
+    let extra_hash = if ir.contains("@ferro_rt_blake3") || ir.contains("@ferro_rt_sha256") {
+        Some(wasm_hash_ir()?)
+    } else {
+        None
+    };
+
     let llvm = LibLlvm::global()?;
-    let obj_bytes = llvm.compile_ir_to_object(
+    let obj_bytes = llvm.compile_ir_with_extra(
         &ir,
+        extra_hash,
         target.triple(),
         target.cpu(),
         target.features(),

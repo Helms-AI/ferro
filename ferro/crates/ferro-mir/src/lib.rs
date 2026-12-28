@@ -117,6 +117,7 @@ pub fn bad_arena() -> [u64] {
             wrap_overflow: false,
             param_count: 0,
             ret_ty: TypeTable::U64,
+            fail_ty: None,
             locals: Vec::new(),
             blocks: Vec::new(),
             span: Span::default(),

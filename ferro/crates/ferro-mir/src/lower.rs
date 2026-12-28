@@ -18,6 +18,13 @@ struct LoopCtx {
     result_local: Option<LocalId>,
 }
 
+#[derive(Clone)]
+struct TryCatchCtx {
+    err_local: LocalId,
+    err_ty: TyId,
+    catch_bb: BlockId,
+}
+
 pub struct MirLowerer<'a> {
     pkg_name: &'a str,
     arena: &'a AstArena,
@@ -214,6 +221,9 @@ impl<'a> MirLowerer<'a> {
         let ret_ty = def_id
             .and_then(|d| self.typed.fn_sigs.get(&d).map(|s| s.ret))
             .unwrap_or(TypeTable::UNIT);
+        let fail_ty = def_id
+            .and_then(|d| self.typed.fn_sigs.get(&d))
+            .and_then(|s| s.fails.first().copied());
 
         let mut func = MirFn {
             def_id,
@@ -223,6 +233,7 @@ impl<'a> MirLowerer<'a> {
             wrap_overflow,
             param_count: sig.params.len(),
             ret_ty,
+            fail_ty,
             locals: Vec::new(),
             blocks: Vec::new(),
             span: sig.span,
@@ -234,6 +245,7 @@ impl<'a> MirLowerer<'a> {
             cur_bb: BlockId(0),
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
+            try_scopes: Vec::new(),
             next_arena_id: 1,
             evidence,
         };
@@ -327,6 +339,7 @@ impl<'a> MirLowerer<'a> {
             wrap_overflow,
             param_count: sig.params.len(),
             ret_ty,
+            fail_ty: None,
             locals: Vec::new(),
             blocks: Vec::new(),
             span: sig.span,
@@ -337,6 +350,7 @@ impl<'a> MirLowerer<'a> {
             cur_bb: BlockId(0),
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
+            try_scopes: Vec::new(),
             next_arena_id: 1,
             evidence: HashMap::new(),
         };
@@ -489,6 +503,7 @@ struct FnBuilder<'a, 'b> {
     cur_bb: BlockId,
     scopes: Vec<HashMap<Sym, LocalId>>,
     loops: Vec<LoopCtx>,
+    try_scopes: Vec<TryCatchCtx>,
     next_arena_id: u32,
     evidence: HashMap<String, String>,
 }
@@ -582,8 +597,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     };
                     self.push_stmt(MirStmt::Call {
                         dst: None,
+                        failable: None,
                         callee: MirCallee::Intrinsic(intr.to_owned()),
-                        args: vec![Operand::Copy(Place::local(dst)), arg],
+                        args: vec![Operand::MutAddr(Place::local(dst)), arg],
                         span,
                     });
                 }
@@ -633,6 +649,38 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 self.cur_bb = join_bb;
                 Operand::Copy(Place::local(res_loc))
             }
+            ExprKind::Binary { op: BinOp::Coalesce, lhs, rhs } => {
+                let l_place = self.lower_to_place(*lhs);
+                let tag_op = self.eval_to_temp(TypeTable::U32, span, MirRvalue::EnumTag(l_place.clone()));
+                let is_some = self.eval_to_temp(
+                    TypeTable::BOOL,
+                    span,
+                    MirRvalue::Binary {
+                        op: BinOp::Ne,
+                        lhs: tag_op,
+                        rhs: Operand::ConstInt(0, TypeTable::U32),
+                        checked: false,
+                        proven_no_overflow: true,
+                    },
+                );
+                let (some_bb, none_bb, join_bb) = (self.func.new_block(), self.func.new_block(), self.func.new_block());
+                let res_loc = self.temp_local(ty, span);
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::Branch { cond: is_some, then_bb: some_bb, else_bb: none_bb, span };
+                self.cur_bb = some_bb;
+                self.assign_local(
+                    res_loc,
+                    MirRvalue::EnumPayload { place: l_place, variant: "Some".to_owned(), field_idx: 0 },
+                    span,
+                );
+                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(join_bb);
+                self.cur_bb = none_bb;
+                let r_val = self.lower_expr(*rhs);
+                self.assign_local(res_loc, MirRvalue::Use(r_val), span);
+                self.goto_if_open(join_bb);
+                self.cur_bb = join_bb;
+                Operand::Copy(Place::local(res_loc))
+            }
             ExprKind::Binary { op, lhs, rhs } => {
                 let (l, r) = (self.lower_expr(*lhs), self.lower_expr(*rhs));
                 let checked = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
@@ -645,6 +693,21 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 )
             }
             ExprKind::Assign { op, target, value } => {
+                if *op == AssignOp::Assign
+                    && self.expr_ty(*target) == TypeTable::STR
+                    && matches!(&self.lowerer.arena.exprs[*value].kind, ExprKind::Str(s) if s.is_empty())
+                {
+                    if let Some(place) = self.try_lower_place(*target) {
+                        self.push_stmt(MirStmt::Call {
+                            dst: None,
+                            failable: None,
+                            callee: MirCallee::Intrinsic("str_clear".to_owned()),
+                            args: vec![Operand::MutAddr(place)],
+                            span,
+                        });
+                        return Operand::Unit;
+                    }
+                }
                 let val_op = self.lower_expr(*value);
                 if let Some(place) = self.try_lower_place(*target) {
                     if *op == AssignOp::Assign {
@@ -687,17 +750,46 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let sname = join_syms(self.lowerer.interner, path);
                 let _ = spread.map(|s| self.lower_expr(s));
                 let mut ops = Vec::with_capacity(fields.len());
+                let mut named_ops: HashMap<String, Operand> = HashMap::new();
                 for &(fname, v_opt) in fields {
-                    if let Some(vid) = v_opt {
-                        ops.push(self.lower_expr(vid));
+                    let op = if let Some(vid) = v_opt {
+                        self.lower_expr(vid)
                     } else if let Some(lid) = self.lookup(fname) {
-                        ops.push(Operand::Copy(Place::local(lid)));
-                    }
+                        Operand::Copy(Place::local(lid))
+                    } else {
+                        Operand::Unit
+                    };
+                    named_ops.insert(self.lowerer.interner.resolve(fname).to_owned(), op.clone());
+                    ops.push(op);
                 }
-                let def = match self.lowerer.typed.types.get(ty) {
+                let def = match self.lowerer.typed.types.get(self.lowerer.typed.types.shallow_resolve(ty)) {
                     Ty::Nominal { def, .. } => Some(*def),
                     _ => None,
                 };
+                if let Some(edef) = def {
+                    if let Some(vars) = self.lowerer.typed.enum_variants.get(&edef) {
+                        let vname = self.lowerer.interner.resolve(*path.last().unwrap()).to_owned();
+                        let (_, ename, discr) = self.resolve_variant_discriminant(ty, &vname);
+                        if let Some((_, vfs)) = vars.iter().find(|(n, _)| *n == vname) {
+                            let ordered: Vec<Operand> = vfs
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (fn_opt, _))| {
+                                    fn_opt
+                                        .as_ref()
+                                        .and_then(|n| named_ops.get(n).cloned())
+                                        .or_else(|| ops.get(i).cloned())
+                                        .unwrap_or(Operand::Unit)
+                                })
+                                .collect();
+                            return self.eval_to_temp(
+                                ty,
+                                span,
+                                MirRvalue::AggregateEnum { def: Some(edef), enum_name: ename, variant: vname, discriminant: discr, fields: ordered },
+                            );
+                        }
+                    }
+                }
                 self.eval_to_temp(ty, span, MirRvalue::AggregateStruct { def, name: sname, fields: ops })
             }
             ExprKind::LeadingDotVariant { variant, args, named } => {
@@ -1026,13 +1118,127 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             }
             ExprKind::Fail(err) => {
                 let error = self.lower_expr(*err);
-                self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Fail { error, span };
+                if let Some(tctx) = self.try_scopes.last().cloned() {
+                    if tctx.err_ty == self.expr_ty(*err) {
+                        self.assign_local(tctx.err_local, MirRvalue::Use(error), span);
+                    }
+                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(tctx.catch_bb);
+                } else {
+                    self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Fail { error, span };
+                }
                 self.cur_bb = self.func.new_block();
                 Operand::Unit
             }
-            ExprKind::TryPropagate(inner) | ExprKind::Catch { expr: inner, .. } => self.lower_expr(*inner),
+            ExprKind::TryPropagate(inner) => self.lower_expr(*inner),
+            ExprKind::Catch { expr: inner, arms } => {
+                let raw_err_ty = self
+                    .lowerer
+                    .typed
+                    .catch_err_types
+                    .get(&expr_id)
+                    .copied()
+                    .map(|t| self.lowerer.typed.types.shallow_resolve(t))
+                    .unwrap_or(TypeTable::U8);
+                let err_ty = if matches!(self.lowerer.typed.types.get(raw_err_ty), Ty::InferVar(_) | Ty::Unknown) {
+                    TypeTable::U8
+                } else {
+                    raw_err_ty
+                };
+                let err_local = self.temp_local(err_ty, span);
+                self.assign_local(err_local, MirRvalue::Use(Operand::ConstInt(0, TypeTable::U8)), span);
+                let res_loc = (ty != TypeTable::UNIT).then(|| self.temp_local(ty, span));
+                let (catch_bb, join_bb) = (self.func.new_block(), self.func.new_block());
+
+                self.try_scopes.push(TryCatchCtx { err_local, err_ty, catch_bb });
+                let ok_val = self.lower_expr(*inner);
+                self.try_scopes.pop();
+                if let Some(rl) = res_loc {
+                    self.assign_local(rl, MirRvalue::Use(ok_val), span);
+                }
+                self.goto_if_open(join_bb);
+
+                self.cur_bb = catch_bb;
+                let scr_place = Place::local(err_local);
+                let tag_op = self.eval_to_temp(TypeTable::U32, span, MirRvalue::EnumTag(scr_place.clone()));
+                let mut targets = Vec::new();
+                let mut otherwise_bb = None;
+                let mut arm_blocks = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let abb = self.func.new_block();
+                    arm_blocks.push((abb, arm));
+                    match &self.lowerer.arena.pats[arm.pat].kind {
+                        PatKind::Variant { variant, .. } => {
+                            let vname = self.lowerer.interner.resolve(*variant);
+                            let (_, _, discr) = self.resolve_variant_discriminant(err_ty, vname);
+                            targets.push((i128::from(discr), abb));
+                        }
+                        PatKind::LitInt(v) => targets.push((*v, abb)),
+                        _ if otherwise_bb.is_none() => otherwise_bb = Some(abb),
+                        _ => {}
+                    }
+                }
+                let fallback = otherwise_bb.or_else(|| arm_blocks.last().map(|&(b, _)| b)).unwrap_or(join_bb);
+                self.func.blocks[self.cur_bb.0 as usize].term =
+                    Terminator::SwitchInt { discr: tag_op, targets, otherwise: fallback, span };
+
+                for (abb, arm) in arm_blocks {
+                    self.cur_bb = abb;
+                    self.push_scope();
+                    self.bind_arm_pattern(arm.pat, &scr_place, err_ty, arm.span);
+                    let av = self.lower_expr(arm.body);
+                    if let Some(rl) = res_loc {
+                        self.assign_local(rl, MirRvalue::Use(av), arm.span);
+                    }
+                    self.goto_if_open(join_bb);
+                    self.pop_scope();
+                }
+
+                self.cur_bb = join_bb;
+                res_loc.map(|r| Operand::Copy(Place::local(r))).unwrap_or(Operand::Unit)
+            }
             _ => Operand::Unit,
         }
+    }
+
+    fn emit_failable_call(
+        &mut self,
+        ret_ty: TyId,
+        err_ty: TyId,
+        callee: MirCallee,
+        args: Vec<Operand>,
+        span: Span,
+    ) -> Operand {
+        let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
+        let flag_loc = self.temp_local(TypeTable::BOOL, span);
+        let err_loc = self.temp_local(err_ty, span);
+        self.push_stmt(MirStmt::Call {
+            dst: dst.map(Place::local),
+            failable: Some((flag_loc, err_loc)),
+            callee,
+            args,
+            span,
+        });
+        let (err_bb, ok_bb) = (self.func.new_block(), self.func.new_block());
+        self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Branch {
+            cond: Operand::Copy(Place::local(flag_loc)),
+            then_bb: err_bb,
+            else_bb: ok_bb,
+            span,
+        };
+        self.cur_bb = err_bb;
+        if let Some(tctx) = self.try_scopes.last().cloned() {
+            if tctx.err_ty == err_ty {
+                self.assign_local(tctx.err_local, MirRvalue::Use(Operand::Copy(Place::local(err_loc))), span);
+            }
+            self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Goto(tctx.catch_bb);
+        } else {
+            self.func.blocks[self.cur_bb.0 as usize].term = Terminator::Fail {
+                error: Operand::Copy(Place::local(err_loc)),
+                span,
+            };
+        }
+        self.cur_bb = ok_bb;
+        dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit)
     }
 
     fn lower_stmt(&mut self, sid: StmtId) {
@@ -1088,8 +1294,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             arg_ops.push(op);
         }
 
-        let mut sym = if let ExprKind::Path { segments, .. } = &self.lowerer.arena.exprs[callee].kind {
+        let mut callee_def = None;
+        let sym = if let ExprKind::Path { segments, .. } = &self.lowerer.arena.exprs[callee].kind {
             let raw_name = join_syms(self.lowerer.interner, segments);
+            if let Some((def_opt, _, _, _)) = self.lowerer.fn_decls.get(&raw_name) {
+                callee_def = *def_opt;
+            }
             if !self.evidence.is_empty() {
                 if let Some((def_opt, wrap, decl_sig, decl_body)) =
                     self.lowerer.fn_decls.get(&raw_name).cloned()
@@ -1102,8 +1312,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             .map(|(_, l)| l.replace('.', "_"))
                             .collect::<Vec<_>>()
                             .join("_");
-                        let spec_sym =
-                            format!("{}__ev__{ev_tag}", raw_name.replace('.', "__"));
+                        let spec_sym = format!("{}__ev__{ev_tag}", raw_name.replace('.', "__"));
                         if !self.lowerer.specialized_fns.borrow().contains_key(&spec_sym) {
                             let spec_fn = self.lowerer.lower_fn_with_evidence(
                                 def_opt,
@@ -1113,10 +1322,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                                 decl_body,
                                 self.evidence.clone(),
                             );
-                            self.lowerer
-                                .specialized_fns
-                                .borrow_mut()
-                                .insert(spec_sym.clone(), spec_fn);
+                            self.lowerer.specialized_fns.borrow_mut().insert(spec_sym.clone(), spec_fn);
                         }
                         spec_sym
                     } else {
@@ -1131,24 +1337,29 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         } else {
             "indirect_call".to_owned()
         };
-        let _ = &mut sym;
 
-        let dst = if ret_ty != TypeTable::UNIT {
-            Some(self.temp_local(ret_ty, span))
-        } else {
-            None
-        };
+        let callee_fail_ty = callee_def
+            .and_then(|d| self.lowerer.typed.fn_sigs.get(&d))
+            .and_then(|s| s.fails.first().copied());
+        if let Some(err_ty) = callee_fail_ty {
+            return self.emit_failable_call(
+                ret_ty,
+                err_ty,
+                MirCallee::Direct { def: callee_def, symbol: sym },
+                arg_ops,
+                span,
+            );
+        }
+
+        let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
         self.push_stmt(MirStmt::Call {
             dst: dst.map(Place::local),
-            callee: MirCallee::Direct {
-                def: None,
-                symbol: sym,
-            },
+            failable: None,
+            callee: MirCallee::Direct { def: callee_def, symbol: sym },
             args: arg_ops,
             span,
         });
-        dst.map(|d| Operand::Copy(Place::local(d)))
-            .unwrap_or(Operand::Unit)
+        dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit)
     }
 
     fn lower_method_call(
@@ -1172,38 +1383,50 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             .or_else(|| {
                 if let ExprKind::Path { segments, .. } = &self.lowerer.arena.exprs[receiver].kind {
                     let svc_name = join_syms(self.lowerer.interner, segments);
-                    self.evidence
-                        .get(&svc_name)
-                        .map(|lname| (lname.clone(), mname.clone()))
+                    self.evidence.get(&svc_name).map(|lname| (lname.clone(), mname.clone()))
                 } else {
                     None
                 }
             });
         if let Some((layer_name, op_name)) = resolved_layer_op {
             let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
-            let dst = if ret_ty != TypeTable::UNIT {
-                Some(self.temp_local(ret_ty, span))
-            } else {
-                None
-            };
+            let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
             self.push_stmt(MirStmt::Call {
                 dst: dst.map(Place::local),
+                failable: None,
                 callee: MirCallee::StaticLayerOp {
-                    layer: layer_name.clone(),
-                    op: op_name.clone(),
+                    layer: layer_name,
+                    op: op_name,
                     state_args: Vec::new(),
                 },
                 args: arg_ops,
                 span,
             });
-            return dst
-                .map(|d| Operand::Copy(Place::local(d)))
-                .unwrap_or(Operand::Unit);
+            return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
         }
 
-        // Check `std.slice.new<T>(n, fill)` inside `provide { Arena }`
+        // Static constructors & stdlib modules (`Vec.*`, `Bytes.*`, `std.slice.*`, `std.u64.*`, `std.num.*`, `std.bytes.*`, `std.hash.*`)
         if let ExprKind::Path { segments, .. } = &self.lowerer.arena.exprs[receiver].kind {
             let recv_path = join_syms(self.lowerer.interner, segments);
+            if (recv_path == "Vec" || recv_path == "std.Vec" || recv_path == "Bytes" || recv_path == "std.bytes.Bytes")
+                && matches!(mname.as_str(), "new" | "with_capacity" | "filled")
+            {
+                let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                let intr = match mname.as_str() {
+                    "new" => "vec_new",
+                    "with_capacity" => "vec_with_cap",
+                    _ => "vec_filled",
+                };
+                let dst = self.temp_local(ret_ty, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    failable: None,
+                    callee: MirCallee::Intrinsic(intr.to_owned()),
+                    args: arg_ops,
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
+            }
             if recv_path == "std.slice" && mname == "new" && args.len() == 2 {
                 let len_op = self.lower_expr(args[0].expr);
                 let fill_op = self.lower_expr(args[1].expr);
@@ -1211,23 +1434,22 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     Ty::Slice { elem, .. } => *elem,
                     _ => TypeTable::U64,
                 };
-                let dst = self.temp_local(ret_ty, span);
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(dst),
-                    rvalue: MirRvalue::ArenaSliceAlloc {
+                return self.eval_to_temp(
+                    ret_ty,
+                    span,
+                    MirRvalue::ArenaSliceAlloc {
                         region: self.next_arena_id.saturating_sub(1).max(1),
                         elem_ty,
                         len: len_op,
                         fill: fill_op,
                     },
-                    span,
-                });
-                return Operand::Copy(Place::local(dst));
+                );
             }
             if recv_path == "std.perf" && mname == "now_ns" {
                 let dst = self.temp_local(TypeTable::U64, span);
                 self.push_stmt(MirStmt::Call {
                     dst: Some(Place::local(dst)),
+                    failable: None,
                     callee: MirCallee::Intrinsic("perf_now_ns".to_owned()),
                     args: Vec::new(),
                     span,
@@ -1238,12 +1460,142 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
                 self.push_stmt(MirStmt::Call {
                     dst: None,
+                    failable: None,
                     callee: MirCallee::Intrinsic("stdio_write_out".to_owned()),
                     args: arg_ops,
                     span,
                 });
                 return Operand::Unit;
             }
+            if recv_path == "std.u64" && mname == "popcount" && args.len() == 1 {
+                let arg0 = self.lower_expr(args[0].expr);
+                let dst = self.temp_local(TypeTable::U64, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    failable: None,
+                    callee: MirCallee::Intrinsic("u64_popcount".to_owned()),
+                    args: vec![arg0],
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
+            }
+            if recv_path == "std.f64" && mname == "from_bits" && args.len() == 1 {
+                let arg0 = self.lower_expr(args[0].expr);
+                let dst = self.temp_local(TypeTable::F64, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    failable: None,
+                    callee: MirCallee::Intrinsic("f64_from_bits".to_owned()),
+                    args: vec![arg0],
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
+            }
+            if recv_path == "std.num" && mname == "parse_u64" && args.len() == 1 {
+                let arg0 = self.lower_expr(args[0].expr);
+                return self.emit_failable_call(
+                    TypeTable::U64,
+                    TypeTable::U8,
+                    MirCallee::Intrinsic("num_parse_u64".to_owned()),
+                    vec![arg0],
+                    span,
+                );
+            }
+            if recv_path == "std.hash" && matches!(mname.as_str(), "blake3" | "sha256") && args.len() == 1 {
+                let arg0 = self.lower_expr(args[0].expr);
+                let dst = self.temp_local(ret_ty, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    failable: None,
+                    callee: MirCallee::Intrinsic(format!("hash_{mname}")),
+                    args: vec![arg0],
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
+            }
+            if recv_path == "std.bytes" {
+                let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                if mname == "validate_utf8" && arg_ops.len() == 1 {
+                    return self.emit_failable_call(
+                        TypeTable::UNIT,
+                        TypeTable::U8,
+                        MirCallee::Intrinsic("bytes_validate_utf8".to_owned()),
+                        arg_ops,
+                        span,
+                    );
+                }
+                let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
+                self.push_stmt(MirStmt::Call {
+                    dst: dst.map(Place::local),
+                    failable: None,
+                    callee: MirCallee::Intrinsic(format!("bytes_{mname}")),
+                    args: arg_ops,
+                    span,
+                });
+                return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
+            }
+        }
+
+        let recv_ty = self.lowerer.typed.types.shallow_resolve(self.expr_ty(receiver));
+        let recv_ty_kind = self.lowerer.typed.types.get(recv_ty).clone();
+
+        // Place-addressed container & 24B SSO `str` methods (zero unnecessary copies; mutates receiver in-place!)
+        match (&recv_ty_kind, mname.as_str()) {
+            (Ty::Str, "push" | "push_u64" | "clear" | "byte") => {
+                let rp = self.lower_to_place(receiver);
+                let mut call_args = vec![Operand::MutAddr(rp)];
+                for a in args {
+                    call_args.push(self.lower_expr(a.expr));
+                }
+                let intr = match mname.as_str() {
+                    "push" => "str_push_str",
+                    "push_u64" => "str_push_u64",
+                    "clear" => "str_clear",
+                    _ => "str_byte",
+                };
+                let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
+                self.push_stmt(MirStmt::Call {
+                    dst: dst.map(Place::local),
+                    failable: None,
+                    callee: MirCallee::Intrinsic(intr.to_owned()),
+                    args: call_args,
+                    span,
+                });
+                return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
+            }
+            (Ty::Nominal { name, .. }, "push" | "push_byte" | "pop" | "sort_u64" | "sort" | "view_of" | "byte" | "truncate" | "clear")
+                if name == "Vec" || name == "Bytes" =>
+            {
+                let rp = self.lower_to_place(receiver);
+                let mut call_args = vec![Operand::MutAddr(rp)];
+                for a in args {
+                    call_args.push(self.lower_expr(a.expr));
+                }
+                let intr = match mname.as_str() {
+                    "push" | "push_byte" => "vec_push",
+                    "pop" => "vec_pop",
+                    "sort_u64" | "sort" => "vec_sort_u64",
+                    "view_of" => "vec_view_of",
+                    "byte" => "bytes_byte",
+                    "truncate" => "bytes_truncate",
+                    _ => "vec_clear",
+                };
+                let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
+                self.push_stmt(MirStmt::Call {
+                    dst: dst.map(Place::local),
+                    failable: None,
+                    callee: MirCallee::Intrinsic(intr.to_owned()),
+                    args: call_args,
+                    span,
+                });
+                return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
+            }
+            _ => {}
+        }
+
+        if mname == "len" && args.is_empty() {
+            let p = self.lower_to_place(receiver);
+            return self.eval_to_temp(TypeTable::U64, span, MirRvalue::Len(p));
         }
 
         let mut all_args = vec![self.lower_expr(receiver)];
@@ -1251,141 +1603,75 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             all_args.push(self.lower_expr(a.expr));
         }
 
-        // Builtin conversions & intrinsics
         if matches!(
             mname.as_str(),
             "to_u64" | "to_u32" | "to_u16" | "to_u8" | "to_i64" | "to_i32" | "to_i16" | "to_i8" | "to_f64"
         ) && args.is_empty()
         {
-            let dst = self.temp_local(ret_ty, span);
-            self.push_stmt(MirStmt::Assign {
-                dst: Place::local(dst),
-                rvalue: MirRvalue::Cast {
-                    operand: all_args.remove(0),
-                    target_ty: ret_ty,
-                },
-                span,
-            });
-            return Operand::Copy(Place::local(dst));
+            return self.eval_to_temp(ret_ty, span, MirRvalue::Cast { operand: all_args.remove(0), target_ty: ret_ty });
         }
 
-        if mname == "len" && args.is_empty() {
-            let p = self.lower_to_place(receiver);
-            let dst = self.temp_local(TypeTable::U64, span);
-            self.push_stmt(MirStmt::Assign {
-                dst: Place::local(dst),
-                rvalue: MirRvalue::Len(p),
-                span,
-            });
-            return Operand::Copy(Place::local(dst));
-        }
-
-        if matches!(mname.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul")
-            && all_args.len() == 2
-        {
+        if matches!(mname.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul") && all_args.len() == 2 {
             let bin = match mname.as_str() {
                 "wrapping_add" => BinOp::Add,
                 "wrapping_sub" => BinOp::Sub,
                 _ => BinOp::Mul,
             };
-            let dst = self.temp_local(ret_ty, span);
-            self.push_stmt(MirStmt::Assign {
-                dst: Place::local(dst),
-                rvalue: MirRvalue::Binary {
-                    op: bin,
-                    lhs: all_args[0].clone(),
-                    rhs: all_args[1].clone(),
-                    checked: false,
-                    proven_no_overflow: true,
-                },
+            return self.eval_to_temp(
+                ret_ty,
                 span,
-            });
-            return Operand::Copy(Place::local(dst));
+                MirRvalue::Binary { op: bin, lhs: all_args[0].clone(), rhs: all_args[1].clone(), checked: false, proven_no_overflow: true },
+            );
         }
 
-        let dst = if ret_ty != TypeTable::UNIT {
-            Some(self.temp_local(ret_ty, span))
-        } else {
-            None
-        };
+        let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
         self.push_stmt(MirStmt::Call {
             dst: dst.map(Place::local),
+            failable: None,
             callee: MirCallee::Intrinsic(format!("method_{mname}")),
             args: all_args,
             span,
         });
-        dst.map(|d| Operand::Copy(Place::local(d)))
-            .unwrap_or(Operand::Unit)
+        dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit)
     }
 
     fn bind_arm_pattern(&mut self, pat_id: PatId, scr_place: &Place, scr_ty: TyId, span: Span) {
         match &self.lowerer.arena.pats[pat_id].kind {
             PatKind::Bind { name, .. } => {
-                let lid = self.func.new_local(
-                    Some(*name),
-                    scr_ty,
-                    self.lowerer.classify_ty(scr_ty),
-                    false,
-                    false,
-                    span,
-                );
-                self.push_stmt(MirStmt::Assign {
-                    dst: Place::local(lid),
-                    rvalue: MirRvalue::Use(Operand::Copy(scr_place.clone())),
-                    span,
-                });
-                self.bind(*name, lid);
+                self.bind_new_local(*name, scr_ty, MirRvalue::Use(Operand::Copy(scr_place.clone())), span);
             }
-            PatKind::Variant {
-                variant,
-                positional,
-                named,
-                ..
-            } => {
+            PatKind::Variant { variant, positional, named, .. } => {
                 let vname = self.lowerer.interner.resolve(*variant).to_owned();
                 for (i, &sub) in positional.iter().enumerate() {
                     if let PatKind::Bind { name, .. } = self.lowerer.arena.pats[sub].kind {
                         let pty = self.variant_field_ty(scr_ty, &vname, i);
-                        let lid = self.func.new_local(
-                            Some(name),
+                        self.bind_new_local(
+                            name,
                             pty,
-                            self.lowerer.classify_ty(pty),
-                            false,
-                            false,
+                            MirRvalue::EnumPayload { place: scr_place.clone(), variant: vname.clone(), field_idx: i as u32 },
                             span,
                         );
-                        self.push_stmt(MirStmt::Assign {
-                            dst: Place::local(lid),
-                            rvalue: MirRvalue::EnumPayload {
-                                place: scr_place.clone(),
-                                variant: vname.clone(),
-                                field_idx: i as u32,
-                            },
-                            span,
-                        });
-                        self.bind(name, lid);
                     }
                 }
                 for (i, nf) in named.iter().enumerate() {
-                    let pty = self.variant_field_ty(scr_ty, &vname, i);
-                    let lid = self.func.new_local(
-                        Some(nf.name),
-                        pty,
-                        self.lowerer.classify_ty(pty),
-                        false,
-                        false,
-                        span,
-                    );
-                    self.push_stmt(MirStmt::Assign {
-                        dst: Place::local(lid),
-                        rvalue: MirRvalue::EnumPayload {
-                            place: scr_place.clone(),
-                            variant: vname.clone(),
-                            field_idx: i as u32,
+                    let fname = self.lowerer.interner.resolve(nf.name);
+                    let fidx = self.variant_field_index(scr_ty, &vname, fname, i);
+                    let pty = self.variant_field_ty(scr_ty, &vname, fidx);
+                    let bind_sym = match nf.pat {
+                        Some(sub) => match self.lowerer.arena.pats[sub].kind {
+                            PatKind::Bind { name, .. } => Some(name),
+                            _ => None,
                         },
-                        span,
-                    });
-                    self.bind(nf.name, lid);
+                        None => Some(nf.name),
+                    };
+                    if let Some(sym) = bind_sym {
+                        self.bind_new_local(
+                            sym,
+                            pty,
+                            MirRvalue::EnumPayload { place: scr_place.clone(), variant: vname.clone(), field_idx: fidx as u32 },
+                            span,
+                        );
+                    }
                 }
             }
             _ => {}
@@ -1411,6 +1697,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             return (Some(*def), name.clone(), 0);
         }
         (None, "Enum".to_owned(), 0)
+    }
+
+    fn variant_field_index(&self, ty: TyId, vname: &str, fname: &str, fallback: usize) -> usize {
+        let r = self.lowerer.typed.types.shallow_resolve(ty);
+        if let Ty::Nominal { def, .. } = self.lowerer.typed.types.get(r) {
+            if let Some(vars) = self.lowerer.typed.enum_variants.get(def) {
+                if let Some((_, fs)) = vars.iter().find(|(n, _)| n == vname) {
+                    if let Some(pos) = fs.iter().position(|(n, _)| n.as_deref() == Some(fname)) {
+                        return pos;
+                    }
+                }
+            }
+        }
+        fallback
     }
 
     fn variant_field_ty(&self, ty: TyId, vname: &str, idx: usize) -> TyId {

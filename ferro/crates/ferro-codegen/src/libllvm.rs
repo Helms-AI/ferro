@@ -78,6 +78,7 @@ pub struct LibLlvm {
     get_buf_start: unsafe extern "C" fn(*mut c_void) -> *const u8,
     get_buf_size: unsafe extern "C" fn(*mut c_void) -> usize,
     dispose_module: unsafe extern "C" fn(*mut c_void),
+    link_modules: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
     dispose_message: unsafe extern "C" fn(*mut c_char),
     verify_module: unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char) -> c_int,
     set_target: unsafe extern "C" fn(*mut c_void, *const c_char),
@@ -227,6 +228,7 @@ impl LibLlvm {
             get_buf_start: unsafe { load_sym(handle, "LLVMGetBufferStart") }?,
             get_buf_size: unsafe { load_sym(handle, "LLVMGetBufferSize") }?,
             dispose_module: unsafe { load_sym(handle, "LLVMDisposeModule") }?,
+            link_modules: unsafe { load_sym(handle, "LLVMLinkModules2") }?,
             dispose_message,
             verify_module: unsafe { load_sym(handle, "LLVMVerifyModule") }?,
             set_target: unsafe { load_sym(handle, "LLVMSetTarget") }?,
@@ -277,6 +279,19 @@ impl LibLlvm {
         features: &str,
         opt: OptLevel,
     ) -> Result<Vec<u8>, String> {
+        self.compile_ir_with_extra(ir_text, None, triple, cpu, features, opt)
+    }
+
+    /// Compiles primary IR plus an optional linked companion LLVM IR module (in-memory LTO via `LLVMLinkModules2`).
+    pub fn compile_ir_with_extra(
+        &self,
+        ir_text: &str,
+        extra_ir: Option<&str>,
+        triple: &str,
+        cpu: &str,
+        features: &str,
+        opt: OptLevel,
+    ) -> Result<Vec<u8>, String> {
         // `LLVMCreateMemoryBufferWithMemoryRange` requires a trailing NUL byte right after `InputDataLength`.
         let ir_cstr = CString::new(ir_text)
             .map_err(|_| "LLVM IR contained interior NUL byte".to_owned())?;
@@ -313,6 +328,34 @@ impl LibLlvm {
                 let err = take_llvm_msg(self.dispose_message, msg, "LLVMParseIR failed");
                 (self.context_dispose)(ctx);
                 return Err(format!("LLVM IR parse error: {err}"));
+            }
+
+            if let Some(ext_src) = extra_ir {
+                let ext_cstr = CString::new(ext_src)
+                    .map_err(|_| "extra LLVM IR contained NUL".to_owned())?;
+                let ext_name = CString::new("ferro_extra.ll").unwrap();
+                let ext_buf = (self.create_mem_buf)(ext_cstr.as_ptr(), ext_src.len(), ext_name.as_ptr(), 1);
+                let mut ext_mod: *mut c_void = ptr::null_mut();
+                let mut emsg: *mut c_char = ptr::null_mut();
+                let erc = match self.parse_ir {
+                    ParseIrFn::CallerFrees(f) => {
+                        let rc = f(ctx, ext_buf, &mut ext_mod, &mut emsg);
+                        (self.dispose_mem_buf)(ext_buf);
+                        rc
+                    }
+                    ParseIrFn::Consumes(f) => f(ctx, ext_buf, &mut ext_mod, &mut emsg),
+                };
+                if erc != 0 {
+                    let err = take_llvm_msg(self.dispose_message, emsg, "LLVMParseIR extra failed");
+                    (self.dispose_module)(module);
+                    (self.context_dispose)(ctx);
+                    return Err(format!("extra IR parse error: {err}"));
+                }
+                if (self.link_modules)(module, ext_mod) != 0 {
+                    (self.dispose_module)(module);
+                    (self.context_dispose)(ctx);
+                    return Err("LLVMLinkModules2 failed".to_owned());
+                }
             }
 
             (self.set_target)(module, triple_c.as_ptr());
