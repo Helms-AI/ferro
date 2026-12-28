@@ -738,9 +738,39 @@ fn extract_json_str(raw: &str, key: &str) -> Option<String> {
     if !rest.starts_with('"') {
         return None;
     }
-    let inner = &rest[1..];
-    let end = inner.find('"')?;
-    Some(inner[..end].to_owned())
+    let mut chars = rest[1..].chars();
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\x08'),
+                'f' => out.push('\x0c'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    if let Some(decoded) = char::from_u32(code) {
+                        out.push(decoded);
+                    }
+                }
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            },
+            other => out.push(other),
+        }
+    }
+    None
 }
 
 fn extract_next_pending_slice_title(raw: &str) -> Option<String> {
@@ -865,5 +895,12 @@ mod tests {
         assert!(rendered.contains("Estimated Completion"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_json_str_unescapes_unicode_and_quotes() {
+        let raw = r#"{"slices":[{"id":"s08-self-host","title":"Self-host frontend \u0026 delete \"old\" crates","status":"pending"}]}"#;
+        let title = extract_next_pending_slice_title(raw).expect("pending slice title");
+        assert_eq!(title, "s08-self-host: Self-host frontend & delete \"old\" crates");
     }
 }

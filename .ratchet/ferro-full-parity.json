@@ -202,14 +202,14 @@
         "ferro/crates/ferro-resolve",
         "ferro/crates/ferro-check"
       ],
-      "expectedCeiling": 67,
+      "expectedCeiling": 30,
       "status": "pending"
     },
     {
       "id": "s09-self-host-compiler-mir-and-query",
       "phase": "Phase 5: Self-Host Ferro Compiler",
-      "title": "Self-host MIR, prover \u0026 query store in pure Ferro \u0026 delete Rust middle-end crates",
-      "goal": "Self-host Unified MIR, ownership verifier, SPFA prover, and content-addressed query/store engine in pure Ferro at \u003c= 50% LOC and delete Rust middle-end crates.",
+      "title": "Self-host MIR, prover & query store in pure Ferro & delete Rust middle-end crates",
+      "goal": "Self-host Unified MIR, ownership verifier, SPFA prover, and content-addressed query/store engine in pure Ferro at <= 50% LOC and delete Rust middle-end crates.",
       "scope": [
         "ferro/compiler/**",
         "ferro/crates/**"
@@ -218,7 +218,7 @@
         "ferro/crates/ferro-mir",
         "ferro/crates/ferro-query"
       ],
-      "expectedCeiling": 44,
+      "expectedCeiling": 19,
       "status": "pending"
     },
     {
