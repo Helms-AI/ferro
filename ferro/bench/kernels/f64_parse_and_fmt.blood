@@ -1,0 +1,82 @@
+// Ferro conformance & benchmark kernel: f64_parse_and_fmt
+// Golden checksum (blood/bench/bvr/sums.tsv): 12830139582734319371
+namespace bench.kernels.f64_parse_and_fmt;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn gen_f64_values(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let h: u64 = mix(i + 0x9e3779b97f4a7c15)
+        let kind: u64 = i & 3
+        let neg: bool = ((h >> 63) & 1) != 0
+        let v: f64 = if kind == 0 {
+            let mag: f64 = (h % 1000001).to_f64()
+            if neg { -mag } else { mag }
+        } else if kind == 1 {
+            let raw: f64 = (h % 100000000).to_f64()
+            let sc_sel: u64 = (h >> 28) & 3
+            let scale: f64 = if sc_sel == 0 { 10.0 } else if sc_sel == 1 { 100.0 } else if sc_sel == 2 { 1000.0 } else { 10000.0 }
+            let mag: f64 = raw / scale
+            if neg { -mag } else { mag }
+        } else if kind == 2 {
+            let sb: u64 = if neg { 1u64 << 63 } else { 0 }
+            let exp: u64 = 980 + ((h >> 52) % 41)
+            let mant: u64 = h & 0x000fffffffffffff
+            std.f64.from_bits(sb | (exp << 52) | mant)
+        } else {
+            let sb: u64 = if neg { 1u64 << 63 } else { 0 }
+            let exp: u64 = 1040 + ((h >> 52) % 51)
+            let mant: u64 = h & 0x000fffffffffffff
+            std.f64.from_bits(sb | (exp << 52) | mant)
+        }
+        out.push(v)
+    }
+    out
+}
+
+@overflow(wrap)
+fn row_f64_parse_and_fmt(vals: [f64]) -> u64 {
+    let n: u64 = vals.len()
+    let buf: str = "                                                                "
+    let acc: u64 = 0xcbf29ce484222325
+    for i in 0..n {
+        buf.clear()
+        std.text.push_f64_shortest(buf, vals[i])
+        let parsed: f64 = try { std.num.parse_f64(buf)? } catch { _ => 0.0 }
+        acc = fold(acc, parsed.to_bits())
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let vals: Vec<f64> = gen_f64_values(100000)
+    row_f64_parse_and_fmt(vals.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let vals: Vec<f64> = gen_f64_values(100000)
+    let vv: [f64] = vals.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_f64_parse_and_fmt(vv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW f64_parse_and_fmt ${ck} ${ns}\n")
+}

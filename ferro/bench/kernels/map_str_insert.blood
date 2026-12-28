@@ -1,0 +1,118 @@
+// Ferro conformance & benchmark kernel: map_str_insert
+// Golden checksum (blood/bench/bvr/sums.tsv): 12306548881492584688
+namespace bench.kernels.map_str_insert;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn absorb(acc: u64, x: u64) -> u64 { mix(fold(acc, x)) }
+
+@overflow(wrap)
+fn hash_str(s: str) -> u64 {
+    let n: u64 = s.len()
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..n { h = (h ^ s.byte(i).to_u64()) * 0x100000001b3 }
+    h ^ (h >> 32)
+}
+
+fn gen_keys(n: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        let s: str = "k"
+        s.push_u64(i)
+        out.push(s)
+    }
+    out
+}
+
+@overflow(wrap)
+fn row_map_str(keys: [str]) -> u64 {
+    let n: u64 = keys.len()
+    let cap: u64 = 262144
+    let mask: u64 = cap - 1
+    provide { Arena } {
+        let buckets: [u32] = std.slice.new<u32>(cap, 0u32)
+        let dkeys: [str] = std.slice.new<str>(n, "")
+        let dvals: [u64] = std.slice.new<u64>(n, 0)
+        let count: u64 = 0
+        for i in 0..n {
+            let k: str = keys[i]
+            let slot: u64 = hash_str(k) & mask
+            loop {
+                let b: u32 = buckets[slot]
+                if b == 0u32 {
+                    dkeys[count] = k
+                    dvals[count] = i
+                    count = count + 1
+                    buckets[slot] = count.to_u32()
+                    break
+                }
+                let idx: u64 = (b - 1u32).to_u64()
+                if dkeys[idx] == k {
+                    dvals[idx] = i
+                    break
+                }
+                slot = (slot + 1) & mask
+            }
+        }
+        let h: u64 = fold(count, keys[0].len())
+        for j in 0..count {
+            let kj: str = dkeys[j]
+            let klen: u64 = kj.len()
+            for bi in 0..klen {
+                h = fold(h, kj.byte(bi).to_u64())
+            }
+            h = absorb(absorb(h, klen), dvals[j])
+        }
+        let checks: u64 = (n + 7) / 8
+        for j in 0..checks {
+            let idx: u64 = j * 8
+            let qk: str = keys[idx]
+            let slot: u64 = hash_str(qk) & mask
+            let v: u64 = 0xffffffffffffffff
+            loop {
+                let b: u32 = buckets[slot]
+                if b == 0u32 { break }
+                let di: u64 = (b - 1u32).to_u64()
+                if dkeys[di] == qk {
+                    v = dvals[di]
+                    break
+                }
+                slot = (slot + 1) & mask
+            }
+            h = absorb(h, v ^ idx)
+        }
+        h
+    }
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let ks: Vec<str> = gen_keys(100000)
+    row_map_str(ks.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let ks: Vec<str> = gen_keys(100000)
+    let kv: [str] = ks.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_map_str(kv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW map_str_insert ${ck} ${ns}\n")
+}

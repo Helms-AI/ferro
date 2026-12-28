@@ -1,0 +1,198 @@
+// Ferro conformance & benchmark kernel: diff_10k
+// Golden checksum (blood/bench/bvr/sums.tsv): 8842405553188482456
+namespace bench.kernels.diff_10k;
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+fn push_ascii(mut b: Bytes, s: str) {
+    let n: u64 = s.len()
+    for i in 0..n { b.push_byte(s.byte(i)) }
+}
+
+fn push_dec(mut b: Bytes, v: u64) {
+    let s: str = ""
+    s.push_u64(v)
+    push_ascii(mut b, s)
+}
+
+struct TwoBuf { a: Bytes, b: Bytes }
+
+fn gen_diff(n: u64) -> TwoBuf {
+    let before: Bytes = Bytes.with_capacity(n * 12)
+    let after: Bytes = Bytes.with_capacity(n * 13)
+    for i in 0..n {
+        push_ascii(mut before, "line ")
+        push_dec(mut before, i)
+        before.push_byte(10u8)
+        push_ascii(mut after, "line ")
+        push_dec(mut after, i)
+        if i % 20 == 0 {
+            push_ascii(mut after, " changed")
+        }
+        after.push_byte(10u8)
+    }
+    push_ascii(mut after, "extra tail\n")
+    TwoBuf { a: before, b: after }
+}
+
+struct LineIdx {
+    starts: Vec<u64>,
+    ends: Vec<u64>,
+    hashes: Vec<u64>,
+}
+
+@overflow(wrap)
+fn split_and_hash(src: [u8]) -> LineIdx {
+    let n: u64 = src.len()
+    let starts: Vec<u64> = Vec.with_capacity<u64>(n / 10 + 4)
+    let ends: Vec<u64> = Vec.with_capacity<u64>(n / 10 + 4)
+    let hashes: Vec<u64> = Vec.with_capacity<u64>(n / 10 + 4)
+    let at: u64 = 0
+    while at < n {
+        let st: u64 = at
+        let nl: u64 = std.bytes.find_byte(src, st, n, 10u8)
+        at = if nl == n { nl } else { nl + 1 }
+        let en: u64 = if nl > st && src[nl - 1] == 13u8 { nl - 1 } else { nl }
+        let h: u64 = 0xcbf29ce484222325
+        for k in st..en { h = (h ^ src[k].to_u64()) * 0x100000001b3 }
+        starts.push(st)
+        ends.push(en)
+        hashes.push(h)
+    }
+    LineIdx { starts: starts, ends: ends, hashes: hashes }
+}
+
+@overflow(wrap)
+fn lines_match(a: [u8], asa: [u64], aen: [u64], ah: [u64], i: u64, b: [u8], bsa: [u64], ben: [u64], bh: [u64], j: u64) -> bool {
+    if ah[i] != bh[j] { return false }
+    let as0: u64 = asa[i]
+    let alen: u64 = aen[i] - as0
+    let bs0: u64 = bsa[j]
+    let blen: u64 = ben[j] - bs0
+    if alen != blen { return false }
+    for k in 0..alen {
+        if a[as0 + k] != b[bs0 + k] { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+fn row_diff(before: [u8], after: [u8]) -> u64 {
+    let la: LineIdx = split_and_hash(before)
+    let lb: LineIdx = split_and_hash(after)
+    let asa: [u64] = la.starts.view_of()
+    let aen: [u64] = la.ends.view_of()
+    let ah: [u64] = la.hashes.view_of()
+    let bsa: [u64] = lb.starts.view_of()
+    let ben: [u64] = lb.ends.view_of()
+    let bh: [u64] = lb.hashes.view_of()
+    let n: i64 = asa.len().to_i64()
+    let m: i64 = bsa.len().to_i64()
+    let max_d: u64 = (n + m).to_u64()
+    let off: i64 = max_d.to_i64() + 1
+    let total: u64 = 2 * max_d + 3
+    let v: Vec<i32> = Vec.filled<i32>(total, 0i32)
+    let wflat: Vec<i32> = Vec.with_capacity<i32>(300000)
+    let woffs: Vec<u64> = Vec.with_capacity<u64>(1024)
+    let found: bool = false
+    let d: i64 = 0
+    while !found {
+        woffs.push(wflat.len())
+        let kk: i64 = -(d + 1)
+        while kk <= d + 1 {
+            wflat.push(v[(off + kk).to_u64()])
+            kk = kk + 1
+        }
+        let k: i64 = -d
+        while k <= d && !found {
+            let x: i64 = if k == -d || (k != d && v[(off + k - 1).to_u64()] < v[(off + k + 1).to_u64()]) {
+                v[(off + k + 1).to_u64()].to_i64()
+            } else {
+                v[(off + k - 1).to_u64()].to_i64() + 1
+            }
+            let y: i64 = x - k
+            while x < n && y < m && lines_match(before, asa, aen, ah, x.to_u64(), after, bsa, ben, bh, y.to_u64()) {
+                x = x + 1
+                y = y + 1
+            }
+            v[(off + k).to_u64()] = x.to_i32()
+            if x >= n && y >= m { found = true }
+            k = k + 2
+        }
+        d = d + 1
+    }
+    let deleted: Vec<u8> = Vec.filled<u8>(asa.len(), 0u8)
+    let inserted: Vec<u8> = Vec.filled<u8>(bsa.len(), 0u8)
+    let x: i64 = n
+    let y: i64 = m
+    let dc: i64 = woffs.len().to_i64() - 1
+    while dc >= 0 {
+        let wbase: u64 = woffs[dc.to_u64()]
+        let base: i64 = dc + 1
+        let k: i64 = x - y
+        let prev_k: i64 = if k == -dc || (k != dc && wflat[wbase + (base + k - 1).to_u64()] < wflat[wbase + (base + k + 1).to_u64()]) {
+            k + 1
+        } else {
+            k - 1
+        }
+        let prev_x: i64 = wflat[wbase + (base + prev_k).to_u64()].to_i64()
+        let prev_y: i64 = prev_x - prev_k
+        while x > prev_x && y > prev_y {
+            x = x - 1
+            y = y - 1
+        }
+        if dc > 0 {
+            if x == prev_x {
+                inserted[(y - 1).to_u64()] = 1u8
+                y = y - 1
+            } else {
+                deleted[(x - 1).to_u64()] = 1u8
+                x = x - 1
+            }
+        }
+        dc = dc - 1
+    }
+    let adds: u64 = 0
+    let dels: u64 = 0
+    let alen: u64 = 0
+    let dlen: u64 = 0
+    let na: u64 = asa.len()
+    let nb: u64 = bsa.len()
+    for i in 0..na {
+        if deleted[i] != 0u8 {
+            dels = dels + 1
+            dlen = dlen + (aen[i] - asa[i]) + 1
+        }
+    }
+    for j in 0..nb {
+        if inserted[j] != 0u8 {
+            adds = adds + 1
+            alen = alen + (ben[j] - bsa[j]) + 1
+        }
+    }
+    fold(fold(fold(adds, dels), alen), dlen)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let pair: TwoBuf = gen_diff(10000)
+    row_diff(pair.a.view_of(), pair.b.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let pair: TwoBuf = gen_diff(10000)
+    let bv: [u8] = pair.a.view_of()
+    let av: [u8] = pair.b.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_diff(bv, av)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW diff_10k ${ck} ${ns}\n")
+}

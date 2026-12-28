@@ -1,0 +1,67 @@
+// Ferro conformance & benchmark kernel: str_join
+// Golden checksum (blood/bench/bvr/sums.tsv): 1578049624353074157
+namespace bench.kernels.str_join;
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn row_str_join(pv: [str], sv: [str]) -> u64 {
+    let out: Bytes = Bytes.with_capacity(288)
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..200000u64 {
+        std.text.join_into(out, pv, sv[i & 63])
+        let ov: [u8] = out.view_of()
+        let olen: u64 = ov.len()
+        h = fold(h, olen ^ i)
+        for bi in 0..olen {
+            h = fold(h, ov[bi].to_u64())
+        }
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let parts: Vec<str> = Vec.with_capacity<str>(8)
+    for i in 0..8u64 {
+        let p: str = "part"
+        p.push_u64(i)
+        parts.push(p)
+    }
+    let seps: Vec<str> = Vec.with_capacity<str>(64)
+    for k in 0..64u64 {
+        let sp: str = ","
+        sp.push_u64(k)
+        seps.push(sp)
+    }
+    row_str_join(parts.view_of(), seps.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let parts: Vec<str> = Vec.with_capacity<str>(8)
+    for i in 0..8u64 {
+        let p: str = "part"
+        p.push_u64(i)
+        parts.push(p)
+    }
+    let seps: Vec<str> = Vec.with_capacity<str>(64)
+    for k in 0..64u64 {
+        let sp: str = ","
+        sp.push_u64(k)
+        seps.push(sp)
+    }
+    let pv: [str] = parts.view_of()
+    let sv: [str] = seps.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_str_join(pv, sv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW str_join ${ck} ${ns}\n")
+}

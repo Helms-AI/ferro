@@ -1,0 +1,61 @@
+// Ferro conformance & benchmark kernel: zstd_decompress
+// Golden checksum (blood/bench/bvr/sums.tsv): 12801449386499857693
+namespace bench.kernels.zstd_decompress;
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+fn row_zstd_decompress(comp: [u8], max_out: u64) -> u64 {
+    let dec: Bytes = std.compress.zstd_decompress(comp, max_out)
+    let dv: [u8] = dec.view_of()
+    let n: u64 = dv.len()
+    if n == 0 { return 0 }
+    let acc: u64 = fold(0xcbf29ce484222325, n)
+    let at: u64 = 0
+    while at + 32 <= n {
+        acc = fold(acc, std.bytes.load_u64_le(dv, at))
+        acc = fold(acc, std.bytes.load_u64_le(dv, at + 8))
+        acc = fold(acc, std.bytes.load_u64_le(dv, at + 16))
+        acc = fold(acc, std.bytes.load_u64_le(dv, at + 24))
+        at = at + 32
+    }
+    while at + 8 <= n {
+        acc = fold(acc, std.bytes.load_u64_le(dv, at))
+        at = at + 8
+    }
+    while at < n {
+        acc = fold(acc, dv[at].to_u64())
+        at = at + 1
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let zcomp: Bytes = std.bytes.read_file("../blood/bench/bvr/fixtures/zstd_frame.bin")
+    row_zstd_decompress(zcomp.view_of(), 4195328)
+}
+
+@overflow(wrap)
+fn warm_zstd_fixture(zv: [u8]) -> u64 {
+    let wdec: Bytes = std.compress.zstd_decompress(zv, 4195328)
+    wdec.len()
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let zcomp: Bytes = std.bytes.read_file("../blood/bench/bvr/fixtures/zstd_frame.bin")
+    let zv: [u8] = zcomp.view_of()
+    let spin: u64 = warm_zstd_fixture(zv)
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5 + (spin & 0))
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_zstd_decompress(zv, 4195328)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW zstd_decompress ${ck} ${ns}\n")
+}

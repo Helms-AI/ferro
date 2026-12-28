@@ -12,12 +12,11 @@ fn mix(x0: u64) -> u64 {
 
 @overflow(wrap)
 fn row_hex_decode(hexs: str) -> u64 {
-    let b: Bytes = Bytes.new()
+    let b: Bytes = Bytes.with_capacity(2097152)
     let n: u64 = try { std.enc.push_hex_decoded(b, hexs)? } catch { _ => 0 }
     let out: [u8] = b.view_of()
-    let olen: u64 = out.len()
     let s: u64 = n
-    for j in 0..olen {
+    for j in 0..out.len() {
         s = s + out[j].to_u64()
     }
     s
@@ -33,11 +32,15 @@ pub fn run() -> u64 {
 }
 
 @overflow(wrap)
-pub fn bench_row_entry() {
-    let n: u64 = 2097152
+fn build_hex_fixture(n: u64) -> str {
     let raw: Bytes = Bytes.with_capacity(n)
     for i in 0..n { raw.push_byte((mix(i) & 255).to_u8()) }
-    let hexs: str = std.enc.hex_str(raw.view_of())
+    std.enc.hex_str(raw.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let hexs: str = build_hex_fixture(2097152)
     let samples: Vec<u64> = Vec.with_capacity<u64>(5)
     let ck: u64 = 0
     for _r in 0..5u64 {

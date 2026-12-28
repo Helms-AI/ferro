@@ -735,8 +735,9 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
             (
                 "blood-0.0.25",
                 format!(
-                    "/usr/bin/env BVR_SUMS={} {} --only {kernel}",
+                    "/usr/bin/env BVR_SUMS={} BVR_ZSTD_FRAME={} {} --only {kernel}",
                     blood_root.join("bench/bvr/sums.tsv").display(),
+                    blood_root.join("bench/bvr/fixtures/zstd_frame.bin").display(),
                     bbin.display()
                 ),
             )
@@ -785,12 +786,14 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         }
     }
 
-    println!("\n=== 2. Freestanding WASM32 Zero-Import Parity & Size Gate (4 Kernels: Node V8, vs blood/bench/wasm/expected.tsv) ===");
-    for (wkernel, export_fn, call_fn, oracle_key, is_rand_4mb) in [
-        ("wasm_csv_count", "b_bench_csv_count", "one_csv_count", "csv_count", false),
-        ("wasm_csv_parse", "b_bench_csv_parse", "one_csv_parse", "csv_parse", false),
-        ("wasm_blake3_4mb", "b_bench_blake3_4mb", "one_blake3", "blake3_4mb", true),
-        ("wasm_sha256_4mb", "b_bench_sha256_4mb", "one_sha256", "sha256_4mb", true),
+    println!("\n=== 2. Freestanding WASM32 Zero-Import Parity & Size Gate (6 Kernels: Node V8, vs blood/bench/wasm/expected.tsv) ===");
+    for (wkernel, export_fn, call_fn, oracle_key, fixture_kind) in [
+        ("wasm_csv_count", "b_bench_csv_count", "one_csv_count", "csv_count", 0u8),
+        ("wasm_csv_parse", "b_bench_csv_parse", "one_csv_parse", "csv_parse", 0u8),
+        ("wasm_blake3_4mb", "b_bench_blake3_4mb", "one_blake3", "blake3_4mb", 1u8),
+        ("wasm_sha256_4mb", "b_bench_sha256_4mb", "one_sha256", "sha256_4mb", 1u8),
+        ("wasm_json_ndjson", "b_bench_json_ndjson", "one_json_ndjson", "json_ndjson", 2u8),
+        ("wasm_regex_teddy", "b_bench_regex_teddy", "one_regex_teddy", "regex_teddy", 3u8),
     ] {
         if let Some(f) = &filter {
             if !wkernel.contains(f.as_str()) && !oracle_key.contains(f.as_str()) {
@@ -821,8 +824,8 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         let gz_o3 = gzip_size(&wasm_o3)?;
         let gz_oz = gzip_size(&wasm_oz)?;
 
-        let fixture_js = if is_rand_4mb {
-            r#"const u64s = new BigUint64Array(4194304 / 8);
+        let fixture_js = match fixture_kind {
+            1 => r#"const u64s = new BigUint64Array(4194304 / 8);
 let s = 0x9e3779b97f4a7c15n;
 const mask = 0xffffffffffffffffn;
 for (let i = 0; i < u64s.length; i++) {
@@ -831,16 +834,43 @@ for (let i = 0; i < u64s.length; i++) {
   s = (s ^ (s >> 27n)) & mask;
   u64s[i] = (s * 0x2545f4914f6cdd1dn) & mask;
 }
-const fixtureBuf = new Uint8Array(u64s.buffer);"#
-        } else {
-            r#"const lines = ['id,name,city,note,amount\r\n'];
+const fixtureBuf = new Uint8Array(u64s.buffer);"#,
+            2 => r#"const LEVELS = ['info', 'warn', 'error', 'debug'];
+const FILLER = ['amber', 'birch', 'cedar', 'dune', 'ember', 'fern', 'gale', 'harbor', 'iris', 'juno'];
+const lines = [];
+for (let i = 0; i < 64000; i++) {
+  const level = LEVELS[i % 4];
+  const msg = `${FILLER[i % 10]} ${FILLER[(i * 3) % 10]} ${FILLER[(i * 7) % 10]} ${FILLER[(i * 11) % 10]} ${FILLER[(i * 13) % 10]} #${i % 977}`;
+  lines.push(`{"id":${i},"ts":${1765000000 + i},"level":"${level}","msg":"${msg}","lat":${100 + (i % 4000)}}\n`);
+}
+const fixtureBuf = Buffer.from(lines.join(''), 'latin1');"#,
+            3 => r#"const NEEDLES = [
+  'GET /api/v1/users', 'POST /api/v1/orders', '401 Unauthorized', '500 Internal Server Error',
+  'timeout after', 'connection reset', 'cache miss', 'TLS handshake', 'rate limit',
+  'permission denied', 'not found', 'invalid token', 'cold start', 'queue depth', 'heap grow',
+  'checksum mismatch',
+];
+const LEVELS = ['info', 'warn', 'error', 'debug'];
+const FILLER = ['amber', 'birch', 'cedar', 'dune', 'ember', 'fern', 'gale', 'harbor', 'iris', 'juno'];
+const lines = [];
+for (let i = 0; i < 50609; i++) {
+  const mm = String(i % 60).padStart(2, '0');
+  const ss = String((i * 7) % 60).padStart(2, '0');
+  const ms = String((i * 13) % 1000).padStart(3, '0');
+  const level = LEVELS[i % 4];
+  const fill = `${FILLER[i % 10]} ${FILLER[(i * 3) % 10]} ${FILLER[(i * 7) % 10]} ${FILLER[(i * 11) % 10]}`;
+  const hit = i % 37 === 0 ? `${NEEDLES[(i / 37) % 16]} ` : '';
+  lines.push(`2026-12-09T10:${mm}:${ss}.${ms}Z level=${level} svc=api-${i % 17} msg=${fill} ${hit}dur=${i % 500}ms id=${i}\n`);
+}
+const fixtureBuf = Buffer.from(lines.join(''), 'latin1');"#,
+            _ => r#"const lines = ['id,name,city,note,amount\r\n'];
 for (let i = 0; i < 18000; i++) {
   const d2 = String(i % 100).padStart(2, '0');
   lines.push(`${i},"name, ${i % 997}","say ""hi"" ${i % 13}",note-${i % 250},${i % 1000}.${d2}\r\n`);
 }
-const fixtureBuf = Buffer.from(lines.join(''), 'latin1');"#
+const fixtureBuf = Buffer.from(lines.join(''), 'latin1');"#,
         };
-        let v8_iters = if is_rand_4mb { 5 } else { 20 };
+        let v8_iters = if fixture_kind == 0 { 20 } else { 5 };
 
         let js = format!(
             r#"

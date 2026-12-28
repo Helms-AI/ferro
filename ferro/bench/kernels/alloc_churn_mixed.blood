@@ -1,0 +1,104 @@
+// Ferro conformance & benchmark kernel: alloc_churn_mixed
+// Golden checksum (blood/bench/bvr/sums.tsv): 9191024116632253036
+namespace bench.kernels.alloc_churn_mixed;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+struct ChurnSlot {
+    nums: Vec<u64>,
+    label: Bytes,
+    left0: u64,
+    left1: u64,
+    right0: u64,
+    right1: u64,
+}
+
+@overflow(wrap)
+fn fill_churn_slot(mut slot: ChurnSlot, step: u64) {
+    let h: u64 = mix(step + 0x243f6a8885a308d3)
+    let bucket: u64 = h & 3
+    let vlen: u64 = if bucket < 2 {
+        4 + ((h >> 2) % 29)
+    } else if bucket == 2 {
+        33 + ((h >> 2) % 96)
+    } else {
+        129 + ((h >> 2) % 128)
+    }
+    slot.nums.clear()
+    let k: u64 = 0
+    while k < vlen {
+        slot.nums.push(h ^ (k * 0x9e3779b9))
+        k = k + 1
+    }
+    let slen: u64 = 8 + ((h >> 12) % 57)
+    slot.label.clear()
+    let j: u64 = 0
+    while j < slen {
+        slot.label.push_byte((97 + ((h + j) & 15)).to_u8())
+        j = j + 1
+    }
+    slot.left0 = h
+    slot.left1 = h ^ step
+    slot.right0 = h + 1
+    slot.right1 = step
+}
+
+@overflow(wrap)
+fn make_churn_slot(step: u64) -> ChurnSlot {
+    let h: u64 = mix(step + 0x243f6a8885a308d3)
+    let bucket: u64 = h & 3
+    let vlen: u64 = if bucket < 2 {
+        4 + ((h >> 2) % 29)
+    } else if bucket == 2 {
+        33 + ((h >> 2) % 96)
+    } else {
+        129 + ((h >> 2) % 128)
+    }
+    let nums: Vec<u64> = Vec.with_capacity<u64>(256)
+    for k in 0..vlen { nums.push(h ^ (k * 0x9e3779b9)) }
+    let slen: u64 = 8 + ((h >> 12) % 57)
+    let label: Bytes = Bytes.with_capacity(64)
+    for j in 0..slen { label.push_byte((97 + ((h + j) & 15)).to_u8()) }
+    ChurnSlot { nums: nums, label: label, left0: h, left1: h ^ step, right0: h + 1, right1: step }
+}
+
+@overflow(wrap)
+fn digest_slot(s: ChurnSlot) -> u64 {
+    let n: u64 = s.nums.len()
+    let sl: u64 = s.label.len()
+    let nv: u64 = s.nums[0] ^ s.nums[n / 2] ^ s.nums[n - 1] ^ n
+    let sv: u64 = sl ^ (s.label.byte(0).to_u64() << 8) ^ (s.label.byte(sl - 1).to_u64() << 16)
+    let pv: u64 = s.left0 ^ s.left1 ^ s.right0 ^ s.right1
+    nv + sv + pv
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let ring: Vec<ChurnSlot> = Vec.with_capacity<ChurnSlot>(256)
+    for i in 0..256u64 {
+        ring.push(make_churn_slot(i))
+    }
+    let acc: u64 = 0xcbf29ce484222325
+    let i: u64 = 256
+    while i < 200256u64 {
+        let idx: u64 = i & 255
+        acc = fold(acc, digest_slot(ring[idx]))
+        let cur: ChurnSlot = ring[idx]
+        fill_churn_slot(mut cur, i)
+        ring[idx] = cur
+        i = i + 1
+    }
+    for j in 0..256u64 {
+        acc = fold(acc, digest_slot(ring[j]))
+    }
+    acc
+}

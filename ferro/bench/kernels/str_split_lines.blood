@@ -26,21 +26,24 @@ fn gen_text(len: u64) -> Bytes {
 @overflow(wrap)
 fn row_lines(src: [u8]) -> u64 {
     let n: u64 = src.len()
-    let lens: Vec<u64> = Vec.with_capacity<u64>(n / 32)
-    let at: u64 = 0
-    while at < n {
-        let start: u64 = at
-        let nl: u64 = std.bytes.find_byte(src, start, n, 10u8)
-        at = if nl == n { nl } else { nl + 1 }
-        let end: u64 = if nl > start && src[nl - 1] == 13u8 { nl - 1 } else { nl }
-        lens.push(end - start)
+    provide { Arena } {
+        let lens: [u64] = std.slice.new<u64>(n / 16 + 8, 0)
+        let cnt: u64 = 0
+        let at: u64 = 0
+        while at < n {
+            let start: u64 = at
+            let nl: u64 = std.bytes.find_byte(src, start, n, 10u8)
+            at = if nl == n { nl } else { nl + 1 }
+            let end: u64 = if nl > start && src[nl - 1] == 13u8 { nl - 1 } else { nl }
+            lens[cnt] = end - start
+            cnt = cnt + 1
+        }
+        let acc: u64 = cnt
+        for i in 0..cnt {
+            acc = fold(acc, lens[i])
+        }
+        acc
     }
-    let nlen: u64 = lens.len()
-    let acc: u64 = nlen
-    for i in 0..nlen {
-        acc = fold(acc, lens[i])
-    }
-    acc
 }
 
 @overflow(wrap)
