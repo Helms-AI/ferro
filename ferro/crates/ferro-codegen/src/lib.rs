@@ -398,6 +398,97 @@ pub fn main() -> u8 {
     }
 
     #[test]
+    fn compiles_and_executes_stage0_host_intrinsics() {
+        let src = r#"
+namespace verify_stage0_host
+
+pub fn main() -> i32 {
+    let ac: u64 = std.sys.Env.argc()
+    assert ac == 3u64
+    let a1: str = std.sys.Env.arg(1u64)
+    assert a1 == "--hello"
+    let a2: str = std.sys.Env.arg(2u64)
+    assert a2 == "world"
+    let oob: str = std.sys.Env.arg(99u64)
+    assert oob == ""
+
+    let pv: str = std.sys.Env.var("PATH")
+    assert pv.len() > 0u64
+    let mv: str = std.sys.Env.var("FERRO_S0_UNSET_KEY")
+    assert mv == ""
+
+    let wd: str = std.sys.Env.cwd()
+    assert wd.len() > 0u64
+
+    let base: str = "/tmp/ferro_stage0_e2e_test"
+    let nested: str = "/tmp/ferro_stage0_e2e_test/sub"
+    let f1: str = "/tmp/ferro_stage0_e2e_test/b.txt"
+    let f2: str = "/tmp/ferro_stage0_e2e_test/a.txt"
+    assert std.sys.Fs.mkdir_all(nested)
+    assert std.sys.Fs.exists(nested)
+    assert std.sys.Fs.is_dir(nested)
+    assert std.sys.Fs.write_str(f1, "payload")
+    assert std.sys.Fs.write_str(f2, "alpha")
+    assert std.sys.Fs.exists(f1)
+    assert !std.sys.Fs.is_dir(f1)
+    assert std.sys.Fs.read_str(f1) == "payload"
+    assert std.sys.Fs.list_dir(base) == "a.txt\nb.txt\nsub"
+    assert std.sys.Fs.remove(f1)
+    assert std.sys.Fs.remove(f2)
+    assert std.sys.Fs.remove(nested)
+    assert std.sys.Fs.remove(base)
+    assert !std.sys.Fs.exists(base)
+
+    assert std.sys.Process.exec_sh("true") == 0i32
+    assert std.sys.Process.exec_sh("exit 5") == 5i32
+    assert std.sys.Process.capture_sh("printf 'ok!'") == "ok!"
+
+    let buf: str = ""
+    buf.push_byte(65u8)
+    buf.push_byte(66u8)
+    assert buf == "AB"
+
+    let b: Bytes = std.bytes.from_str("hello-bytes")
+    let s: str = std.bytes.to_str(b.view_of())
+    assert s == "hello-bytes"
+
+    std.sys.Stdio.write_err("err-line\n")
+    std.sys.Stdio.write_out("out-line\n")
+    0i32
+}
+"#;
+        let unit = check_and_verify_sources("verify_stage0_host", &[(FileId(0), src)])
+            .expect("verify_stage0_host must typecheck & verify MIR");
+        let ir = emit_ir::IrEmitter::new(&unit.typed, emit_ir::TargetKind::NativeHost)
+            .emit_module(&unit.mir, false);
+        assert!(
+            ir.contains("call void @ferro_rt_init_args(i32 %argc, ptr %argv)"),
+            "emit_native_entry_main must call ferro_rt_init_args(argc, argv)"
+        );
+
+        let bin_path = std::env::temp_dir()
+            .join(format!("ferro_stage0_host_test_{}", std::process::id()));
+        emit_native_executable(&unit, &bin_path, OptLevel::O0, false)
+            .expect("stage0 native compile must succeed");
+
+        let output = Command::new(&bin_path)
+            .args(["--hello", "world"])
+            .output()
+            .expect("must execute compiled stage0 host binary");
+        let _ = fs::remove_file(&bin_path);
+
+        assert!(
+            output.status.success(),
+            "stage0 host binary failed: status={:?} stdout={:?} stderr={:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "out-line\n");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "err-line\n");
+    }
+
+    #[test]
     fn compiles_and_executes_zero_import_freestanding_wasm32_in_node_v8() {
         // Freestanding WASM32 module with `[u8]` slice `(ptr, len)` ABI + zero imports + zero custom sections!
         let src = r#"

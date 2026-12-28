@@ -1475,6 +1475,81 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 });
                 return Operand::Unit;
             }
+            if (recv_path == "std.sys.Stdio" || recv_path == "Stdio") && mname == "write_err" && args.len() == 1 {
+                let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                self.push_stmt(MirStmt::Call {
+                    dst: None,
+                    failable: None,
+                    callee: MirCallee::Intrinsic("stdio_write_err".to_owned()),
+                    args: arg_ops,
+                    span,
+                });
+                return Operand::Unit;
+            }
+            if recv_path == "std.sys.Env" {
+                let intr = match (mname.as_str(), args.len()) {
+                    ("argc", 0) => Some("env_argc"),
+                    ("arg", 1) => Some("env_arg"),
+                    ("var", 1) => Some("env_var"),
+                    ("cwd", 0) => Some("env_cwd"),
+                    _ => None,
+                };
+                if let Some(name) = intr {
+                    let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                    let dst = self.temp_local(ret_ty, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic(name.to_owned()),
+                        args: arg_ops,
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+            }
+            if recv_path == "std.sys.Fs" {
+                let intr = match (mname.as_str(), args.len()) {
+                    ("exists", 1) => Some("fs_exists"),
+                    ("is_dir", 1) => Some("fs_is_dir"),
+                    ("read_str", 1) => Some("fs_read_str"),
+                    ("write_str", 2) => Some("fs_write_str"),
+                    ("mkdir_all", 1) => Some("fs_mkdir_all"),
+                    ("remove", 1) => Some("fs_remove"),
+                    ("list_dir", 1) => Some("fs_list_dir"),
+                    _ => None,
+                };
+                if let Some(name) = intr {
+                    let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                    let dst = self.temp_local(ret_ty, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic(name.to_owned()),
+                        args: arg_ops,
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+            }
+            if recv_path == "std.sys.Process" {
+                let intr = match (mname.as_str(), args.len()) {
+                    ("exec_sh", 1) => Some("process_exec_sh"),
+                    ("capture_sh", 1) => Some("process_capture_sh"),
+                    _ => None,
+                };
+                if let Some(name) = intr {
+                    let arg_ops: Vec<Operand> = args.iter().map(|a| self.lower_expr(a.expr)).collect();
+                    let dst = self.temp_local(ret_ty, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic(name.to_owned()),
+                        args: arg_ops,
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+            }
             if recv_path == "std.u64" && mname == "popcount" && args.len() == 1 {
                 let arg0 = self.lower_expr(args[0].expr);
                 let dst = self.temp_local(TypeTable::U64, span);
@@ -1648,7 +1723,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         // Place-addressed container & 24B SSO `str` methods (zero unnecessary copies; mutates receiver in-place!)
         match (&recv_ty_kind, mname.as_str()) {
-            (Ty::Str, "push" | "push_u64" | "clear" | "byte" | "hash_fast") => {
+            (Ty::Str, "push" | "push_byte" | "push_u64" | "clear" | "byte" | "hash_fast") => {
                 let rp = self.lower_to_place(receiver);
                 let mut call_args = vec![Operand::MutAddr(rp)];
                 for a in args {
@@ -1656,6 +1731,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
                 let intr = match mname.as_str() {
                     "push" => "str_push_str",
+                    "push_byte" => "str_push_byte",
                     "push_u64" => "str_push_u64",
                     "clear" => "str_clear",
                     "hash_fast" => "str_hash_fast",

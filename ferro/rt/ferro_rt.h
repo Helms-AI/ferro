@@ -118,4 +118,22 @@ void ferro_rt_str_join_into(void *bytes_slot, const FerroStr *parts, uint64_t np
 void ferro_rt_blake3(const uint8_t *data, uint64_t len, uint8_t out32[32]);
 void ferro_rt_sha256(const uint8_t *data, uint64_t len, uint8_t out32[32]);
 
+void ferro_rt_init_args(int argc, char **argv);
+uint64_t ferro_rt_env_argc(void);
+void ferro_rt_env_arg(FerroStr *out, uint64_t idx);
+void ferro_rt_env_var(FerroStr *out, const FerroStr *name);
+void ferro_rt_env_cwd(FerroStr *out);
+void ferro_rt_write_stderr(const FerroStr *s);
+bool ferro_rt_fs_exists(const FerroStr *path);
+bool ferro_rt_fs_is_dir(const FerroStr *path);
+void ferro_rt_fs_read_str(FerroStr *out, const FerroStr *path);
+bool ferro_rt_fs_write_str(const FerroStr *path, const FerroStr *content);
+bool ferro_rt_fs_mkdir_all(const FerroStr *path);
+bool ferro_rt_fs_remove(const FerroStr *path);
+void ferro_rt_fs_list_dir(FerroStr *out, const FerroStr *path);
+int32_t ferro_rt_process_exec_sh(const FerroStr *cmd);
+void ferro_rt_process_capture_sh(FerroStr *out, const FerroStr *cmd);
+void ferro_rt_str_push_byte(FerroStr *dst, uint8_t b);
+void ferro_rt_bytes_to_str(FerroStr *out, const uint8_t *ptr, uint64_t len);
+
 #endif

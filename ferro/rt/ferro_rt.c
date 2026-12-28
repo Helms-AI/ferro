@@ -7,7 +7,9 @@
 #endif
 #include "ferro_rt.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <locale.h>
 #ifdef __APPLE__
 #include <pthread/qos.h>
@@ -20,6 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__aarch64__)
@@ -2293,4 +2297,238 @@ slow_join:;
         if (plen > 0U) { memcpy(dst + pos, psso ? (const uint8_t *)pi : pi->ptr, plen); pos += plen; }
     }
     b->len = (int64_t)pos;
+}
+
+// ── 7. Stage-0 Host Intrinsics (Env, Stdio, Fs, Process, Str/Bytes) ─────────────────────
+static int g_ferro_argc = 0;
+static char **g_ferro_argv = NULL;
+
+static char *ferro_str_to_cstr(const FerroStr *s, char *stack_buf, size_t stack_cap) {
+    size_t n = ferro_str_len(s);
+    char *dst = (n + 1U <= stack_cap) ? stack_buf : (char *)malloc(n + 1U);
+    if (!dst) return NULL;
+    if (n > 0U) memcpy(dst, ferro_str_data(s), n);
+    dst[n] = '\0';
+    return dst;
+}
+
+static int ferro_cmp_cstr_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+void ferro_rt_init_args(int argc, char **argv) {
+    g_ferro_argc = argc > 0 ? argc : 0;
+    g_ferro_argv = argv;
+}
+
+uint64_t ferro_rt_env_argc(void) {
+    return g_ferro_argc > 0 ? (uint64_t)g_ferro_argc : 0ULL;
+}
+
+void ferro_rt_env_arg(FerroStr *out, uint64_t idx) {
+    if (g_ferro_argv && idx < (uint64_t)g_ferro_argc && g_ferro_argv[idx]) {
+        const char *a = g_ferro_argv[idx];
+        *out = ferro_str_from_bytes((const uint8_t *)a, strlen(a));
+        return;
+    }
+    *out = ferro_str_from_bytes(NULL, 0);
+}
+
+void ferro_rt_env_var(FerroStr *out, const FerroStr *name) {
+    char sbuf[256];
+    char *cname = ferro_str_to_cstr(name, sbuf, sizeof(sbuf));
+    if (!cname) { *out = ferro_str_from_bytes(NULL, 0); return; }
+    const char *val = getenv(cname);
+    if (cname != sbuf) free(cname);
+    if (val) *out = ferro_str_from_bytes((const uint8_t *)val, strlen(val));
+    else *out = ferro_str_from_bytes(NULL, 0);
+}
+
+void ferro_rt_env_cwd(FerroStr *out) {
+    char buf[4096];
+    if (getcwd(buf, sizeof(buf))) {
+        *out = ferro_str_from_bytes((const uint8_t *)buf, strlen(buf));
+    } else {
+        *out = ferro_str_from_bytes(NULL, 0);
+    }
+}
+
+void ferro_rt_write_stderr(const FerroStr *s) {
+    size_t n = ferro_str_len(s);
+    if (n > 0U) { ssize_t _ = write(2, ferro_str_data(s), n); (void)_; }
+}
+
+bool ferro_rt_fs_exists(const FerroStr *path) {
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return false;
+    struct stat st;
+    bool ok = (stat(cpath, &st) == 0);
+    if (cpath != sbuf) free(cpath);
+    return ok;
+}
+
+bool ferro_rt_fs_is_dir(const FerroStr *path) {
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return false;
+    struct stat st;
+    bool ok = (stat(cpath, &st) == 0) && S_ISDIR(st.st_mode);
+    if (cpath != sbuf) free(cpath);
+    return ok;
+}
+
+void ferro_rt_fs_read_str(FerroStr *out, const FerroStr *path) {
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) { *out = ferro_str_from_bytes(NULL, 0); return; }
+    FILE *f = fopen(cpath, "rb");
+    if (cpath != sbuf) free(cpath);
+    if (!f) { *out = ferro_str_from_bytes(NULL, 0); return; }
+    *out = ferro_str_from_bytes(NULL, 0);
+    uint8_t chunk[8192];
+    size_t rd;
+    while ((rd = fread(chunk, 1, sizeof(chunk), f)) > 0U) {
+        ferro_str_push_bytes(out, chunk, rd);
+    }
+    fclose(f);
+}
+
+bool ferro_rt_fs_write_str(const FerroStr *path, const FerroStr *content) {
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return false;
+    FILE *f = fopen(cpath, "wb");
+    if (cpath != sbuf) free(cpath);
+    if (!f) return false;
+    size_t n = ferro_str_len(content);
+    bool ok = true;
+    if (n > 0U) {
+        ok = (fwrite(ferro_str_data(content), 1, n, f) == n);
+    }
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+
+bool ferro_rt_fs_mkdir_all(const FerroStr *path) {
+    size_t plen = ferro_str_len(path);
+    if (plen == 0U) return false;
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return false;
+    bool ok = true;
+    for (char *p = cpath + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(cpath, 0755) != 0) {
+                if (errno != EEXIST) { ok = false; break; }
+                struct stat st;
+                if (stat(cpath, &st) != 0 || !S_ISDIR(st.st_mode)) { ok = false; break; }
+            }
+            *p = '/';
+        }
+    }
+    if (ok && mkdir(cpath, 0755) != 0) {
+        if (errno != EEXIST) {
+            ok = false;
+        } else {
+            struct stat st;
+            ok = (stat(cpath, &st) == 0 && S_ISDIR(st.st_mode));
+        }
+    }
+    if (cpath != sbuf) free(cpath);
+    return ok;
+}
+
+bool ferro_rt_fs_remove(const FerroStr *path) {
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return false;
+    int rc = unlink(cpath);
+    if (rc != 0 && (errno == EISDIR || errno == EPERM)) {
+        rc = rmdir(cpath);
+    }
+    if (cpath != sbuf) free(cpath);
+    return rc == 0;
+}
+
+void ferro_rt_fs_list_dir(FerroStr *out, const FerroStr *path) {
+    *out = ferro_str_from_bytes(NULL, 0);
+    char sbuf[1024];
+    char *cpath = ferro_str_to_cstr(path, sbuf, sizeof(sbuf));
+    if (!cpath) return;
+    DIR *dir = opendir(cpath);
+    if (cpath != sbuf) free(cpath);
+    if (!dir) return;
+    char **names = NULL;
+    size_t count = 0U, cap = 0U;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (count == cap) {
+            size_t ncap = cap == 0U ? 32U : cap * 2U;
+            char **next = (char **)realloc(names, ncap * sizeof(char *));
+            if (!next) break;
+            names = next;
+            cap = ncap;
+        }
+        size_t nl = strlen(ent->d_name);
+        char *copy = (char *)malloc(nl + 1U);
+        if (!copy) break;
+        memcpy(copy, ent->d_name, nl + 1U);
+        names[count++] = copy;
+    }
+    closedir(dir);
+    if (count > 1U) qsort(names, count, sizeof(char *), ferro_cmp_cstr_ptr);
+    for (size_t i = 0U; i < count; i++) {
+        if (i > 0U) {
+            uint8_t nl = '\n';
+            ferro_str_push_bytes(out, &nl, 1U);
+        }
+        ferro_str_push_bytes(out, (const uint8_t *)names[i], strlen(names[i]));
+        free(names[i]);
+    }
+    free(names);
+}
+
+int32_t ferro_rt_process_exec_sh(const FerroStr *cmd) {
+    char sbuf[1024];
+    char *ccmd = ferro_str_to_cstr(cmd, sbuf, sizeof(sbuf));
+    if (!ccmd) return -1;
+    int status = system(ccmd);
+    if (ccmd != sbuf) free(ccmd);
+    if (status == -1) return -1;
+    if (WIFEXITED(status)) return (int32_t)WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return (int32_t)(128 + WTERMSIG(status));
+    return -1;
+}
+
+void ferro_rt_process_capture_sh(FerroStr *out, const FerroStr *cmd) {
+    *out = ferro_str_from_bytes(NULL, 0);
+    char sbuf[1024];
+    char *ccmd = ferro_str_to_cstr(cmd, sbuf, sizeof(sbuf));
+    if (!ccmd) return;
+    FILE *fp = popen(ccmd, "r");
+    if (ccmd != sbuf) free(ccmd);
+    if (!fp) return;
+    uint8_t chunk[4096];
+    size_t rd;
+    while ((rd = fread(chunk, 1, sizeof(chunk), fp)) > 0U) {
+        ferro_str_push_bytes(out, chunk, rd);
+    }
+    pclose(fp);
+}
+
+void ferro_rt_str_push_byte(FerroStr *dst, uint8_t b) {
+    if (__builtin_expect(dst->cap > 0 && dst->len < dst->cap, 1)) {
+        dst->ptr[dst->len++] = b;
+        return;
+    }
+    ferro_str_push_bytes(dst, &b, 1U);
+}
+
+void ferro_rt_bytes_to_str(FerroStr *out, const uint8_t *ptr, uint64_t len) {
+    *out = ferro_str_from_bytes(ptr, (size_t)len);
 }

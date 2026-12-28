@@ -206,6 +206,94 @@ static void test_swar_varint_roundtrip(void) {
     ferro_rt_vec_drop(&b, 1);
 }
 
+static void test_stage0_host_intrinsics(void) {
+    char *fake_argv[] = { "ferro_rt_tests", "--flag", "val" };
+    ferro_rt_init_args(3, fake_argv);
+    assert(ferro_rt_env_argc() == 3ULL);
+    FerroStr a1 = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_arg(&a1, 1);
+    assert(ferro_str_len(&a1) == 6 && memcmp(ferro_str_data(&a1), "--flag", 6) == 0);
+    FerroStr a_oob = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_arg(&a_oob, 99);
+    assert(ferro_str_len(&a_oob) == 0);
+    ferro_str_drop(&a1);
+    ferro_str_drop(&a_oob);
+
+    FerroStr env_name = ferro_str_from_static((const uint8_t *)"PATH", 4);
+    FerroStr env_val = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_var(&env_val, &env_name);
+    assert(ferro_str_len(&env_val) > 0);
+    ferro_str_drop(&env_val);
+
+    FerroStr missing_name = ferro_str_from_static((const uint8_t *)"FERRO_DEFINITELY_UNSET_987654", 29);
+    FerroStr missing_val = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_var(&missing_val, &missing_name);
+    assert(ferro_str_len(&missing_val) == 0);
+    ferro_str_drop(&missing_val);
+
+    FerroStr cwd = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_env_cwd(&cwd);
+    assert(ferro_str_len(&cwd) > 0);
+    ferro_str_drop(&cwd);
+
+    FerroStr base = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_test", 21);
+    FerroStr nested = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_test/a/b", 25);
+    FerroStr f_b = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_test/b.txt", 27);
+    FerroStr f_a = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_test/a.txt", 27);
+    FerroStr content = ferro_str_from_static((const uint8_t *)"hello stage0", 12);
+
+    assert(ferro_rt_fs_mkdir_all(&nested));
+    assert(ferro_rt_fs_exists(&nested));
+    assert(ferro_rt_fs_is_dir(&nested));
+    assert(ferro_rt_fs_write_str(&f_b, &content));
+    assert(ferro_rt_fs_write_str(&f_a, &content));
+    assert(ferro_rt_fs_exists(&f_a));
+    assert(!ferro_rt_fs_is_dir(&f_a));
+
+    FerroStr read_back = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_fs_read_str(&read_back, &f_a);
+    assert(ferro_str_eq(&read_back, &content));
+    ferro_str_drop(&read_back);
+
+    FerroStr listed = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_fs_list_dir(&listed, &base);
+    FerroStr want_list = ferro_str_from_static((const uint8_t *)"a\na.txt\nb.txt", 13);
+    assert(ferro_str_eq(&listed, &want_list));
+    ferro_str_drop(&listed);
+
+    assert(ferro_rt_fs_remove(&f_a));
+    assert(ferro_rt_fs_remove(&f_b));
+    assert(ferro_rt_fs_remove(&nested));
+    FerroStr mid = ferro_str_from_static((const uint8_t *)"/tmp/ferro_rt_s0_test/a", 23);
+    assert(ferro_rt_fs_remove(&mid));
+    assert(ferro_rt_fs_remove(&base));
+    assert(!ferro_rt_fs_exists(&base));
+
+    FerroStr cmd_ok = ferro_str_from_static((const uint8_t *)"true", 4);
+    FerroStr cmd_fail = ferro_str_from_static((const uint8_t *)"exit 7", 6);
+    assert(ferro_rt_process_exec_sh(&cmd_ok) == 0);
+    assert(ferro_rt_process_exec_sh(&cmd_fail) == 7);
+
+    FerroStr cmd_echo = ferro_str_from_static((const uint8_t *)"printf 'abc'", 12);
+    FerroStr cap = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_process_capture_sh(&cap, &cmd_echo);
+    assert(ferro_str_len(&cap) == 3 && memcmp(ferro_str_data(&cap), "abc", 3) == 0);
+    ferro_str_drop(&cap);
+
+    FerroStr pb = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_str_push_byte(&pb, 'X');
+    ferro_rt_str_push_byte(&pb, 'Y');
+    assert(ferro_str_len(&pb) == 2 && memcmp(ferro_str_data(&pb), "XY", 2) == 0);
+    for (int i = 0; i < 30; i++) ferro_rt_str_push_byte(&pb, 'Z');
+    assert(ferro_str_len(&pb) == 32);
+    ferro_str_drop(&pb);
+
+    FerroStr bts = ferro_str_from_bytes(NULL, 0);
+    ferro_rt_bytes_to_str(&bts, (const uint8_t *)"slice", 5);
+    assert(ferro_str_len(&bts) == 5 && memcmp(ferro_str_data(&bts), "slice", 5) == 0);
+    ferro_str_drop(&bts);
+}
+
 int main(void) {
     ferro_rt_init();
     test_buf_guard_and_box_niche();
@@ -215,6 +303,7 @@ int main(void) {
     test_traps_and_telemetry();
     test_f64_shortest_roundtrip_100k_golden();
     test_swar_varint_roundtrip();
+    test_stage0_host_intrinsics();
     ferro_pool_shutdown();
     printf("ferro_rt_tests: ALL PASSED (mimalloc=%d, peak_rss=%llu)\n",
            ferro_rt_using_mimalloc() ? 1 : 0,

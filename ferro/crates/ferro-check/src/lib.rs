@@ -1409,6 +1409,11 @@ impl<'a> TypeChecker<'a> {
                         let b_def = self.index.prelude["Bytes"];
                         return self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
                     }
+                    "to_str" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
                     "load_u64_le" if args.len() == 2 => {
                         let a0 = self.check_expr(args[0].expr, Some(u8_slice));
                         let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
@@ -1475,6 +1480,65 @@ impl<'a> TypeChecker<'a> {
                     _ => {}
                 }
             }
+            if svc_name == "std.sys.Env" {
+                match mname.as_str() {
+                    "argc" if args.is_empty() => return TypeTable::U64,
+                    "arg" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::U64));
+                        self.expect_unify(TypeTable::U64, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
+                    "var" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
+                    "cwd" if args.is_empty() => return TypeTable::STR,
+                    _ => {}
+                }
+            }
+            if svc_name == "std.sys.Stdio" && mname == "write_err" && args.len() == 1 {
+                let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                return TypeTable::UNIT;
+            }
+            if svc_name == "std.sys.Fs" {
+                match mname.as_str() {
+                    "exists" | "is_dir" | "mkdir_all" | "remove" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::BOOL;
+                    }
+                    "read_str" | "list_dir" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
+                    "write_str" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::STR, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::BOOL;
+                    }
+                    _ => {}
+                }
+            }
+            if svc_name == "std.sys.Process" {
+                match mname.as_str() {
+                    "exec_sh" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::I32;
+                    }
+                    "capture_sh" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                        self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(svc) = self.prog.services.get(&svc_name).cloned() {
                 self.require_service(&svc_name, span);
                 if let Some(layer_name) = self.lookup_provided_layer(&svc_name) {
@@ -1530,6 +1594,7 @@ impl<'a> TypeChecker<'a> {
                 (Ty::Nominal { name, .. }, "byte" | "truncate" | "reserve", 0) if name == "Bytes" => Some(TypeTable::U64),
                 (Ty::Nominal { name, .. }, "push_u64", 0) if name == "Bytes" => Some(TypeTable::U64),
                 (Ty::Str, "byte" | "push_u64", 0) => Some(TypeTable::U64),
+                (Ty::Str, "push_byte", 0) => Some(TypeTable::U8),
                 (Ty::Str, "push", 0) => Some(TypeTable::STR),
                 (t, "wrapping_add" | "wrapping_sub" | "wrapping_mul", 0) if t.is_int() => Some(rr),
                 _ => None,
@@ -1564,7 +1629,7 @@ impl<'a> TypeChecker<'a> {
             }
             (Ty::Str, "byte") => TypeTable::U8,
             (Ty::Str, "hash_fast") => TypeTable::U64,
-            (Ty::Str, "push" | "push_u64" | "clear") => TypeTable::UNIT,
+            (Ty::Str, "push" | "push_byte" | "push_u64" | "clear") => TypeTable::UNIT,
             (Ty::Slice { .. }, "sort_u64") => TypeTable::UNIT,
             (Ty::Str, "trim" | "replace") => TypeTable::STR,
             (Ty::Str, "split" | "lines") => {

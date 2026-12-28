@@ -299,6 +299,23 @@ declare void @ferro_rt_bytes_push_slice(ptr, ptr, i64)
 declare i1 @ferro_rt_validate_utf8(ptr, i64)
 declare void @ferro_rt_blake3(ptr, i64, ptr)
 declare void @ferro_rt_sha256(ptr, i64, ptr)
+declare void @ferro_rt_init_args(i32, ptr)
+declare i64 @ferro_rt_env_argc()
+declare void @ferro_rt_env_arg(ptr, i64)
+declare void @ferro_rt_env_var(ptr, ptr)
+declare void @ferro_rt_env_cwd(ptr)
+declare void @ferro_rt_write_stderr(ptr)
+declare i1 @ferro_rt_fs_exists(ptr)
+declare i1 @ferro_rt_fs_is_dir(ptr)
+declare void @ferro_rt_fs_read_str(ptr, ptr)
+declare i1 @ferro_rt_fs_write_str(ptr, ptr)
+declare i1 @ferro_rt_fs_mkdir_all(ptr)
+declare i1 @ferro_rt_fs_remove(ptr)
+declare void @ferro_rt_fs_list_dir(ptr, ptr)
+declare i32 @ferro_rt_process_exec_sh(ptr)
+declare void @ferro_rt_process_capture_sh(ptr, ptr)
+declare void @ferro_rt_str_push_byte(ptr, i8)
+declare void @ferro_rt_bytes_to_str(ptr, ptr, i64)
 
 @__ferro_arena_buf = internal global ptr null, align 8
 @__ferro_arena_off = internal global i64 0, align 8
@@ -611,6 +628,91 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                     "stdio_write_out" if !args.is_empty() && self.target == TargetKind::NativeHost => {
                         let sp = self.operand_as_str_ptr(func, &args[0], 0);
                         self.ir(format_args!("  call void @ferro_rt_write_stdout(ptr {sp})"));
+                    }
+                    "stdio_write_err" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        let sp = self.operand_as_str_ptr(func, &args[0], 0);
+                        self.ir(format_args!("  call void @ferro_rt_write_stderr(ptr {sp})"));
+                    }
+                    "env_argc" if args.is_empty() && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_env_argc()\n  store i64 {r}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "env_arg" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let idx = self.emit_operand(func, &args[0], TypeTable::U64);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_env_arg(ptr {dp}, i64 {idx})"));
+                        }
+                    }
+                    "env_var" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let np = self.operand_as_str_ptr(func, &args[0], 0);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_env_var(ptr {dp}, ptr {np})"));
+                        }
+                    }
+                    "env_cwd" if args.is_empty() && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_env_cwd(ptr {dp})"));
+                        }
+                    }
+                    "fs_exists" | "fs_is_dir" | "fs_mkdir_all" | "fs_remove" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let pp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            let fn_sym = match name.as_str() {
+                                "fs_exists" => "@ferro_rt_fs_exists",
+                                "fs_is_dir" => "@ferro_rt_fs_is_dir",
+                                "fs_mkdir_all" => "@ferro_rt_fs_mkdir_all",
+                                _ => "@ferro_rt_fs_remove",
+                            };
+                            self.ir(format_args!("  {r} = call i1 {fn_sym}(ptr {pp})\n  store i1 {r}, ptr {dp}, align 1"));
+                        }
+                    }
+                    "fs_read_str" | "fs_list_dir" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let pp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let dp = self.emit_place_addr(func, d);
+                            let fn_sym = if name == "fs_read_str" { "@ferro_rt_fs_read_str" } else { "@ferro_rt_fs_list_dir" };
+                            self.ir(format_args!("  call void {fn_sym}(ptr {dp}, ptr {pp})"));
+                        }
+                    }
+                    "fs_write_str" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let pp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let cp = self.operand_as_str_ptr(func, &args[1], 1);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i1 @ferro_rt_fs_write_str(ptr {pp}, ptr {cp})\n  store i1 {r}, ptr {dp}, align 1"));
+                        }
+                    }
+                    "process_exec_sh" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let cp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i32 @ferro_rt_process_exec_sh(ptr {cp})\n  store i32 {r}, ptr {dp}, align 4"));
+                        }
+                    }
+                    "process_capture_sh" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let cp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_process_capture_sh(ptr {dp}, ptr {cp})"));
+                        }
+                    }
+                    "str_push_byte" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let dp = self.operand_as_str_ptr(func, &args[0], 0);
+                        let bv = self.emit_operand(func, &args[1], TypeTable::U8);
+                        self.ir(format_args!("  call void @ferro_rt_str_push_byte(ptr {dp}, i8 {bv})"));
+                    }
+                    "bytes_to_str" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (bp, bl) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_bytes_to_str(ptr {dp}, ptr {bp}, i64 {bl})"));
+                        }
                     }
                     "str_push_str" if args.len() == 2 && self.target == TargetKind::NativeHost => {
                         let dp = self.operand_as_str_ptr(func, &args[0], 0);
@@ -1687,10 +1789,13 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
     fn emit_native_entry_main(&mut self, user_main_ret: TyId) {
         let rl = layout_of(self.typed, user_main_ret, self.width);
         self.ir(format_args!("define i32 @main(i32 %argc, ptr %argv) #0 {{\nentry:"));
+        self.ir(format_args!("  call void @ferro_rt_init_args(i32 %argc, ptr %argv)"));
         if user_main_ret == TypeTable::UNIT || rl.llvm_ty == "void" {
             self.ir(format_args!("  call void @ferro_user_main()\n  ret i32 0\n}}"));
-        } else if rl.llvm_ty == "i8" {
-            self.ir(format_args!("  %rc8 = call i8 @ferro_user_main()\n  %rc32 = zext i8 %rc8 to i32\n  ret i32 %rc32\n}}"));
+        } else if rl.llvm_ty == "i32" {
+            self.ir(format_args!("  %rc = call i32 @ferro_user_main()\n  ret i32 %rc\n}}"));
+        } else if rl.llvm_ty == "i8" || rl.llvm_ty == "i16" {
+            self.ir(format_args!("  %rc = call {} @ferro_user_main()\n  %rc32 = zext {} %rc to i32\n  ret i32 %rc32\n}}", rl.llvm_ty, rl.llvm_ty));
         } else {
             self.ir(format_args!("  %rc = call {} @ferro_user_main()\n  %rc32 = trunc {} %rc to i32\n  ret i32 %rc32\n}}", rl.llvm_ty, rl.llvm_ty));
         }
@@ -1699,6 +1804,7 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
 
     fn emit_native_test_main(&mut self, tests: &[String]) {
         self.ir(format_args!("define i32 @main(i32 %argc, ptr %argv) #0 {{\nentry:"));
+        self.ir(format_args!("  call void @ferro_rt_init_args(i32 %argc, ptr %argv)"));
         for t in tests {
             self.ir(format_args!("  call void @{t}()"));
         }
