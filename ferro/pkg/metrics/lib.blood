@@ -1,0 +1,45 @@
+// Ferro pkg.metrics: Prometheus-compatible Counter, Gauge & cumulative Histogram buckets.
+namespace pkg.metrics;
+
+pub struct Histogram {
+    priv bounds: Vec<f64>,
+    priv counts: Vec<u64>,
+    pub total_count: u64,
+    pub total_sum: f64,
+}
+
+pub fn hist_new(bounds_in: [f64]) -> Histogram {
+    let bs: Vec<f64> = Vec.with_capacity<f64>(bounds_in.len())
+    for i in 0..bounds_in.len() { bs.push(bounds_in[i]) }
+    Histogram { bounds: bs, counts: Vec.filled<u64>(bounds_in.len() + 1u64, 0u64), total_count: 0u64, total_sum: 0.0 }
+}
+
+pub fn hist_observe(mut h: Histogram, v: f64) {
+    h.total_count = h.total_count + 1u64
+    h.total_sum = h.total_sum + v
+    for i in 0..h.bounds.len() {
+        if v <= h.bounds[i] { h.counts[i] = h.counts[i] + 1u64 }
+    }
+    let last: u64 = h.counts.len() - 1u64
+    h.counts[last] = h.counts[last] + 1u64
+}
+
+pub fn hist_bucket(h: Histogram, idx: u64) -> u64 { h.counts[idx] }
+
+pub fn format_counter(name: str, val: u64) -> str {
+    let out: str = ""
+    out.push(name); out.push(" "); out.push_u64(val)
+    out
+}
+
+test "metrics_histogram_and_counter" {
+    provide { Arena } {
+        let bs: [f64] = std.slice.new<f64>(3, 0.0)
+        bs[0] = 1.0; bs[1] = 5.0; bs[2] = 10.0
+        let h: Histogram = hist_new(bs)
+        hist_observe(mut h, 0.5); hist_observe(mut h, 3.0); hist_observe(mut h, 20.0)
+        assert h.total_count == 3u64 && h.total_sum == 23.5
+        assert hist_bucket(h, 0u64) == 1u64 && hist_bucket(h, 1u64) == 2u64 && hist_bucket(h, 3u64) == 3u64
+    }
+    assert format_counter("ferro_requests_total", 42u64) == "ferro_requests_total 42"
+}

@@ -1,0 +1,40 @@
+// Ferro pkg.mermaid: Mermaid flowchart header classifier & directed edge arrow scanner.
+namespace pkg.mermaid;
+
+pub const DIR_UNKNOWN: u8 = 0u8
+pub const DIR_TD: u8 = 1u8
+pub const DIR_LR: u8 = 2u8
+
+pub fn detect_flowchart_dir(src: [u8]) -> u8 {
+    let td: Bytes = std.bytes.from_str("flowchart TD")
+    let lr: Bytes = std.bytes.from_str("flowchart LR")
+    if src.len() >= td.len() {
+        let is_td: bool = true
+        for i in 0..td.len() { if src[i] != td.byte(i) { is_td = false; break } }
+        if is_td { return DIR_TD }
+        let is_lr: bool = true
+        for i in 0..lr.len() { if src[i] != lr.byte(i) { is_lr = false; break } }
+        if is_lr { return DIR_LR }
+    }
+    DIR_UNKNOWN
+}
+
+pub fn count_arrows(src: [u8]) -> u64 {
+    let n: u64 = src.len()
+    let c: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        if src[i] == 45u8 && src[i + 1u64] == 45u8 && src[i + 2u64] == 62u8 {
+            c = c + 1u64
+            i = i + 3u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    c
+}
+
+test "mermaid_flowchart_parse" {
+    let diag: Bytes = std.bytes.from_str("flowchart LR\n  A --> B\n  B --> C\n  A --> C\n")
+    assert detect_flowchart_dir(diag.view_of()) == DIR_LR && count_arrows(diag.view_of()) == 3u64
+}

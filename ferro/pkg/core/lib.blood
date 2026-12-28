@@ -1,0 +1,49 @@
+// Ferro pkg.core: SemVer 2.0 parsing, comparison & caret compatibility matching.
+namespace pkg.core;
+
+@derive(Copy)
+pub struct SemVer { pub major: u64, pub minor: u64, pub patch: u64 }
+
+pub fn parse_semver(s: str) -> SemVer fails { Malformed } {
+    let n: u64 = s.len()
+    let parts: [u64; 3] = [0u64; 3]
+    let part: u64 = 0u64
+    let digits: u64 = 0u64
+    for i in 0..n {
+        let c: u8 = s.byte(i)
+        if c == 46u8 {
+            if digits == 0u64 || part >= 2u64 { fail Malformed {} }
+            part = part + 1u64
+            digits = 0u64
+        } else if c >= 48u8 && c <= 57u8 {
+            parts[part] = parts[part] * 10u64 + (c - 48u8).to_u64()
+            digits = digits + 1u64
+        } else {
+            fail Malformed {}
+        }
+    }
+    if part != 2u64 || digits == 0u64 { fail Malformed {} }
+    SemVer { major: parts[0], minor: parts[1], patch: parts[2] }
+}
+
+pub fn semver_cmp(a: SemVer, b: SemVer) -> i64 {
+    if a.major != b.major { return if a.major < b.major { -1i64 } else { 1i64 } }
+    if a.minor != b.minor { return if a.minor < b.minor { -1i64 } else { 1i64 } }
+    if a.patch != b.patch { return if a.patch < b.patch { -1i64 } else { 1i64 } }
+    0i64
+}
+
+pub fn semver_caret_matches(req: SemVer, cand: SemVer) -> bool {
+    if semver_cmp(cand, req) < 0i64 { return false }
+    if req.major > 0u64 { cand.major == req.major }
+    else if req.minor > 0u64 { cand.major == 0u64 && cand.minor == req.minor }
+    else { cand.major == 0u64 && cand.minor == 0u64 && cand.patch == req.patch }
+}
+
+test "core_semver_parse_and_caret" {
+    let v1: SemVer = try { parse_semver("1.2.3")? } catch { _ => SemVer { major: 0, minor: 0, patch: 0 } }
+    let v2: SemVer = try { parse_semver("1.9.0")? } catch { _ => SemVer { major: 0, minor: 0, patch: 0 } }
+    let v3: SemVer = try { parse_semver("2.0.0")? } catch { _ => SemVer { major: 0, minor: 0, patch: 0 } }
+    assert v1.major == 1u64 && v1.minor == 2u64 && v1.patch == 3u64
+    assert semver_cmp(v1, v2) == -1i64 && semver_caret_matches(v1, v2) && !semver_caret_matches(v1, v3)
+}

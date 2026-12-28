@@ -1,0 +1,44 @@
+// Ferro pkg.md: CommonMark Markdown heading, fenced-code, list & link scanner.
+namespace pkg.md;
+
+pub fn atx_heading_level(line: [u8]) -> u64 {
+    let hashes: u64 = 0u64
+    while hashes < line.len() && hashes < 7u64 && line[hashes] == 35u8 { hashes = hashes + 1u64 }
+    if hashes >= 1u64 && hashes <= 6u64 && (hashes == line.len() || line[hashes] == 32u8) { hashes } else { 0u64 }
+}
+
+pub fn is_code_fence(line: [u8]) -> bool {
+    line.len() >= 3u64 && ((line[0] == 96u8 && line[1] == 96u8 && line[2] == 96u8)
+        || (line[0] == 126u8 && line[1] == 126u8 && line[2] == 126u8))
+}
+
+pub fn is_bullet_item(line: [u8]) -> bool {
+    line.len() >= 2u64 && (line[0] == 45u8 || line[0] == 42u8 || line[0] == 43u8) && line[1] == 32u8
+}
+
+pub fn count_inline_links(doc: [u8]) -> u64 {
+    let links: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = doc.len()
+    while i < n {
+        if doc[i] == 91u8 {
+            let j: u64 = i + 1u64
+            while j < n && doc[j] != 93u8 && doc[j] != 10u8 { j = j + 1u64 }
+            if j + 2u64 < n && doc[j] == 93u8 && doc[j + 1u64] == 40u8 {
+                let k: u64 = j + 2u64
+                while k < n && doc[k] != 41u8 && doc[k] != 10u8 { k = k + 1u64 }
+                if k < n && doc[k] == 41u8 { links = links + 1u64; i = k + 1u64; continue }
+            }
+        }
+        i = i + 1u64
+    }
+    links
+}
+
+test "md_commonmark_scanner" {
+    assert atx_heading_level(std.bytes.from_str("## Section").view_of()) == 2u64
+    assert atx_heading_level(std.bytes.from_str("#NoSpace").view_of()) == 0u64
+    assert is_code_fence(std.bytes.from_str("```blood").view_of()) && is_bullet_item(std.bytes.from_str("- item").view_of())
+    let doc: Bytes = std.bytes.from_str("See [Ferro](https://ferro.dev) and [Docs](https://ferro.dev/docs).")
+    assert count_inline_links(doc.view_of()) == 2u64
+}

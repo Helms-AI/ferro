@@ -1,0 +1,47 @@
+// Ferro pkg.arrow: Apache Arrow columnar validity bitmap & Int64 array analytics.
+namespace pkg.arrow;
+
+pub struct Int64Array {
+    priv valid: Vec<u64>,
+    priv values: Vec<i64>,
+    priv count: u64,
+    priv nulls: u64,
+}
+
+pub fn i64_array_new(cap: u64) -> Int64Array {
+    let words: u64 = (cap + 63u64) >> 6u64
+    Int64Array { valid: Vec.filled<u64>(words, 0u64), values: Vec.with_capacity<i64>(cap), count: 0u64, nulls: 0u64 }
+}
+
+pub fn i64_push(mut a: Int64Array, v: i64, is_valid: bool) {
+    let idx: u64 = a.count
+    let w: u64 = idx >> 6u64
+    while a.valid.len() <= w { a.valid.push(0u64) }
+    if is_valid { a.valid[w] = a.valid[w] | (1u64 << (idx & 63u64)) } else { a.nulls = a.nulls + 1u64 }
+    a.values.push(v)
+    a.count = idx + 1u64
+}
+
+pub fn i64_is_valid(a: Int64Array, idx: u64) -> bool {
+    if idx >= a.count { return false }
+    ((a.valid[idx >> 6u64] >> (idx & 63u64)) & 1u64) != 0u64
+}
+
+pub fn i64_null_count(a: Int64Array) -> u64 { a.nulls }
+pub fn i64_len(a: Int64Array) -> u64 { a.count }
+
+pub fn i64_sum_valid(a: Int64Array) -> i64 {
+    let s: i64 = 0i64
+    for i in 0..a.count { if i64_is_valid(a, i) { s = s + a.values[i] } }
+    s
+}
+
+test "arrow_int64_validity_bitmap_and_sum" {
+    let arr: Int64Array = i64_array_new(16u64)
+    i64_push(mut arr, 10i64, true)
+    i64_push(mut arr, 999i64, false)
+    i64_push(mut arr, -3i64, true)
+    i64_push(mut arr, 25i64, true)
+    assert i64_len(arr) == 4u64 && i64_null_count(arr) == 1u64
+    assert i64_is_valid(arr, 0u64) && !i64_is_valid(arr, 1u64) && i64_sum_valid(arr) == 32i64
+}

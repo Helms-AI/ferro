@@ -1,0 +1,37 @@
+// Ferro pkg.gpu: compute workgroup dispatch geometry & std140 uniform buffer alignment.
+namespace pkg.gpu;
+
+@derive(Copy)
+pub struct Dispatch3D { pub x: u32, pub y: u32, pub z: u32 }
+
+pub fn div_ceil_u32(n: u32, d: u32) -> u32 requires d > 0u32 {
+    let q: u32 = n / d
+    if n % d == 0u32 { q } else { q + 1u32 }
+}
+
+pub fn dispatch_1d(total: u32, workgroup_x: u32) -> Dispatch3D requires workgroup_x > 0u32 {
+    Dispatch3D { x: div_ceil_u32(total, workgroup_x), y: 1u32, z: 1u32 }
+}
+
+pub fn dispatch_2d(w: u32, h: u32, tgx: u32, tgy: u32) -> Dispatch3D requires tgx > 0u32 && tgy > 0u32 {
+    Dispatch3D { x: div_ceil_u32(w, tgx), y: div_ceil_u32(h, tgy), z: 1u32 }
+}
+
+pub fn total_invocations(d: Dispatch3D, tgx: u32, tgy: u32, tgz: u32) -> u64 {
+    (d.x.to_u64() * tgx.to_u64()) * (d.y.to_u64() * tgy.to_u64()) * (d.z.to_u64() * tgz.to_u64())
+}
+
+@overflow(wrap)
+pub fn std140_align(offset: u64, elem_size: u64) -> u64 {
+    let align: u64 = if elem_size <= 4u64 { 4u64 } else if elem_size <= 8u64 { 8u64 } else { 16u64 }
+    let m: u64 = align - 1u64
+    (offset + m) & (0xffffffffffffffffu64 ^ m)
+}
+
+test "gpu_dispatch_and_std140" {
+    let d1: Dispatch3D = dispatch_1d(1000u32, 64u32)
+    assert d1.x == 16u32 && d1.y == 1u32 && total_invocations(d1, 64u32, 1u32, 1u32) == 1024u64
+    let d2: Dispatch3D = dispatch_2d(1920u32, 1080u32, 16u32, 16u32)
+    assert d2.x == 120u32 && d2.y == 68u32
+    assert std140_align(4u64, 16u64) == 16u64 && std140_align(16u64, 16u64) == 16u64
+}

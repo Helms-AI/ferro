@@ -1,0 +1,56 @@
+// Ferro pkg.decimal: exact base-10 fixed-point financial arithmetic (0.1 + 0.2 == 0.3).
+namespace pkg.decimal;
+
+@derive(Copy)
+pub struct Decimal { pub mantissa: i64, pub scale: u8 }
+
+fn pow10_i64(e: u8) -> i64 {
+    let p: i64 = 1i64
+    for _i in 0..e.to_u64() { p = p * 10i64 }
+    p
+}
+
+pub fn dec_new(mantissa: i64, scale: u8) -> Decimal { Decimal { mantissa: mantissa, scale: scale } }
+
+pub fn dec_rescale(d: Decimal, target_scale: u8) -> Decimal {
+    if d.scale == target_scale { return d }
+    if target_scale > d.scale {
+        Decimal { mantissa: d.mantissa * pow10_i64(target_scale - d.scale), scale: target_scale }
+    } else {
+        Decimal { mantissa: d.mantissa / pow10_i64(d.scale - target_scale), scale: target_scale }
+    }
+}
+
+pub fn dec_add(a: Decimal, b: Decimal) -> Decimal {
+    let s: u8 = if a.scale > b.scale { a.scale } else { b.scale }
+    let ra: Decimal = dec_rescale(a, s)
+    let rb: Decimal = dec_rescale(b, s)
+    Decimal { mantissa: ra.mantissa + rb.mantissa, scale: s }
+}
+
+pub fn dec_sub(a: Decimal, b: Decimal) -> Decimal {
+    let s: u8 = if a.scale > b.scale { a.scale } else { b.scale }
+    let ra: Decimal = dec_rescale(a, s)
+    let rb: Decimal = dec_rescale(b, s)
+    Decimal { mantissa: ra.mantissa - rb.mantissa, scale: s }
+}
+
+pub fn dec_mul(a: Decimal, b: Decimal) -> Decimal {
+    Decimal { mantissa: a.mantissa * b.mantissa, scale: a.scale + b.scale }
+}
+
+pub fn dec_eq(a: Decimal, b: Decimal) -> bool {
+    let s: u8 = if a.scale > b.scale { a.scale } else { b.scale }
+    dec_rescale(a, s).mantissa == dec_rescale(b, s).mantissa
+}
+
+test "decimal_exact_financial_math" {
+    let d01: Decimal = dec_new(1i64, 1u8)
+    let d02: Decimal = dec_new(2i64, 1u8)
+    let d03: Decimal = dec_new(30i64, 2u8)
+    assert dec_eq(dec_add(d01, d02), d03)
+    let price: Decimal = dec_new(1999i64, 2u8)
+    let qty: Decimal = dec_new(3i64, 0u8)
+    assert dec_eq(dec_mul(price, qty), dec_new(5997i64, 2u8))
+    assert dec_eq(dec_sub(d03, d01), d02)
+}

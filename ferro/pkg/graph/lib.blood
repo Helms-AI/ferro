@@ -1,0 +1,67 @@
+// Ferro pkg.graph: directed graph BFS shortest paths & Kahn topological sort / cycle detection.
+namespace pkg.graph;
+
+pub struct DiGraph {
+    pub num_nodes: u64,
+    priv edge_src: Vec<u64>,
+    priv edge_dst: Vec<u64>,
+}
+
+pub fn graph_new(n: u64) -> DiGraph {
+    DiGraph { num_nodes: n, edge_src: Vec.new<u64>(), edge_dst: Vec.new<u64>() }
+}
+
+pub fn add_edge(mut g: DiGraph, u: u64, v: u64) {
+    g.edge_src.push(u); g.edge_dst.push(v)
+}
+
+pub fn bfs_shortest_dist(g: DiGraph, start: u64, target: u64) -> u64 fails { NotFound } {
+    let inf: u64 = 18446744073709551615u64
+    let dist: Vec<u64> = Vec.filled<u64>(g.num_nodes, inf)
+    let q: Vec<u64> = Vec.with_capacity<u64>(g.num_nodes)
+    dist[start] = 0u64
+    q.push(start)
+    let head: u64 = 0u64
+    while head < q.len() {
+        let u: u64 = q[head]; head = head + 1u64
+        if u == target { return dist[u] }
+        for e in 0..g.edge_src.len() {
+            if g.edge_src[e] == u {
+                let v: u64 = g.edge_dst[e]
+                if dist[v] == inf {
+                    dist[v] = dist[u] + 1u64
+                    q.push(v)
+                }
+            }
+        }
+    }
+    fail NotFound {}
+}
+
+pub fn topo_sort_count(g: DiGraph) -> u64 {
+    let indeg: Vec<u64> = Vec.filled<u64>(g.num_nodes, 0u64)
+    for e in 0..g.edge_dst.len() { indeg[g.edge_dst[e]] = indeg[g.edge_dst[e]] + 1u64 }
+    let q: Vec<u64> = Vec.with_capacity<u64>(g.num_nodes)
+    for u in 0..g.num_nodes { if indeg[u] == 0u64 { q.push(u) } }
+    let head: u64 = 0u64
+    while head < q.len() {
+        let u: u64 = q[head]; head = head + 1u64
+        for e in 0..g.edge_src.len() {
+            if g.edge_src[e] == u {
+                let v: u64 = g.edge_dst[e]
+                indeg[v] = indeg[v] - 1u64
+                if indeg[v] == 0u64 { q.push(v) }
+            }
+        }
+    }
+    q.len()
+}
+
+test "graph_bfs_and_kahn_toposort" {
+    let g: DiGraph = graph_new(5u64)
+    add_edge(mut g, 0, 1); add_edge(mut g, 1, 2); add_edge(mut g, 0, 3); add_edge(mut g, 3, 4); add_edge(mut g, 2, 4)
+    assert (try { bfs_shortest_dist(g, 0u64, 4u64)? } catch { _ => 99u64 }) == 2u64
+    assert topo_sort_count(g) == 5u64
+    add_edge(mut g, 4, 1)
+    assert topo_sort_count(g) < 5u64
+}

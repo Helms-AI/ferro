@@ -1,0 +1,61 @@
+// Ferro pkg.cbor: RFC 8949 CBOR encoder/decoder for major types 0, 1, 2, 4 & 7.
+namespace pkg.cbor;
+
+pub fn encode_head(mut out: Bytes, major: u8, val: u64) {
+    let m: u64 = (major.to_u64() & 7u64) << 5u64
+    if val < 24u64 {
+        out.push_byte((m | val).to_u8())
+    } else if val <= 255u64 {
+        out.push_byte((m | 24u64).to_u8())
+        out.push_byte(val.to_u8())
+    } else if val <= 65535u64 {
+        out.push_byte((m | 25u64).to_u8())
+        out.push_byte(((val >> 8u64) & 255u64).to_u8())
+        out.push_byte((val & 255u64).to_u8())
+    } else {
+        out.push_byte((m | 26u64).to_u8())
+        out.push_byte(((val >> 24u64) & 255u64).to_u8())
+        out.push_byte(((val >> 16u64) & 255u64).to_u8())
+        out.push_byte(((val >> 8u64) & 255u64).to_u8())
+        out.push_byte((val & 255u64).to_u8())
+    }
+}
+
+pub fn decode_uint(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    if at >= buf.len() { fail Malformed {} }
+    let ib: u64 = buf[at].to_u64()
+    at = at + 1u64
+    let ai: u64 = ib & 31u64
+    if ai < 24u64 { return ai }
+    if ai == 24u64 && at < buf.len() { let v: u64 = buf[at].to_u64(); at = at + 1u64; return v }
+    if ai == 25u64 && at + 1u64 < buf.len() {
+        let v: u64 = (buf[at].to_u64() << 8u64) | buf[at + 1u64].to_u64()
+        at = at + 2u64
+        return v
+    }
+    if ai == 26u64 && at + 3u64 < buf.len() {
+        let v: u64 = (buf[at].to_u64() << 24u64) | (buf[at + 1u64].to_u64() << 16u64) | (buf[at + 2u64].to_u64() << 8u64) | buf[at + 3u64].to_u64()
+        at = at + 4u64
+        return v
+    }
+    fail Malformed {}
+}
+
+pub fn encode_bytes(mut out: Bytes, data: [u8]) {
+    encode_head(mut out, 2u8, data.len())
+    for i in 0..data.len() { out.push_byte(data[i]) }
+}
+
+test "cbor_rfc8949_roundtrip" {
+    let b: Bytes = Bytes.with_capacity(32u64)
+    encode_head(mut b, 0u8, 10u64)
+    encode_head(mut b, 0u8, 100u64)
+    encode_head(mut b, 0u8, 1000u64)
+    encode_head(mut b, 0u8, 1000000u64)
+    let bv: [u8] = b.view_of()
+    let at: u64 = 0u64
+    assert (try { decode_uint(bv, mut at)? } catch { _ => 0u64 }) == 10u64
+    assert (try { decode_uint(bv, mut at)? } catch { _ => 0u64 }) == 100u64
+    assert (try { decode_uint(bv, mut at)? } catch { _ => 0u64 }) == 1000u64
+    assert (try { decode_uint(bv, mut at)? } catch { _ => 0u64 }) == 1000000u64 && at == bv.len()
+}

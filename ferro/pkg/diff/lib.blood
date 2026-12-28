@@ -1,0 +1,36 @@
+// Ferro pkg.diff: LCS dynamic programming sequence diff & shortest edit script distance.
+namespace pkg.diff;
+
+pub fn lcs_len(a: [u64], b: [u64]) -> u64 {
+    let na: u64 = a.len(); let nb: u64 = b.len()
+    if na == 0u64 || nb == 0u64 { return 0u64 }
+    let prev: Vec<u64> = Vec.filled<u64>(nb + 1u64, 0u64)
+    let cur: Vec<u64> = Vec.filled<u64>(nb + 1u64, 0u64)
+    for i in 1..(na + 1u64) {
+        for j in 1..(nb + 1u64) {
+            if a[i - 1u64] == b[j - 1u64] {
+                cur[j] = prev[j - 1u64] + 1u64
+            } else {
+                cur[j] = if prev[j] > cur[j - 1u64] { prev[j] } else { cur[j - 1u64] }
+            }
+        }
+        for j in 0..(nb + 1u64) { prev[j] = cur[j]; cur[j] = 0u64 }
+    }
+    prev[nb]
+}
+
+pub fn ses_distance(a: [u64], b: [u64]) -> u64 {
+    let common: u64 = lcs_len(a, b)
+    (a.len() - common) + (b.len() - common)
+}
+
+test "diff_lcs_and_ses_distance" {
+    provide { Arena } {
+        let a: [u64] = std.slice.new<u64>(5, 0u64)
+        a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4; a[4] = 5
+        let b: [u64] = std.slice.new<u64>(5, 0u64)
+        b[0] = 1; b[1] = 9; b[2] = 3; b[3] = 4; b[4] = 8
+        assert lcs_len(a, b) == 3u64 && ses_distance(a, b) == 4u64
+        assert ses_distance(a, a) == 0u64
+    }
+}

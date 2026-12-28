@@ -1,0 +1,45 @@
+// Ferro pkg.color: sRGB linear luminance, WCAG 2.1 contrast ratio & RGB hex codec.
+namespace pkg.color;
+
+@derive(Copy)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+fn hex_nibble(c: u8) -> u64 fails { Malformed } {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u64() }
+    else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u64() }
+    else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u64() }
+    else { fail Malformed {} }
+}
+
+pub fn parse_hex(s: str) -> Rgb fails { Malformed } {
+    let off: u64 = if s.len() == 7u64 && s.byte(0u64) == 35u8 { 1u64 } else if s.len() == 6u64 { 0u64 } else { fail Malformed {} }
+    let r: u8 = ((hex_nibble(s.byte(off))? << 4u64) | hex_nibble(s.byte(off + 1u64))?).to_u8()
+    let g: u8 = ((hex_nibble(s.byte(off + 2u64))? << 4u64) | hex_nibble(s.byte(off + 3u64))?).to_u8()
+    let b: u8 = ((hex_nibble(s.byte(off + 4u64))? << 4u64) | hex_nibble(s.byte(off + 5u64))?).to_u8()
+    Rgb { r: r, g: g, b: b }
+}
+
+fn chan_linear(v: u8) -> f64 {
+    let c: f64 = v.to_u64().to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { let x: f64 = (c + 0.055) / 1.055; x * x * x.sqrt() }
+}
+
+pub fn relative_luminance(c: Rgb) -> f64 {
+    0.2126 * chan_linear(c.r) + 0.7152 * chan_linear(c.g) + 0.0722 * chan_linear(c.b)
+}
+
+pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
+    let la: f64 = relative_luminance(a)
+    let lb: f64 = relative_luminance(b)
+    let hi: f64 = if la > lb { la } else { lb }
+    let lo: f64 = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+test "color_hex_and_wcag_contrast" {
+    let white: Rgb = try { parse_hex("#ffffff")? } catch { _ => Rgb { r: 0u8, g: 0u8, b: 0u8 } }
+    let black: Rgb = try { parse_hex("000000")? } catch { _ => Rgb { r: 255u8, g: 255u8, b: 255u8 } }
+    assert white.r == 255u8 && white.g == 255u8 && black.b == 0u8
+    let cr: f64 = contrast_ratio(white, black)
+    assert cr > 20.9 && cr < 21.1
+}

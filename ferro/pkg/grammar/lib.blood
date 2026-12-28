@@ -1,0 +1,69 @@
+// Ferro pkg.grammar: Pratt expression parser & recursive descent arithmetic evaluator.
+namespace pkg.grammar;
+
+fn skip_ws(src: [u8], pos0: u64) -> u64 {
+    let p: u64 = pos0
+    while p < src.len() && (src[p] == 32u8 || src[p] == 9u8) { p = p + 1u64 }
+    p
+}
+
+fn op_prec(ch: u8) -> u64 {
+    if ch == 43u8 || ch == 45u8 { 1u64 }
+    else if ch == 42u8 || ch == 47u8 { 2u64 }
+    else { 0u64 }
+}
+
+fn parse_atom(src: [u8], mut at: u64) -> i64 fails { Malformed } {
+    at = skip_ws(src, at)
+    if at >= src.len() { fail Malformed {} }
+    if src[at] == 40u8 {
+        at = at + 1u64
+        let inner: i64 = parse_expr_bp(src, mut at, 1u64)?
+        at = skip_ws(src, at)
+        if at >= src.len() || src[at] != 41u8 { fail Malformed {} }
+        at = at + 1u64
+        return inner
+    }
+    let neg: bool = src[at] == 45u8
+    if neg { at = at + 1u64 }
+    let d0: u64 = at
+    let val: i64 = 0i64
+    while at < src.len() && src[at] >= 48u8 && src[at] <= 57u8 {
+        val = val * 10i64 + (src[at] - 48u8).to_i64()
+        at = at + 1u64
+    }
+    if at == d0 { fail Malformed {} }
+    if neg { 0i64 - val } else { val }
+}
+
+fn parse_expr_bp(src: [u8], mut at: u64, min_bp: u64) -> i64 fails { Malformed } {
+    let lhs: i64 = parse_atom(src, mut at)?
+    while true {
+        at = skip_ws(src, at)
+        if at >= src.len() { break }
+        let op: u8 = src[at]
+        let bp: u64 = op_prec(op)
+        if bp < min_bp { break }
+        at = at + 1u64
+        let rhs: i64 = parse_expr_bp(src, mut at, bp + 1u64)?
+        if op == 43u8 { lhs = lhs + rhs }
+        else if op == 45u8 { lhs = lhs - rhs }
+        else if op == 42u8 { lhs = lhs * rhs }
+        else { if rhs == 0i64 { fail Malformed {} } else { lhs = lhs / rhs } }
+    }
+    lhs
+}
+
+pub fn eval_expr(s: str) -> i64 fails { Malformed } {
+    let bs: Bytes = std.bytes.from_str(s)
+    let at: u64 = 0u64
+    let v: i64 = parse_expr_bp(bs.view_of(), mut at, 1u64)?
+    if skip_ws(bs.view_of(), at) != bs.len() { fail Malformed {} }
+    v
+}
+
+test "grammar_pratt_precedence_and_parens" {
+    assert (try { eval_expr("2 + 3 * 4")? } catch { _ => 0i64 }) == 14i64
+    assert (try { eval_expr("(2 + 3) * (10 - 4) / 3")? } catch { _ => 0i64 }) == 10i64
+    assert (try { eval_expr("-5 + 12")? } catch { _ => 0i64 }) == 7i64
+}

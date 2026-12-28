@@ -1,0 +1,50 @@
+// Ferro pkg.flac: FLAC stream magic, CRC-8 frame header checksum & fixed-order lossless audio predictor.
+namespace pkg.flac;
+
+pub fn has_flac_magic(buf: [u8]) -> bool {
+    buf.len() >= 4u64 && buf[0] == 102u8 && buf[1] == 76u8 && buf[2] == 97u8 && buf[3] == 67u8
+}
+
+pub fn crc8(data: [u8]) -> u8 {
+    let crc: u64 = 0u64
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u64()
+        for _b in 0..8u64 {
+            if (crc & 0x80u64) != 0u64 { crc = ((crc << 1u64) ^ 0x07u64) & 0xffu64 }
+            else { crc = (crc << 1u64) & 0xffu64 }
+        }
+    }
+    crc.to_u8()
+}
+
+// FLAC fixed order-2 linear predictor: pred(i) = 2*x[i-1] - x[i-2].
+pub fn fixed_order2_encode(samples: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity<i64>(samples.len())
+    for i in 0..samples.len() {
+        if i < 2u64 { out.push(samples[i]) }
+        else { out.push(samples[i] - (2i64 * samples[i - 1u64] - samples[i - 2u64])) }
+    }
+    out
+}
+
+pub fn fixed_order2_decode(res: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity<i64>(res.len())
+    for i in 0..res.len() {
+        if i < 2u64 { out.push(res[i]) }
+        else { out.push(res[i] + 2i64 * out[i - 1u64] - out[i - 2u64]) }
+    }
+    out
+}
+
+test "flac_magic_crc8_and_fixed_predictor" {
+    let hdr: Bytes = std.bytes.from_str("fLaC")
+    assert has_flac_magic(hdr.view_of()) && crc8(std.bytes.from_str("123456789").view_of()) == 0xf4u8
+    provide { Arena } {
+        let pcm: [i64] = std.slice.new<i64>(8, 0i64)
+        for i in 0..8u64 { pcm[i] = 100i64 + i.to_i64() * 25i64 }
+        let enc: Vec<i64> = fixed_order2_encode(pcm)
+        assert enc[2] == 0i64 && enc[7] == 0i64
+        let dec: Vec<i64> = fixed_order2_decode(enc.view_of())
+        assert dec[0] == pcm[0] && dec[7] == pcm[7]
+    }
+}

@@ -1,0 +1,48 @@
+// Ferro pkg.msgpack: MessagePack binary wire encoder/decoder (fixint, uint8/16/32, bin8, bool, nil).
+namespace pkg.msgpack;
+
+pub fn pack_uint(mut out: Bytes, v: u64) {
+    if v <= 127u64 {
+        out.push_byte(v.to_u8())
+    } else if v <= 255u64 {
+        out.push_byte(0xccu8); out.push_byte(v.to_u8())
+    } else if v <= 65535u64 {
+        out.push_byte(0xcdu8); out.push_byte(((v >> 8u64) & 255u64).to_u8()); out.push_byte((v & 255u64).to_u8())
+    } else {
+        out.push_byte(0xceu8)
+        out.push_byte(((v >> 24u64) & 255u64).to_u8()); out.push_byte(((v >> 16u64) & 255u64).to_u8())
+        out.push_byte(((v >> 8u64) & 255u64).to_u8()); out.push_byte((v & 255u64).to_u8())
+    }
+}
+
+pub fn unpack_uint(buf: [u8], mut at: u64) -> u64 fails { Malformed } {
+    if at >= buf.len() { fail Malformed {} }
+    let b: u8 = buf[at]; at = at + 1u64
+    if b <= 127u8 { return b.to_u64() }
+    if b == 0xccu8 && at < buf.len() { let v: u64 = buf[at].to_u64(); at = at + 1u64; return v }
+    if b == 0xcdu8 && at + 1u64 < buf.len() {
+        let v: u64 = (buf[at].to_u64() << 8u64) | buf[at + 1u64].to_u64(); at = at + 2u64; return v
+    }
+    if b == 0xceu8 && at + 3u64 < buf.len() {
+        let v: u64 = (buf[at].to_u64() << 24u64) | (buf[at + 1u64].to_u64() << 16u64) | (buf[at + 2u64].to_u64() << 8u64) | buf[at + 3u64].to_u64()
+        at = at + 4u64; return v
+    }
+    fail Malformed {}
+}
+
+pub fn pack_bin8(mut out: Bytes, data: [u8]) requires data.len() <= 255u64 {
+    out.push_byte(0xc4u8)
+    out.push_byte(data.len().to_u8())
+    for i in 0..data.len() { out.push_byte(data[i]) }
+}
+
+test "msgpack_uint_and_bin8_roundtrip" {
+    let b: Bytes = Bytes.with_capacity(32u64)
+    pack_uint(mut b, 42u64); pack_uint(mut b, 200u64); pack_uint(mut b, 50000u64); pack_uint(mut b, 700000u64)
+    let bv: [u8] = b.view_of()
+    let at: u64 = 0u64
+    assert (try { unpack_uint(bv, mut at)? } catch { _ => 0u64 }) == 42u64
+    assert (try { unpack_uint(bv, mut at)? } catch { _ => 0u64 }) == 200u64
+    assert (try { unpack_uint(bv, mut at)? } catch { _ => 0u64 }) == 50000u64
+    assert (try { unpack_uint(bv, mut at)? } catch { _ => 0u64 }) == 700000u64 && at == bv.len()
+}

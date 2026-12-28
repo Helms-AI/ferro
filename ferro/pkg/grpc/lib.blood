@@ -1,0 +1,49 @@
+// Ferro pkg.grpc: gRPC 5-byte length-prefixed framing & canonical RPC status codes.
+namespace pkg.grpc;
+
+pub const STATUS_OK: u32 = 0u32
+pub const STATUS_CANCELLED: u32 = 1u32
+pub const STATUS_INVALID_ARGUMENT: u32 = 3u32
+pub const STATUS_DEADLINE_EXCEEDED: u32 = 4u32
+pub const STATUS_NOT_FOUND: u32 = 5u32
+pub const STATUS_UNAVAILABLE: u32 = 14u32
+
+pub fn frame_message(compressed: bool, payload: [u8]) -> Bytes {
+    let n: u64 = payload.len()
+    let out: Bytes = Bytes.with_capacity(5u64 + n)
+    out.push_byte(if compressed { 1u8 } else { 0u8 })
+    out.push_byte(((n >> 24u64) & 255u64).to_u8())
+    out.push_byte(((n >> 16u64) & 255u64).to_u8())
+    out.push_byte(((n >> 8u64) & 255u64).to_u8())
+    out.push_byte((n & 255u64).to_u8())
+    for i in 0..n { out.push_byte(payload[i]) }
+    out
+}
+
+pub fn decode_frame_payload(frame: [u8]) -> Bytes fails { Malformed } {
+    if frame.len() < 5u64 { fail Malformed {} }
+    if frame[0] > 1u8 { fail Malformed {} }
+    let n: u64 = (frame[1].to_u64() << 24u64) | (frame[2].to_u64() << 16u64) | (frame[3].to_u64() << 8u64) | frame[4].to_u64()
+    if frame.len() != 5u64 + n { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { out.push_byte(frame[5u64 + i]) }
+    out
+}
+
+pub fn status_name(code: u32) -> str {
+    if code == STATUS_OK { "OK" }
+    else if code == STATUS_CANCELLED { "CANCELLED" }
+    else if code == STATUS_INVALID_ARGUMENT { "INVALID_ARGUMENT" }
+    else if code == STATUS_DEADLINE_EXCEEDED { "DEADLINE_EXCEEDED" }
+    else if code == STATUS_NOT_FOUND { "NOT_FOUND" }
+    else if code == STATUS_UNAVAILABLE { "UNAVAILABLE" }
+    else { "UNKNOWN" }
+}
+
+test "grpc_framing_and_status" {
+    let msg: Bytes = std.bytes.from_str("hello-grpc")
+    let f: Bytes = frame_message(false, msg.view_of())
+    assert f.len() == 15u64 && f.byte(0u64) == 0u8 && f.byte(4u64) == 10u8
+    let dec: Bytes = try { decode_frame_payload(f.view_of())? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(msg.view_of(), dec.view_of()) && status_name(STATUS_UNAVAILABLE) == "UNAVAILABLE"
+}

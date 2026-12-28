@@ -1,0 +1,51 @@
+// Ferro pkg.log: ring-buffer structured event logger with severity counters & level filtering.
+namespace pkg.log;
+
+pub const TRACE: u8 = 0u8
+pub const INFO: u8 = 2u8
+pub const WARN: u8 = 3u8
+pub const ERROR: u8 = 4u8
+
+pub struct LogRing {
+    priv levels: Vec<u8>,
+    priv codes: Vec<u64>,
+    priv min_level: u8,
+    priv cap: u64,
+    pub dropped: u64,
+}
+
+pub fn ring_new(cap: u64, min_level: u8) -> LogRing requires cap > 0u64 {
+    LogRing { levels: Vec.with_capacity<u8>(cap), codes: Vec.with_capacity<u64>(cap), min_level: min_level, cap: cap, dropped: 0u64 }
+}
+
+pub fn ring_emit(mut r: LogRing, lvl: u8, code: u64) -> bool {
+    if lvl < r.min_level { return false }
+    if r.levels.len() == r.cap {
+        let i: u64 = 0u64
+        while i + 1u64 < r.cap {
+            r.levels[i] = r.levels[i + 1u64]; r.codes[i] = r.codes[i + 1u64]
+            i = i + 1u64
+        }
+        r.levels[r.cap - 1u64] = lvl; r.codes[r.cap - 1u64] = code
+        r.dropped = r.dropped + 1u64
+    } else {
+        r.levels.push(lvl); r.codes.push(code)
+    }
+    true
+}
+
+pub fn ring_count(r: LogRing) -> u64 { r.levels.len() }
+
+pub fn ring_count_level(r: LogRing, lvl: u8) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..r.levels.len() { if r.levels[i] == lvl { c = c + 1u64 } }
+    c
+}
+
+test "pkg_log_ring_filter_and_overflow" {
+    let r: LogRing = ring_new(3u64, INFO)
+    assert !ring_emit(mut r, TRACE, 1u64)
+    assert ring_emit(mut r, INFO, 10u64) && ring_emit(mut r, WARN, 20u64) && ring_emit(mut r, ERROR, 30u64)
+    assert ring_emit(mut r, ERROR, 40u64)
+    assert ring_count(r) == 3u64 && r.dropped == 1u64 && ring_count_level(r, ERROR) == 2u64
+}

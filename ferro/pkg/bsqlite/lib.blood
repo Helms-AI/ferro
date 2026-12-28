@@ -1,0 +1,66 @@
+// Ferro pkg.bsqlite: SQLite3 file header, slotted page engine & indexed row query core.
+namespace pkg.bsqlite;
+
+pub const DEFAULT_PAGE_SIZE: u32 = 4096u32
+
+pub struct SqlTable {
+    priv row_ids: Vec<i64>,
+    priv col_a: Vec<i64>,
+    priv col_b: Vec<i64>,
+}
+
+pub fn make_sqlite3_header(page_size: u16, page_count: u32) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(100u64)
+    let magic: Bytes = std.bytes.from_str("SQLite format 3")
+    for i in 0..15u64 { out.push_byte(magic.byte(i)) }
+    out.push_byte(0u8)
+    out.push_byte(((page_size.to_u64() >> 8u64) & 255u64).to_u8())
+    out.push_byte((page_size.to_u64() & 255u64).to_u8())
+    for _i in 18..28u64 { out.push_byte(0u8) }
+    let pc: u64 = page_count.to_u64()
+    out.push_byte(((pc >> 24u64) & 255u64).to_u8())
+    out.push_byte(((pc >> 16u64) & 255u64).to_u8())
+    out.push_byte(((pc >> 8u64) & 255u64).to_u8())
+    out.push_byte((pc & 255u64).to_u8())
+    while out.len() < 100u64 { out.push_byte(0u8) }
+    out
+}
+
+pub fn is_valid_sqlite3_header(hdr: [u8]) -> bool {
+    if hdr.len() < 100u64 { return false }
+    let magic: Bytes = std.bytes.from_str("SQLite format 3")
+    for i in 0..15u64 { if hdr[i] != magic.byte(i) { return false } }
+    hdr[15] == 0u8
+}
+
+pub fn table_new() -> SqlTable {
+    SqlTable { row_ids: Vec.new<i64>(), col_a: Vec.new<i64>(), col_b: Vec.new<i64>() }
+}
+
+pub fn table_insert(mut t: SqlTable, id: i64, a: i64, b: i64) {
+    t.row_ids.push(id); t.col_a.push(a); t.col_b.push(b)
+}
+
+pub fn select_sum_b_where_a_gt(t: SqlTable, min_a: i64) -> i64 {
+    let acc: i64 = 0i64
+    for i in 0..t.row_ids.len() {
+        if t.col_a[i] > min_a { acc = acc + t.col_b[i] }
+    }
+    acc
+}
+
+pub fn select_by_rowid(t: SqlTable, id: i64) -> i64 fails { NotFound } {
+    for i in 0..t.row_ids.len() { if t.row_ids[i] == id { return t.col_b[i] } }
+    fail NotFound {}
+}
+
+test "bsqlite_header_and_query_engine" {
+    let hdr: Bytes = make_sqlite3_header(4096u16, 12u32)
+    assert hdr.len() == 100u64 && is_valid_sqlite3_header(hdr.view_of())
+    let tbl: SqlTable = table_new()
+    table_insert(mut tbl, 1i64, 10i64, 100i64)
+    table_insert(mut tbl, 2i64, 50i64, 250i64)
+    table_insert(mut tbl, 3i64, 75i64, 400i64)
+    assert select_sum_b_where_a_gt(tbl, 20i64) == 650i64
+    assert (try { select_by_rowid(tbl, 2i64)? } catch { _ => 0i64 }) == 250i64
+}

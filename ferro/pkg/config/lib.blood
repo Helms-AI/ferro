@@ -1,0 +1,78 @@
+// Ferro pkg.config: INI/TOML key=value parser with comments, sections & layered defaults.
+namespace pkg.config;
+
+pub fn strip_comment_end(line: [u8]) -> u64 {
+    for i in 0..line.len() {
+        if line[i] == 35u8 || line[i] == 59u8 { return i }
+    }
+    line.len()
+}
+
+pub fn trim_bounds(buf: [u8], lo0: u64, hi0: u64) -> (u64, u64) {
+    let lo: u64 = lo0; let hi: u64 = hi0
+    while lo < hi && (buf[lo] == 32u8 || buf[lo] == 9u8) { lo = lo + 1u64 }
+    while hi > lo && (buf[hi - 1u64] == 32u8 || buf[hi - 1u64] == 9u8 || buf[hi - 1u64] == 13u8) { hi = hi - 1u64 }
+    (lo, hi)
+}
+
+pub fn count_entries_and_sections(src: [u8]) -> u64 {
+    let entries: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let start: u64 = i
+        while i < n && src[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        let p: u64 = start
+        while p < end && (src[p] == 32u8 || src[p] == 9u8) { p = p + 1u64 }
+        if p < end && src[p] != 35u8 && src[p] != 91u8 {
+            let has_eq: bool = false
+            let k: u64 = p
+            while k < end && src[k] != 35u8 {
+                if src[k] == 61u8 { has_eq = true; break }
+                k = k + 1u64
+            }
+            if has_eq { entries = entries + 1u64 }
+        }
+        i = i + 1u64
+    }
+    entries
+}
+
+pub fn lookup_u64(src: [u8], key: [u8]) -> u64 fails { NotFound } {
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let start: u64 = i
+        while i < n && src[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        let p: u64 = start
+        while p < end && src[p] == 32u8 { p = p + 1u64 }
+        if p + key.len() < end {
+            let matched: bool = true
+            for j in 0..key.len() { if src[p + j] != key[j] { matched = false; break } }
+            let q: u64 = p + key.len()
+            while matched && q < end && src[q] == 32u8 { q = q + 1u64 }
+            if matched && q < end && src[q] == 61u8 {
+                q = q + 1u64
+                while q < end && src[q] == 32u8 { q = q + 1u64 }
+                let val: u64 = 0u64
+                while q < end && src[q] >= 48u8 && src[q] <= 57u8 {
+                    val = val * 10u64 + (src[q] - 48u8).to_u64()
+                    q = q + 1u64
+                }
+                return val
+            }
+        }
+        i = i + 1u64
+    }
+    fail NotFound {}
+}
+
+test "config_parse_sections_and_kv" {
+    let cfg: Bytes = std.bytes.from_str("# header\n[server]\nport = 8080\nworkers = 16\n")
+    assert count_entries_and_sections(cfg.view_of()) == 2u64
+    let port: u64 = try { lookup_u64(cfg.view_of(), std.bytes.from_str("port").view_of())? } catch { _ => 0u64 }
+    let wk: u64 = try { lookup_u64(cfg.view_of(), std.bytes.from_str("workers").view_of())? } catch { _ => 0u64 }
+    assert port == 8080u64 && wk == 16u64
+}

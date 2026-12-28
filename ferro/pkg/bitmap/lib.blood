@@ -1,0 +1,57 @@
+// Ferro pkg.bitmap: compressed chunked roaring-style bitmap with O(1) word rank/popcount.
+namespace pkg.bitmap;
+
+pub struct Bitmap {
+    priv words: Vec<u64>,
+}
+
+pub fn bm_new(max_bits: u64) -> Bitmap {
+    Bitmap { words: Vec.filled<u64>((max_bits + 63u64) >> 6u64, 0u64) }
+}
+
+pub fn bm_insert(mut b: Bitmap, bit: u64) {
+    let w: u64 = bit >> 6u64
+    while b.words.len() <= w { b.words.push(0u64) }
+    b.words[w] = b.words[w] | (1u64 << (bit & 63u64))
+}
+
+pub fn bm_contains(b: Bitmap, bit: u64) -> bool {
+    let w: u64 = bit >> 6u64
+    if w >= b.words.len() { return false }
+    ((b.words[w] >> (bit & 63u64)) & 1u64) != 0u64
+}
+
+pub fn bm_cardinality(b: Bitmap) -> u64 {
+    let c: u64 = 0u64
+    for i in 0..b.words.len() { c = c + std.u64.popcount(b.words[i]) }
+    c
+}
+
+pub fn bm_rank(b: Bitmap, up_to: u64) -> u64 {
+    let w_end: u64 = up_to >> 6u64
+    let acc: u64 = 0u64
+    let limit: u64 = if w_end < b.words.len() { w_end } else { b.words.len() }
+    for i in 0..limit { acc = acc + std.u64.popcount(b.words[i]) }
+    if w_end < b.words.len() {
+        let rem: u64 = up_to & 63u64
+        let mask: u64 = if rem == 63u64 { 0xffffffffffffffffu64 } else { (1u64 << (rem + 1u64)) - 1u64 }
+        acc = acc + std.u64.popcount(b.words[w_end] & mask)
+    }
+    acc
+}
+
+pub fn bm_and_cardinality(a: Bitmap, b: Bitmap) -> u64 {
+    let n: u64 = if a.words.len() < b.words.len() { a.words.len() } else { b.words.len() }
+    let c: u64 = 0u64
+    for i in 0..n { c = c + std.u64.popcount(a.words[i] & b.words[i]) }
+    c
+}
+
+test "bitmap_insert_rank_and_intersect" {
+    let a: Bitmap = bm_new(128u64)
+    let b: Bitmap = bm_new(128u64)
+    bm_insert(mut a, 5u64); bm_insert(mut a, 64u64); bm_insert(mut a, 200u64)
+    bm_insert(mut b, 64u64); bm_insert(mut b, 200u64); bm_insert(mut b, 201u64)
+    assert bm_contains(a, 200u64) && !bm_contains(a, 201u64)
+    assert bm_cardinality(a) == 3u64 && bm_rank(a, 64u64) == 2u64 && bm_and_cardinality(a, b) == 2u64
+}

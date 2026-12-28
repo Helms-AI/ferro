@@ -1,0 +1,54 @@
+// Ferro pkg.audio: PCM DSP gain/mix/RMS energy & 44-byte RIFF/WAVE header builder.
+namespace pkg.audio;
+
+pub fn clamp_pcm16(sample: f64) -> i16 {
+    let scaled: f64 = sample * 32767.0
+    if scaled >= 32767.0 { 32767i16 } else if scaled <= -32768.0 { -32768i16 } else { scaled.to_i64().to_i16() }
+}
+
+pub fn apply_gain(mut samples: [f64], gain: f64) {
+    for i in 0..samples.len() { samples[i] = samples[i] * gain }
+}
+
+pub fn rms_energy(samples: [f64]) -> f64 {
+    if samples.len() == 0u64 { return 0.0 }
+    let acc: f64 = 0.0
+    for i in 0..samples.len() { acc = acc + samples[i] * samples[i] }
+    (acc / samples.len().to_f64()).sqrt()
+}
+
+fn push_u32_le(mut out: Bytes, v: u32) {
+    let w: u64 = v.to_u64()
+    for i in 0..4u64 { out.push_byte(((w >> (i * 8u64)) & 255u64).to_u8()) }
+}
+
+fn push_u16_le(mut out: Bytes, v: u16) {
+    let w: u64 = v.to_u64()
+    out.push_byte((w & 255u64).to_u8()); out.push_byte(((w >> 8u64) & 255u64).to_u8())
+}
+
+pub fn wav_header(sample_rate: u32, channels: u16, data_bytes: u32) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(44u64)
+    out.push_byte(82u8); out.push_byte(73u8); out.push_byte(70u8); out.push_byte(70u8)
+    push_u32_le(mut out, 36u32 + data_bytes)
+    out.push_byte(87u8); out.push_byte(65u8); out.push_byte(86u8); out.push_byte(69u8)
+    out.push_byte(102u8); out.push_byte(109u8); out.push_byte(116u8); out.push_byte(32u8)
+    push_u32_le(mut out, 16u32); push_u16_le(mut out, 1u16); push_u16_le(mut out, channels)
+    push_u32_le(mut out, sample_rate)
+    push_u32_le(mut out, sample_rate * channels.to_u32() * 2u32)
+    push_u16_le(mut out, channels * 2u16); push_u16_le(mut out, 16u16)
+    out.push_byte(100u8); out.push_byte(97u8); out.push_byte(116u8); out.push_byte(97u8)
+    push_u32_le(mut out, data_bytes)
+    out
+}
+
+test "audio_dsp_and_wav_header" {
+    assert clamp_pcm16(1.5) == 32767i16 && clamp_pcm16(-2.0) == -32768i16 && clamp_pcm16(0.0) == 0i16
+    provide { Arena } {
+        let buf: [f64] = std.slice.new<f64>(4, 0.5)
+        apply_gain(mut buf, 2.0)
+        assert rms_energy(buf) == 1.0
+    }
+    let hdr: Bytes = wav_header(48000u32, 2u16, 1024u32)
+    assert hdr.len() == 44u64 && hdr.byte(0u64) == 82u8 && hdr.byte(8u64) == 87u8 && hdr.byte(36u64) == 100u8
+}

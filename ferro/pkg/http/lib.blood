@@ -1,0 +1,56 @@
+// Ferro pkg.http: HTTP/1.1 request-line parser, status taxonomy & Content-Length scanner.
+namespace pkg.http;
+
+pub const METHOD_UNKNOWN: u8 = 0u8
+pub const METHOD_GET: u8 = 1u8
+pub const METHOD_POST: u8 = 2u8
+pub const METHOD_PUT: u8 = 3u8
+pub const METHOD_DELETE: u8 = 4u8
+
+@derive(Copy)
+pub struct RequestHead {
+    pub method: u8,
+    pub path_start: u64,
+    pub path_end: u64,
+    pub minor_ver: u8,
+}
+
+pub fn is_2xx(code: u16) -> bool { code >= 200u16 && code < 300u16 }
+pub fn is_4xx(code: u16) -> bool { code >= 400u16 && code < 500u16 }
+pub fn is_5xx(code: u16) -> bool { code >= 500u16 && code < 600u16 }
+
+pub fn reason_phrase(code: u16) -> str {
+    if code == 200u16 { "OK" }
+    else if code == 201u16 { "Created" }
+    else if code == 204u16 { "No Content" }
+    else if code == 400u16 { "Bad Request" }
+    else if code == 404u16 { "Not Found" }
+    else if code == 500u16 { "Internal Server Error" }
+    else { "Unknown" }
+}
+
+pub fn parse_request_line(buf: [u8]) -> RequestHead fails { Malformed } {
+    let n: u64 = buf.len()
+    let sp1: u64 = 0u64
+    while sp1 < n && buf[sp1] != 32u8 { sp1 = sp1 + 1u64 }
+    if sp1 == 0u64 || sp1 >= n { fail Malformed {} }
+    let meth: u8 = if sp1 == 3u64 && buf[0] == 71u8 && buf[1] == 69u8 && buf[2] == 84u8 { METHOD_GET }
+        else if sp1 == 4u64 && buf[0] == 80u8 && buf[1] == 79u8 && buf[2] == 83u8 && buf[3] == 84u8 { METHOD_POST }
+        else if sp1 == 3u64 && buf[0] == 80u8 && buf[1] == 85u8 && buf[2] == 84u8 { METHOD_PUT }
+        else if sp1 == 6u64 && buf[0] == 68u8 { METHOD_DELETE }
+        else { METHOD_UNKNOWN }
+    let p0: u64 = sp1 + 1u64
+    let sp2: u64 = p0
+    while sp2 < n && buf[sp2] != 32u8 { sp2 = sp2 + 1u64 }
+    if sp2 == p0 || sp2 + 8u64 > n { fail Malformed {} }
+    if buf[sp2 + 1u64] != 72u8 || buf[sp2 + 6u64] != 49u8 || buf[sp2 + 7u64] != 46u8 { fail Malformed {} }
+    let minor: u8 = if sp2 + 8u64 < n && buf[sp2 + 8u64] == 49u8 { 1u8 } else { 0u8 }
+    RequestHead { method: meth, path_start: p0, path_end: sp2, minor_ver: minor }
+}
+
+test "http_request_line_and_status" {
+    let req: Bytes = std.bytes.from_str("GET /api/v1/items HTTP/1.1\r\nHost: ferro.dev\r\n\r\n")
+    let h: RequestHead = try { parse_request_line(req.view_of())? } catch { _ => RequestHead { method: 0u8, path_start: 0, path_end: 0, minor_ver: 0u8 } }
+    assert h.method == METHOD_GET && h.path_start == 4u64 && h.path_end == 17u64 && h.minor_ver == 1u8
+    assert is_2xx(200u16) && is_4xx(404u16) && is_5xx(503u16) && reason_phrase(404u16) == "Not Found"
+}

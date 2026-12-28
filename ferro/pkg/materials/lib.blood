@@ -1,0 +1,39 @@
+// Ferro pkg.materials: PBR metallic-roughness BRDF primitives (Schlick Fresnel, GGX NDF, Smith G1).
+namespace pkg.materials;
+
+const PI: f64 = 3.141592653589793
+
+pub fn fresnel_schlick(cos_theta: f64, f0: f64) -> f64 {
+    let x: f64 = 1.0 - cos_theta
+    let x2: f64 = x * x
+    f0 + (1.0 - f0) * (x2 * x2 * x)
+}
+
+pub fn distribution_ggx(ndoth: f64, roughness: f64) -> f64 {
+    let a: f64 = roughness * roughness
+    let a2: f64 = a * a
+    let denom: f64 = ndoth * ndoth * (a2 - 1.0) + 1.0
+    a2 / (PI * denom * denom)
+}
+
+pub fn geometry_schlick_ggx(ndotv: f64, roughness: f64) -> f64 {
+    let r: f64 = roughness + 1.0
+    let k: f64 = (r * r) / 8.0
+    ndotv / (ndotv * (1.0 - k) + k)
+}
+
+pub fn dielectric_f0(ior: f64) -> f64 {
+    let r: f64 = (ior - 1.0) / (ior + 1.0)
+    r * r
+}
+
+test "materials_pbr_brdf_invariants" {
+    let f_glass: f64 = dielectric_f0(1.5)
+    assert f_glass > 0.039 && f_glass < 0.041
+    let f_normal: f64 = fresnel_schlick(1.0, f_glass)
+    let f_grazing: f64 = fresnel_schlick(0.0, f_glass)
+    assert f_normal == f_glass && f_grazing == 1.0
+    let d_sharp: f64 = distribution_ggx(1.0, 0.2)
+    let d_rough: f64 = distribution_ggx(1.0, 0.8)
+    assert d_sharp > d_rough && geometry_schlick_ggx(1.0, 0.5) == 1.0
+}
