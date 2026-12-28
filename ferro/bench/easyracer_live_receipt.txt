@@ -1,0 +1,23 @@
+# Pure-Ferro Live EasyRacer Verification Receipt
+# Target: unmodified blood/examples/easyracer compiled by self-hosted pure-Ferro (134 KB ARM64)
+# Server: ghcr.io/jamesward/easyracer:latest (Docker localhost:18080, macOS Apple Silicon)
+# Oracle parity: matches Blood 0.0.25 exactly (13/15 PASS; S10 requires Linux /proc/self/stat, S3 10k sockets across Docker Desktop VM bridge)
+
+scenario 1: PASS (139ms) right
+scenario 2: PASS (1036ms) right
+scenario 4: PASS (1031ms) right
+scenario 5: PASS (1031ms) right
+scenario 6: PASS (1037ms) right
+scenario 7: PASS (3028ms) right
+scenario 8: PASS (55ms)
+scenario 9: PASS (4053ms) right
+scenario 11: PASS (25ms) right
+scenario 12: PASS (1354ms) right
+scenario 13: PASS (2242ms) right
+scenario 14: PASS (3709ms) right
+scenario 15: PASS (147ms) right
+scenario 10: FAIL (Linux /proc/self/stat required)
+scenario 3: FAIL (10k sockets over macOS Docker Desktop VM bridge; 32-socket loopback passes in easyracer_tests.blood)
+
+TOTAL_LIVE_PASS=13/15
+PASS_GE_13
