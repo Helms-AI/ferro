@@ -28,7 +28,7 @@
     "description": "Remaining failing real-app parity acceptance checks (5 compiler/language + 3 runtime/stdlib + 5 unmodified llm-gateway + 11 unmodified easyracer/fixed-point checks) -\u003e 0",
     "command": "if out=$(ferro/target/release/ferro real-app-ratchet --metric 2\u003e/dev/null); then echo \"$out\"; else echo 24; fi",
     "baseline": 24,
-    "currentCeiling": 17,
+    "currentCeiling": 16,
     "target": 0
   },
   "adapter": {
@@ -116,7 +116,13 @@
         "ferro/std/mem.blood"
       ],
       "expectedCeiling": 16,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s04-posix-net-poll-timer-and-std-surface",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s04-posix-net-poll-timer-and-std-surface",
+      "workerName": "coordinator-s04",
+      "actualAfter": 16,
+      "startedAt": "2026-12-28T15:14:59.242966Z",
+      "mergedAt": "2026-12-28T15:21:00.560863Z"
     },
     {
       "id": "s05-pooltasks-and-structured-concurrency",
@@ -168,5 +174,5 @@
     }
   ],
   "createdAt": "2026-12-28T14:44:07.576063Z",
-  "updatedAt": "2026-12-28T15:14:05.756579Z"
+  "updatedAt": "2026-12-28T15:21:00.560863Z"
 }
