@@ -1,0 +1,125 @@
+namespace c10;
+
+priv fn sum_arr(a: [u64; 4]) -> u64 {
+    a[0] + a[1] + a[2] + a[3]
+}
+
+priv fn forward_arr(a: [u64; 4]) -> u64 {
+    sum_arr(a) + a[0]
+}
+
+priv fn make_arr(base: u64) -> [u64; 4] {
+    let out: [u64; 4] = [0u64; 4]
+    out[0] = base
+    out[1] = base + 1u64
+    out[2] = base + 2u64
+    out[3] = base + 3u64
+    out
+}
+
+priv fn copy_and_mutate_local(a: [u64; 4]) -> u64 {
+    let copy: [u64; 4] = a
+    copy[0] = 99u64
+    sum_arr(copy)
+}
+
+priv fn parallel_sum_arr(a: [u64; 4]) -> u64 {
+    let total: Shared<Atomic<u64>> = Shared.new_atomic<u64>(0u64)
+    std.tasks.for_n_unordered(4u64, 2u64) { idx =>
+        let v: u64 = a[idx]
+        let cur: u64 = total.load(.Acquire)
+        // Use per-slot atomic or serialize? Let's write to independent slice slots!
+        let _ = cur + v
+    }
+    let slots: [u64] = std.slice.new<u64>(4u64, 0u64)
+    std.tasks.for_n_unordered(4u64, 2u64) { idx =>
+        slots[idx] = a[idx] * 2u64
+    }
+    Shared.release_atomic(move total)
+    slots[0] + slots[1] + slots[2] + slots[3]
+}
+
+priv fn has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+test "c10_cow_str_literals_and_mutation" {
+    // CoW mutation of static literal & alias isolation
+    let orig: str = "hello"
+    let s: str = orig
+    s.push(" world")
+    assert s == "hello world"
+    assert orig == "hello"
+
+    // `.clear()` on CoW rodata literal must NOT fault, then push grows cleanly
+    let z: str = "abc"
+    z.clear()
+    assert z == "" && z.len() == 0u64
+    z.push("x")
+    assert z == "x" && z.len() == 1u64
+
+    // Empty literal `""` push, push_byte, push_str chaining & duplicate literal equality
+    let e: str = ""
+    assert e == "" && e.len() == 0u64
+    e.push("dup")
+    e.push_str("-")
+    e.push("dup")
+    e.push_byte(33u8)
+    assert e == "dup-dup!"
+
+    // CoW `push_byte` directly on non-empty static literal
+    let p: str = "ab"
+    p.push_byte(99u8)
+    assert p == "abc"
+}
+
+test "c10_readonly_array_abi_and_parallel_capture" {
+    let a: [u64; 4] = make_arr(10u64)
+    assert sum_arr(a) == 46u64
+    assert forward_arr(a) == 56u64
+    assert sum_arr(make_arr(1u64)) == 10u64
+
+    // Local copy mutation inside callee must NOT alter caller's array
+    let mut_sum: u64 = copy_and_mutate_local(a)
+    assert mut_sum == 135u64
+    assert a[0] == 10u64 && sum_arr(a) == 46u64
+
+    // Capturing ptr-readonly array param inside `std.tasks.for_n_unordered`
+    assert parallel_sum_arr(a) == 92u64
+}
+
+test "c10_ir_invariants_when_ferro_bin_set" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { return }
+    let src_p: str = "/tmp/c10_ir_probe.ferro"
+    let ll_p: str = "/tmp/c10_ir_probe.ll"
+    let bin_p: str = "/tmp/c10_ir_probe_bin"
+    let probe: str = "namespace p;\npriv fn f(a: [u64; 4]) -> u64 { a[0] }\npub fn main() -> u8 {\n    let s: str = \"same\"\n    s.push(\"same\")\n    let a: [u64; 4] = [1u64; 4]\n    if f(a) == 1u64 && s.len() == 8u64 { 0u8 } else { 1u8 }\n}\n"
+    assert std.sys.Fs.write_str(src_p, probe)
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${src_p}' -o '${bin_p}' --emit-llvm '${ll_p}' >/dev/null 2>&1")
+    assert rc == 0i32
+    let ll: str = std.sys.Fs.read_str(ll_p)
+    let _ = std.sys.Fs.remove(src_p)
+    let _ = std.sys.Fs.remove(ll_p)
+    let _ = std.sys.Fs.remove(bin_p)
+    assert has_substr(ll, "nounwind")
+    assert has_substr(ll, "ptr readonly")
+    assert has_substr(ll, "call void @sh_str_push_bytes(")
+    assert has_substr(ll, "@.s0 = private unnamed_addr constant [5 x i8] c\"same\\00\"")
+    assert !has_substr(ll, "@.s1 = private unnamed_addr constant")
+    assert !has_substr(ll, "call %Buf @sh_str_lit(ptr @.s0")
+}

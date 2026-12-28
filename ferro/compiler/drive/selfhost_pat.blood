@@ -182,7 +182,7 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
                     let li: i64 = find_local_idx(mut c, fnm.start, fnm.end)
                     if li >= 0i64 {
                         let loc: LocalInfo = c.locals[li.to_u64()]
-                        load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, is_ptr_reg: false })
+                        load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, addr_kind: if loc.is_ref { 2u8 } else { 0u8 } })
                     } else {
                         emit_int_const(mut c, 0u64, TY_U64)
                     }
@@ -807,7 +807,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
         let _ = eat_kind(mut c, TK_COMMA)
     }
     let _ = eat_kind(mut c, TK_FATARROW)
-    clo_sig.push(") {\nentry:\n")
+    clo_sig.push(") nounwind {\nentry:\n")
 
     let last_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
@@ -1475,7 +1475,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
 
     c.defs_ir.push("define internal ptr @__sh_fork_")
     c.defs_ir.push_u64(cid.to_u64())
-    c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+    c.defs_ir.push("(ptr %task_p) nounwind {\nentry:\n")
     c.defs_ir.push(c.fn_allocas)
     c.defs_ir.push("  br label %bb_start\nbb_start:\n")
     c.defs_ir.push(c.fn_body)
@@ -1738,7 +1738,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
 
         c.defs_ir.push("define internal ptr @__sh_race_")
         c.defs_ir.push_u64(aid.to_u64())
-        c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+        c.defs_ir.push("(ptr %task_p) nounwind {\nentry:\n")
         c.defs_ir.push(c.fn_allocas)
         c.defs_ir.push("  br label %bb_start\nbb_start:\n")
         c.defs_ir.push(c.fn_body)
@@ -1860,7 +1860,7 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(t_cn.to_u64())
     c.fn_body.push(", ptr %v"); c.fn_body.push_u64(tp_r.to_u64()); c.fn_body.push(", align 8\n")
 
-    c.defs_ir.push("define internal ptr @__sh_to_"); c.defs_ir.push_u64(tid.to_u64()); c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+    c.defs_ir.push("define internal ptr @__sh_to_"); c.defs_ir.push_u64(tid.to_u64()); c.defs_ir.push("(ptr %task_p) nounwind {\nentry:\n")
     c.defs_ir.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
     c.defs_ir.push("  %ep0 = getelementptr inbounds %TaskObj, ptr %task_p, i32 0, i32 1\n")
     c.defs_ir.push("  %ep = load ptr, ptr %ep0, align 8\n")
@@ -2103,7 +2103,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     }
     c.fn_body.push("L"); c.fn_body.push_u64(l_wexit.to_u64()); c.fn_body.push(":\n  ret ptr null\n")
 
-    c.defs_ir.push("define internal ptr @__sh_forn_"); c.defs_ir.push_u64(wid.to_u64()); c.defs_ir.push("(ptr %task_p) {\nentry:\n")
+    c.defs_ir.push("define internal ptr @__sh_forn_"); c.defs_ir.push_u64(wid.to_u64()); c.defs_ir.push("(ptr %task_p) nounwind {\nentry:\n")
     c.defs_ir.push(c.fn_allocas); c.defs_ir.push("  br label %bb_start\nbb_start:\n"); c.defs_ir.push(c.fn_body); c.defs_ir.push("}\n\n")
 
     c.locals.clear()

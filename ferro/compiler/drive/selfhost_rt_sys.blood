@@ -36,17 +36,17 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("@__sh_fmt_f64 = private unnamed_addr constant [5 x i8] c\"%.6f\\00\"\n\n")
 
     // Helper: set thread-local IoError from current errno (tag = 9001, buf[0..4] = errno)
-    out.push("define internal void @sh_set_io_errno() {\n")
+    out.push("define internal void @sh_set_io_errno() nounwind {\n")
     out.push("  %ep = call ptr @__error()\n  %e = load i32, ptr %ep, align 4\n")
     out.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
     out.push("  store i32 9001, ptr @__sh_err_tag, align 4\n")
     out.push("  store i32 %e, ptr @__sh_err_buf, align 4\n  ret void\n}\n\n")
 
-    out.push("define internal i32 @sh_last_errno() {\n")
+    out.push("define internal i32 @sh_last_errno() nounwind {\n")
     out.push("  %e = load i32, ptr @__sh_err_buf, align 4\n  ret i32 %e\n}\n\n")
 
     // Helper: pack sockaddr_in from i64 `(ip_u32 << 16) | port_u16`
-    out.push("define internal void @sh_fill_sockaddr(ptr %sa, i64 %packed) {\n")
+    out.push("define internal void @sh_fill_sockaddr(ptr %sa, i64 %packed) nounwind {\n")
     out.push("  call void @llvm.memset.p0.i64(ptr align 1 %sa, i8 0, i64 16, i1 false)\n")
     out.push("  store i8 16, ptr %sa, align 1\n")
     out.push("  %p1 = getelementptr inbounds i8, ptr %sa, i64 1\n  store i8 2, ptr %p1, align 1\n")
@@ -56,7 +56,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %p4 = getelementptr inbounds i8, ptr %sa, i64 4\n  store i32 %ip_be, ptr %p4, align 4\n  ret void\n}\n\n")
 
     // Net.socket() -> i32
-    out.push("define internal i32 @sh_net_socket() {\n")
+    out.push("define internal i32 @sh_net_socket() nounwind {\n")
     out.push("  %fd = call i32 @socket(i32 2, i32 1, i32 0)\n")
     out.push("  %bad = icmp slt i32 %fd, 0\n  br i1 %bad, label %err, label %ok\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i32 -1\n")
@@ -65,7 +65,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  ret i32 %fd\n}\n\n")
 
     // Net.set_nonblocking(fd, nb)
-    out.push("define internal void @sh_net_set_nb(i32 %fd, i1 %nb) {\n")
+    out.push("define internal void @sh_net_set_nb(i32 %fd, i1 %nb) nounwind {\n")
     out.push("  %fl = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 3)\n")
     out.push("  %bad = icmp slt i32 %fl, 0\n  br i1 %bad, label %err, label %do_set\n")
     out.push("do_set:\n  %on = or i32 %fl, 4\n  %off = and i32 %fl, -5\n  %nfl = select i1 %nb, i32 %on, i32 %off\n")
@@ -74,7 +74,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("err:\n  call void @sh_set_io_errno()\n  ret void\nok:\n  ret void\n}\n\n")
 
     // Net.listen(packed_addr, backlog) -> i32
-    out.push("define internal i32 @sh_net_listen(i64 %packed, i32 %backlog) {\n")
+    out.push("define internal i32 @sh_net_listen(i64 %packed, i32 %backlog) nounwind {\n")
     out.push("  %fd = call i32 @sh_net_socket()\n")
     out.push("  %bad0 = icmp slt i32 %fd, 0\n  br i1 %bad0, label %ret_err, label %opt\n")
     out.push("opt:\n  %one = alloca i32, align 4\n  store i32 1, ptr %one, align 4\n")
@@ -88,7 +88,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("ret_err:\n  ret i32 -1\nok:\n  ret i32 %fd\n}\n\n")
 
     // Net.local_port(fd) -> i16
-    out.push("define internal i16 @sh_net_local_port(i32 %fd) {\n")
+    out.push("define internal i16 @sh_net_local_port(i32 %fd) nounwind {\n")
     out.push("  %sa = alloca [16 x i8], align 4\n  %slen = alloca i32, align 4\n  store i32 16, ptr %slen, align 4\n")
     out.push("  %rc = call i32 @getsockname(i32 %fd, ptr %sa, ptr %slen)\n")
     out.push("  %bad = icmp slt i32 %rc, 0\n  br i1 %bad, label %err, label %ok\n")
@@ -97,7 +97,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %pbe = load i16, ptr %p2, align 2\n  %p = call i16 @llvm.bswap.i16(i16 %pbe)\n  ret i16 %p\n}\n\n")
 
     // Net.accept_nonblocking(fd) -> i32
-    out.push("define internal i32 @sh_net_accept_nb(i32 %fd) {\n")
+    out.push("define internal i32 @sh_net_accept_nb(i32 %fd) nounwind {\n")
     out.push("  %cfd = call i32 @accept(i32 %fd, ptr null, ptr null)\n")
     out.push("  %bad = icmp slt i32 %cfd, 0\n  br i1 %bad, label %err, label %ok\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i32 -1\n")
@@ -106,7 +106,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  call void @sh_net_set_nb(i32 %cfd, i1 true)\n  ret i32 %cfd\n}\n\n")
 
     // Net.connect_start(packed_addr) -> { i8, i32 } (0=Connected, 1=InProgress)
-    out.push("define internal { i8, i32 } @sh_net_connect_start(i64 %packed) {\n")
+    out.push("define internal { i8, i32 } @sh_net_connect_start(i64 %packed) nounwind {\n")
     out.push("  %fd = call i32 @sh_net_socket()\n  %bad0 = icmp slt i32 %fd, 0\n  br i1 %bad0, label %ret_z, label %do_c\n")
     out.push("do_c:\n  call void @sh_net_set_nb(i32 %fd, i1 true)\n")
     out.push("  %sa = alloca [16 x i8], align 4\n  call void @sh_fill_sockaddr(ptr %sa, i64 %packed)\n")
@@ -119,7 +119,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("ret_z:\n  ret { i8, i32 } zeroinitializer\n}\n\n")
 
     // Net.connect_finish(fd)
-    out.push("define internal void @sh_net_connect_finish(i32 %fd) {\n")
+    out.push("define internal void @sh_net_connect_finish(i32 %fd) nounwind {\n")
     out.push("  %so = alloca i32, align 4\n  %sl = alloca i32, align 4\n  store i32 0, ptr %so, align 4\n  store i32 4, ptr %sl, align 4\n")
     out.push("  %rc = call i32 @getsockopt(i32 %fd, i32 65535, i32 4103, ptr %so, ptr %sl)\n")
     out.push("  %bad = icmp slt i32 %rc, 0\n  br i1 %bad, label %err_e, label %chk_so\n")
@@ -128,14 +128,14 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("err_e:\n  call void @sh_set_io_errno()\n  ret void\nok:\n  ret void\n}\n\n")
 
     // Net.send(fd, ptr, len) -> i64
-    out.push("define internal i64 @sh_net_send(i32 %fd, ptr %p, i64 %n) {\n")
+    out.push("define internal i64 @sh_net_send(i32 %fd, ptr %p, i64 %n) nounwind {\n")
     out.push("  %z = icmp eq i64 %n, 0\n  br i1 %z, label %ret0, label %do_s\n")
     out.push("do_s:\n  %w = call i64 @send(i32 %fd, ptr %p, i64 %n, i32 0)\n")
     out.push("  %bad = icmp slt i64 %w, 0\n  br i1 %bad, label %err, label %done\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i64 0\ndone:\n  ret i64 %w\nret0:\n  ret i64 0\n}\n\n")
 
     // Non-blocking POSIX wakeup pipe for sub-ms kqueue notifications
-    out.push("define internal i64 @sh_pipe_open() {\n")
+    out.push("define internal i64 @sh_pipe_open() nounwind {\n")
     out.push("  %fds = alloca [2 x i32], align 4\n  store [2 x i32] [i32 -1, i32 -1], ptr %fds, align 4\n")
     out.push("  %rc = call i32 @pipe(ptr %fds)\n")
     out.push("  %rfd = load i32, ptr %fds, align 4\n")
@@ -144,18 +144,18 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %r64 = zext i32 %rfd to i64\n  %w64 = zext i32 %wfd to i64\n")
     out.push("  %hi = shl i64 %r64, 32\n  %pk = or i64 %hi, %w64\n  ret i64 %pk\n}\n\n")
 
-    out.push("define internal void @sh_pipe_wake(i32 %wfd) {\n")
+    out.push("define internal void @sh_pipe_wake(i32 %wfd) nounwind {\n")
     out.push("  %ok = icmp sge i32 %wfd, 0\n  br i1 %ok, label %do_w, label %done\n")
     out.push("do_w:\n  %b = alloca i8, align 1\n  store i8 1, ptr %b, align 1\n")
     out.push("  %w = call i64 @write(i32 %wfd, ptr %b, i64 1)\n  br label %done\ndone:\n  ret void\n}\n\n")
 
-    out.push("define internal void @sh_pipe_drain(i32 %rfd) {\n")
+    out.push("define internal void @sh_pipe_drain(i32 %rfd) nounwind {\n")
     out.push("entry:\n  %buf = alloca [64 x i8], align 1\n  br label %loop\n")
     out.push("loop:\n  %n = call i64 @read(i32 %rfd, ptr %buf, i64 64)\n")
     out.push("  %more = icmp sgt i64 %n, 0\n  br i1 %more, label %loop, label %done\ndone:\n  ret void\n}\n\n")
 
     // DNS resolve (IPv4 via POSIX getaddrinfo): returns host-order u32 IPv4 bits, sets err_flag on failure
-    out.push("define internal i32 @sh_dns_resolve(ptr %host_buf) {\n")
+    out.push("define internal i32 @sh_dns_resolve(ptr %host_buf) nounwind {\n")
     out.push("entry:\n  %cs = call ptr @sh_str_cstr(ptr %host_buf)\n")
     out.push("  %hints = alloca [48 x i8], align 8\n  call void @llvm.memset.p0.i64(ptr align 8 %hints, i8 0, i64 48, i1 false)\n")
     out.push("  %fp = getelementptr inbounds i8, ptr %hints, i64 4\n  store i32 2, ptr %fp, align 4\n")
@@ -172,7 +172,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("fail:\n  store i1 true, ptr @__sh_err_flag, align 1\n  store i32 9001, ptr @__sh_err_tag, align 4\n  ret i32 0\n}\n\n")
 
     // Env.arg(i) -> Option<str> (argv[i + 1])
-    out.push("define internal { i8, %Buf } @sh_env_arg_opt(i64 %idx) {\n")
+    out.push("define internal { i8, %Buf } @sh_env_arg_opt(i64 %idx) nounwind {\n")
     out.push("  %a = load i32, ptr @__sh_argc, align 4\n  %a64 = sext i32 %a to i64\n")
     out.push("  %pos = add i64 %idx, 1\n  %ok = icmp ult i64 %pos, %a64\n  br i1 %ok, label %some, label %none\n")
     out.push("some:\n  %b = call %Buf @sh_argv(i64 %pos)\n")
@@ -181,14 +181,14 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("none:\n  ret { i8, %Buf } zeroinitializer\n}\n\n")
 
     // Fs.read_text(path) -> %Buf (sets err_flag if file cannot be opened)
-    out.push("define internal %Buf @sh_fs_read_text(ptr %path) {\n")
+    out.push("define internal %Buf @sh_fs_read_text(ptr %path) nounwind {\n")
     out.push("  %cs = call ptr @sh_str_cstr(ptr %path)\n  %fp = call ptr @fopen(ptr %cs, ptr @__sh_rb)\n")
     out.push("  %ok = icmp ne ptr %fp, null\n  br i1 %ok, label %do_r, label %err\n")
     out.push("do_r:\n  %cl = call i32 @fclose(ptr %fp)\n  %res = call %Buf @sh_fs_read_str(ptr %path)\n  ret %Buf %res\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret %Buf zeroinitializer\n}\n\n")
 
     // Net.send_from(fd, buf_ptr, offset) -> i64
-    out.push("define internal i64 @sh_net_send_from(i32 %fd, ptr %buf, i64 %off) {\n")
+    out.push("define internal i64 @sh_net_send_from(i32 %fd, ptr %buf, i64 %off) nounwind {\n")
     out.push("  %lp = getelementptr inbounds %Buf, ptr %buf, i32 0, i32 1\n  %len = load i64, ptr %lp, align 8\n")
     out.push("  %rem = sub i64 %len, %off\n  %ok = icmp ugt i64 %len, %off\n  br i1 %ok, label %do_s, label %ret0\n")
     out.push("do_s:\n  %p = load ptr, ptr %buf, align 8\n  %sp = getelementptr inbounds i8, ptr %p, i64 %off\n")
@@ -197,7 +197,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i64 0\ndone:\n  ret i64 %w\nret0:\n  ret i64 0\n}\n\n")
 
     // Net.recv_upto(fd, dst_buf_ptr, max_n) -> i64
-    out.push("define internal i64 @sh_net_recv_upto(i32 %fd, ptr %dst, i64 %max_n) {\n")
+    out.push("define internal i64 @sh_net_recv_upto(i32 %fd, ptr %dst, i64 %max_n) nounwind {\n")
     out.push("  %tmp = alloca [16384 x i8], align 1\n")
     out.push("  %c1 = icmp ugt i64 %max_n, 16384\n  %cnt = select i1 %c1, i64 16384, i64 %max_n\n")
     out.push("  %got = call i64 @recv(i32 %fd, ptr %tmp, i64 %cnt, i32 0)\n")
@@ -207,20 +207,20 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("done:\n  ret i64 %got\nerr:\n  call void @sh_set_io_errno()\n  ret i64 0\n}\n\n")
 
     // Net.close_quiet(fd)
-    out.push("define internal void @sh_net_close(i32 %fd) {\n")
+    out.push("define internal void @sh_net_close(i32 %fd) nounwind {\n")
     out.push("  %ok = icmp sge i32 %fd, 0\n  br i1 %ok, label %do_c, label %done\n")
     out.push("do_c:\n  %rc = call i32 @close(i32 %fd)\n  br label %done\ndone:\n  ret void\n}\n\n")
 
     // Poll (macOS kqueue)
-    out.push("define internal i32 @sh_poll_open() {\n")
+    out.push("define internal i32 @sh_poll_open() nounwind {\n")
     out.push("  %kq = call i32 @kqueue()\n  %bad = icmp slt i32 %kq, 0\n  br i1 %bad, label %err, label %ok\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i32 -1\nok:\n  ret i32 %kq\n}\n\n")
 
-    out.push("define internal void @sh_poll_close(i32 %kq) {\n")
+    out.push("define internal void @sh_poll_close(i32 %kq) nounwind {\n")
     out.push("  call void @sh_net_close(i32 %kq)\n  ret void\n}\n\n")
 
     // interest bitmask: bit 0 = Readable (1), bit 1 = Writable (2)
-    out.push("define internal void @sh_poll_set(i32 %kq, i32 %fd, i64 %tok, i32 %interest) {\n")
+    out.push("define internal void @sh_poll_set(i32 %kq, i32 %fd, i64 %tok, i32 %interest) nounwind noinline {\n")
     out.push("  %ch = alloca [2 x %Kevent], align 8\n  %fd64 = sext i32 %fd to i64\n")
     out.push("  %r_bit = and i32 %interest, 1\n  %has_r = icmp ne i32 %r_bit, 0\n  %r_fl = select i1 %has_r, i16 5, i16 9\n")
     out.push("  %w_bit = and i32 %interest, 2\n  %has_w = icmp ne i32 %w_bit, 0\n  %w_fl = select i1 %has_w, i16 5, i16 9\n")
@@ -238,7 +238,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %k1_5 = getelementptr inbounds [2 x %Kevent], ptr %ch, i64 0, i64 1, i32 5\n  store i64 %tok, ptr %k1_5, align 8\n")
     out.push("  %rc = call i32 @kevent(i32 %kq, ptr %ch, i32 2, ptr null, i32 0, ptr null)\n  ret void\n}\n\n")
 
-    out.push("define internal void @sh_poll_del(i32 %kq, i32 %fd) {\n")
+    out.push("define internal void @sh_poll_del(i32 %kq, i32 %fd) nounwind noinline {\n")
     out.push("  %ch = alloca [2 x %Kevent], align 8\n  %fd64 = sext i32 %fd to i64\n")
     out.push("  call void @llvm.memset.p0.i64(ptr align 8 %ch, i8 0, i64 64, i1 false)\n")
     out.push("  %k0_0 = getelementptr inbounds [2 x %Kevent], ptr %ch, i64 0, i64 0, i32 0\n  store i64 %fd64, ptr %k0_0, align 8\n")
@@ -249,7 +249,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %k1_2 = getelementptr inbounds [2 x %Kevent], ptr %ch, i64 0, i64 1, i32 2\n  store i16 2, ptr %k1_2, align 2\n")
     out.push("  %rc = call i32 @kevent(i32 %kq, ptr %ch, i32 2, ptr null, i32 0, ptr null)\n  ret void\n}\n\n")
 
-    out.push("define internal i64 @sh_poll_wait(i32 %kq, ptr %ev_vec, i1 %has_to, i64 %to_ns) {\n")
+    out.push("define internal i64 @sh_poll_wait(i32 %kq, ptr %ev_vec, i1 %has_to, i64 %to_ns) nounwind noinline {\n")
     out.push("entry:\n  call void @sh_str_clear(ptr %ev_vec)\n")
     out.push("  %evs = alloca [64 x %Kevent], align 8\n  %ts = alloca %Timespec, align 8\n")
     out.push("  %sec = udiv i64 %to_ns, 1000000000\n  %nsec = urem i64 %to_ns, 1000000000\n")
@@ -273,10 +273,10 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("done:\n  ret i64 %n64\nerr:\n  call void @sh_set_io_errno()\n  ret i64 0\n}\n\n")
 
     // TimerHeap: O(N) compact flat-slot table (fast for up to tens of thousands of slots)
-    out.push("define internal ptr @sh_th_new() {\n")
+    out.push("define internal ptr @sh_th_new() nounwind {\n")
     out.push("  %h = call ptr @calloc(i64 1, i64 24)\n  ret ptr %h\n}\n\n")
 
-    out.push("define internal void @sh_th_set(ptr %h, i64 %slot, i1 %is_some, i64 %due) {\n")
+    out.push("define internal void @sh_th_set(ptr %h, i64 %slot, i1 %is_some, i64 %due) nounwind noinline {\n")
     out.push("entry:\n  %arrp = getelementptr inbounds %TimerHeap, ptr %h, i32 0, i32 0\n")
     out.push("  %capp = getelementptr inbounds %TimerHeap, ptr %h, i32 0, i32 1\n")
     out.push("  %lenp = getelementptr inbounds %TimerHeap, ptr %h, i32 0, i32 2\n")
@@ -299,7 +299,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %ap2 = getelementptr inbounds %TimerEntry, ptr %ep2, i32 0, i32 2\n  store i8 1, ptr %ap2, align 1\n")
     out.push("  %nl = add i64 %len0, 1\n  store i64 %nl, ptr %lenp, align 8\n  br label %done\ndone:\n  ret void\n}\n\n")
 
-    out.push("define internal { i8, i64 } @sh_th_pop_due(ptr %h, i64 %now) {\n")
+    out.push("define internal { i8, i64 } @sh_th_pop_due(ptr %h, i64 %now) nounwind noinline {\n")
     out.push("entry:\n  %arr = load ptr, ptr %h, align 8\n")
     out.push("  %lenp = getelementptr inbounds %TimerHeap, ptr %h, i32 0, i32 2\n  %len = load i64, ptr %lenp, align 8\n")
     out.push("  %best_i = alloca i64, align 8\n  %best_d = alloca i64, align 8\n  %found = alloca i1, align 1\n  %idx = alloca i64, align 8\n")
@@ -321,7 +321,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %r0 = insertvalue { i8, i64 } zeroinitializer, i8 1, 0\n  %r1 = insertvalue { i8, i64 } %r0, i64 %bsl, 1\n  ret { i8, i64 } %r1\n")
     out.push("miss:\n  ret { i8, i64 } zeroinitializer\n}\n\n")
 
-    out.push("define internal { i8, i64 } @sh_th_next(ptr %h) {\n")
+    out.push("define internal { i8, i64 } @sh_th_next(ptr %h) nounwind noinline {\n")
     out.push("entry:\n  %arr = load ptr, ptr %h, align 8\n")
     out.push("  %lenp = getelementptr inbounds %TimerHeap, ptr %h, i32 0, i32 2\n  %len = load i64, ptr %lenp, align 8\n")
     out.push("  %best_d = alloca i64, align 8\n  %found = alloca i1, align 1\n  %idx = alloca i64, align 8\n")
@@ -341,7 +341,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("miss:\n  ret { i8, i64 } zeroinitializer\n}\n\n")
 
     // CLI argv helpers for @derive(cli.Command)
-    out.push("define internal i1 @sh_cli_find_flag(ptr %flag, i64 %flen) {\n")
+    out.push("define internal i1 @sh_cli_find_flag(ptr %flag, i64 %flen) nounwind {\n")
     out.push("entry:\n  %ac32 = load i32, ptr @__sh_argc, align 4\n  %ac = sext i32 %ac32 to i64\n  %av = load ptr, ptr @__sh_argv, align 8\n")
     out.push("  %idx = alloca i64, align 8\n  store i64 1, ptr %idx, align 8\n  br label %loop\n")
     out.push("loop:\n  %i = load i64, ptr %idx, align 8\n  %ok = icmp ult i64 %i, %ac\n  br i1 %ok, label %step, label %miss\n")
@@ -351,7 +351,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("nxt:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %idx, align 8\n  br label %loop\n")
     out.push("hit:\n  ret i1 true\nmiss:\n  ret i1 false\n}\n\n")
 
-    out.push("define internal %Buf @sh_cli_find_opt(ptr %flag, i64 %flen, ptr %found_out) {\n")
+    out.push("define internal %Buf @sh_cli_find_opt(ptr %flag, i64 %flen, ptr %found_out) nounwind noinline {\n")
     out.push("entry:\n  store i1 false, ptr %found_out, align 1\n  %res = alloca %Buf, align 8\n  store %Buf zeroinitializer, ptr %res, align 8\n")
     out.push("  %ac32 = load i32, ptr @__sh_argc, align 4\n  %ac = sext i32 %ac32 to i64\n  %av = load ptr, ptr @__sh_argv, align 8\n")
     out.push("  %idx = alloca i64, align 8\n  store i64 1, ptr %idx, align 8\n  br label %loop\n")
@@ -370,7 +370,7 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("nxt:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %idx, align 8\n  br label %loop\n")
     out.push("done:\n  %out = load %Buf, ptr %res, align 8\n  ret %Buf %out\n}\n\n")
 
-    out.push("define internal i64 @sh_parse_u64_strict(ptr %s, ptr %ok_out) {\n")
+    out.push("define internal i64 @sh_parse_u64_strict(ptr %s, ptr %ok_out) nounwind noinline {\n")
     out.push("entry:\n  %lp = getelementptr inbounds %Buf, ptr %s, i32 0, i32 1\n  %len = load i64, ptr %lp, align 8\n")
     out.push("  %z = icmp eq i64 %len, 0\n  br i1 %z, label %bad, label %init\n")
     out.push("init:\n  %p = load ptr, ptr %s, align 8\n  %acc = alloca i64, align 8\n  %idx = alloca i64, align 8\n")
