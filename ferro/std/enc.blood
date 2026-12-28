@@ -1,0 +1,200 @@
+// Ferro binary-to-text codecs: Hex, RFC 4648 Base64 (Standard & URL) & Percent-encoding (<= 1286 prod LOC).
+namespace std.enc;
+
+pub fn hex_digit_lower(v: u64) -> u8 {
+    let nib: u8 = (v & 15u64).to_u8()
+    if nib < 10u8 { 48u8 + nib } else { 87u8 + nib }
+}
+
+pub fn hex_digit_upper(v: u64) -> u8 {
+    let nib: u8 = (v & 15u64).to_u8()
+    if nib < 10u8 { 48u8 + nib } else { 55u8 + nib }
+}
+
+pub fn hex_val(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    255u8
+}
+
+pub fn hex_encode_bytes(src: [u8], upper: bool) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len() * 2)
+    for i in 0..src.len() {
+        let b: u64 = src[i].to_u64()
+        if upper {
+            out.push_byte(hex_digit_upper(b >> 4))
+            out.push_byte(hex_digit_upper(b))
+        } else {
+            out.push_byte(hex_digit_lower(b >> 4))
+            out.push_byte(hex_digit_lower(b))
+        }
+    }
+    out
+}
+
+pub fn hex_decode_bytes(hex_in: [u8], mut out: Bytes) -> u64 fails { Malformed } {
+    let n: u64 = hex_in.len()
+    if (n & 1u64) != 0u64 { fail Malformed {} }
+    let i: u64 = 0
+    while i < n {
+        let hi: u8 = hex_val(hex_in[i])
+        let lo: u8 = hex_val(hex_in[i + 1])
+        if hi > 15u8 || lo > 15u8 { fail Malformed {} }
+        out.push_byte((hi << 4) | lo)
+        i = i + 2
+    }
+    n >> 1
+}
+
+fn b64_char(idx: u8, url_safe: bool) -> u8 {
+    if idx < 26u8 { return 65u8 + idx }
+    if idx < 52u8 { return 71u8 + idx }
+    if idx < 62u8 { return idx - 4u8 }
+    if idx == 62u8 { return if url_safe { 45u8 } else { 43u8 } }
+    if url_safe { 95u8 } else { 47u8 }
+}
+
+fn b64_val(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { return b - 65u8 }
+    if b >= 97u8 && b <= 122u8 { return b - 71u8 }
+    if b >= 48u8 && b <= 57u8 { return b + 4u8 }
+    if b == 43u8 || b == 45u8 { return 62u8 }
+    if b == 47u8 || b == 95u8 { return 63u8 }
+    255u8
+}
+
+pub fn base64_encode(src: [u8], url_safe: bool, pad: bool) -> Bytes {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity(((n + 2) / 3) * 4)
+    let i: u64 = 0
+    while i + 3 <= n {
+        let v: u64 = (src[i].to_u64() << 16) | (src[i + 1].to_u64() << 8) | src[i + 2].to_u64()
+        out.push_byte(b64_char(((v >> 18) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char(((v >> 12) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char(((v >> 6) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char((v & 63).to_u8(), url_safe))
+        i = i + 3
+    }
+    let rem: u64 = n - i
+    if rem == 1 {
+        let v: u64 = src[i].to_u64()
+        out.push_byte(b64_char(((v >> 2) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char(((v << 4) & 63).to_u8(), url_safe))
+        if pad { out.push_byte(61u8); out.push_byte(61u8) }
+    } else if rem == 2 {
+        let v: u64 = (src[i].to_u64() << 8) | src[i + 1].to_u64()
+        out.push_byte(b64_char(((v >> 10) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char(((v >> 4) & 63).to_u8(), url_safe))
+        out.push_byte(b64_char(((v << 2) & 63).to_u8(), url_safe))
+        if pad { out.push_byte(61u8) }
+    }
+    out
+}
+
+pub fn base64_decode(enc: [u8], mut out: Bytes) -> u64 fails { Malformed } {
+    let end: u64 = enc.len()
+    while end > 0 && enc[end - 1] == 61u8 { end = end - 1 }
+    if (end & 3u64) == 1u64 { fail Malformed {} }
+    let start_len: u64 = out.len()
+    let i: u64 = 0
+    while i + 4 <= end {
+        let a: u8 = b64_val(enc[i])
+        let b: u8 = b64_val(enc[i + 1])
+        let c: u8 = b64_val(enc[i + 2])
+        let d: u8 = b64_val(enc[i + 3])
+        if a > 63u8 || b > 63u8 || c > 63u8 || d > 63u8 { fail Malformed {} }
+        let v: u64 = (a.to_u64() << 18) | (b.to_u64() << 12) | (c.to_u64() << 6) | d.to_u64()
+        out.push_byte(((v >> 16) & 255).to_u8())
+        out.push_byte(((v >> 8) & 255).to_u8())
+        out.push_byte((v & 255).to_u8())
+        i = i + 4
+    }
+    let rem: u64 = end - i
+    if rem == 2 {
+        let a: u8 = b64_val(enc[i])
+        let b: u8 = b64_val(enc[i + 1])
+        if a > 63u8 || b > 63u8 { fail Malformed {} }
+        out.push_byte(((a << 2) | (b >> 4)))
+    } else if rem == 3 {
+        let a: u8 = b64_val(enc[i])
+        let b: u8 = b64_val(enc[i + 1])
+        let c: u8 = b64_val(enc[i + 2])
+        if a > 63u8 || b > 63u8 || c > 63u8 { fail Malformed {} }
+        let v: u64 = (a.to_u64() << 12) | (b.to_u64() << 6) | c.to_u64()
+        out.push_byte(((v >> 10) & 255).to_u8())
+        out.push_byte(((v >> 2) & 255).to_u8())
+    }
+    out.len() - start_len
+}
+
+fn is_unreserved_uri(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8
+}
+
+pub fn percent_encode(src: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(src.len())
+    for i in 0..src.len() {
+        let b: u8 = src[i]
+        if is_unreserved_uri(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(hex_digit_upper((b & 15u8).to_u64()))
+        }
+    }
+    out
+}
+
+pub fn percent_decode(src: [u8]) -> Bytes {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if src[i] == 37u8 && i + 2 < n {
+            let hi: u8 = hex_val(src[i + 1])
+            let lo: u8 = hex_val(src[i + 2])
+            if hi <= 15u8 && lo <= 15u8 {
+                out.push_byte((hi << 4) | lo)
+                i = i + 3
+                continue
+            }
+        }
+        out.push_byte(src[i])
+        i = i + 1
+    }
+    out
+}
+
+test "enc_hex_roundtrip_and_malformed" {
+    let raw: Bytes = std.bytes.from_str("Ferro!")
+    let hx: Bytes = hex_encode_bytes(raw.view_of(), false)
+    assert hx.len() == 12
+    let dec: Bytes = Bytes.new()
+    let n: u64 = try { hex_decode_bytes(hx.view_of(), mut dec)? } catch { _ => 0 }
+    assert n == 6 && std.bytes.eq(dec.view_of(), raw.view_of())
+    let bad: Bytes = std.bytes.from_str("zz")
+    let bad_n: u64 = try { hex_decode_bytes(bad.view_of(), mut dec)? } catch { _ => 999 }
+    assert bad_n == 999
+}
+
+test "enc_base64_standard_and_url_roundtrip" {
+    let raw: Bytes = std.bytes.from_str("hello ferro world!")
+    let b64: Bytes = base64_encode(raw.view_of(), false, true)
+    let dec: Bytes = Bytes.new()
+    let n: u64 = try { base64_decode(b64.view_of(), mut dec)? } catch { _ => 0 }
+    assert n == raw.len() && std.bytes.eq(dec.view_of(), raw.view_of())
+    let u64s: Bytes = base64_encode(raw.view_of(), true, false)
+    let dec2: Bytes = Bytes.new()
+    let n2: u64 = try { base64_decode(u64s.view_of(), mut dec2)? } catch { _ => 0 }
+    assert n2 == raw.len() && std.bytes.eq(dec2.view_of(), raw.view_of())
+}
+
+test "enc_percent_roundtrip" {
+    let raw: Bytes = std.bytes.from_str("a b/c?d=1")
+    let pe: Bytes = percent_encode(raw.view_of())
+    let pd: Bytes = percent_decode(pe.view_of())
+    assert pe.len() > raw.len() && std.bytes.eq(pd.view_of(), raw.view_of())
+}

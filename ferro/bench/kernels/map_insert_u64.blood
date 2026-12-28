@@ -1,0 +1,56 @@
+// Ferro conformance & benchmark kernel: map_insert_u64
+// Golden checksum (blood/bench/bvr/sums.tsv): 4199424
+namespace bench.kernels.map_insert_u64;
+
+@overflow(wrap)
+fn hash_k(k: u64) -> u64 {
+    let x: u64 = k ^ (k >> 30)
+    x * 0xbf58476d1ce4e5b9
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 4194304
+    let cap: u64 = 8192
+    let mask: u64 = cap - 1
+    provide { Arena } {
+        let keys: [u64] = std.slice.new<u64>(cap, 0)
+        let vals: [u64] = std.slice.new<u64>(cap, 0)
+        let stamp: [u32] = std.slice.new<u32>(cap, 0u32)
+        let sum: u64 = 0
+        for p in 0..(n / 4096) {
+            let ep: u32 = (p + 1).to_u32()
+            let cnt: u64 = 0
+            for i in 0..4096u64 {
+                let k: u64 = (i + p) * 2654435761
+                let slot: u64 = (hash_k(k) >> 32) & mask
+                loop {
+                    if stamp[slot] != ep {
+                        stamp[slot] = ep
+                        keys[slot] = k
+                        vals[slot] = i
+                        cnt = cnt + 1
+                        break
+                    }
+                    if keys[slot] == k {
+                        vals[slot] = i
+                        break
+                    }
+                    slot = (slot + 1) & mask
+                }
+            }
+            let target: u64 = (p + 5) * 2654435761
+            let qslot: u64 = (hash_k(target) >> 32) & mask
+            let hit: u64 = 0
+            while stamp[qslot] == ep {
+                if keys[qslot] == target {
+                    hit = vals[qslot]
+                    break
+                }
+                qslot = (qslot + 1) & mask
+            }
+            sum = sum + cnt + hit
+        }
+        sum
+    }
+}

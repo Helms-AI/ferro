@@ -815,7 +815,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     ExprKind::Int { value, .. } => value as usize,
                     _ => 1,
                 };
-                self.eval_to_temp(ty, span, MirRvalue::AggregateArray(vec![e; n.min(64)]))
+                self.eval_to_temp(ty, span, MirRvalue::AggregateArray(vec![e; n.min(65_536)]))
             }
             ExprKind::Field { base, field } => {
                 let fname = self.lowerer.interner.resolve(*field).to_owned();
@@ -1308,6 +1308,20 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                             .join("_");
                         let spec_sym = format!("{}__ev__{ev_tag}", raw_name.replace('.', "__"));
                         if !self.lowerer.specialized_fns.borrow().contains_key(&spec_sym) {
+                            let placeholder = MirFn {
+                                def_id: def_opt,
+                                symbol: spec_sym.clone(),
+                                param_count: 0,
+                                ret_ty: TypeTable::UNIT,
+                                fail_ty: None,
+                                locals: Vec::new(),
+                                blocks: Vec::new(),
+                                wrap_overflow: wrap,
+                                is_test: false,
+                                is_export: false,
+                                span,
+                            };
+                            self.lowerer.specialized_fns.borrow_mut().insert(spec_sym.clone(), placeholder);
                             let spec_fn = self.lowerer.lower_fn_with_evidence(
                                 def_opt,
                                 spec_sym.clone(),
@@ -1485,15 +1499,64 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 });
                 return Operand::Copy(Place::local(dst));
             }
-            if recv_path == "std.num" && mname == "parse_u64" && args.len() == 1 {
-                let arg0 = self.lower_expr(args[0].expr);
+            if recv_path == "std.num" && matches!(mname.as_str(), "parse_u64" | "parse_f64") && args.len() == 1 {
+                let arg0 = self
+                    .try_lower_place(args[0].expr)
+                    .map(Operand::MutAddr)
+                    .unwrap_or_else(|| self.lower_expr(args[0].expr));
+                let (ok_ty, intr) = if mname == "parse_f64" {
+                    (TypeTable::F64, "num_parse_f64")
+                } else {
+                    (TypeTable::U64, "num_parse_u64")
+                };
                 return self.emit_failable_call(
-                    TypeTable::U64,
+                    ok_ty,
                     TypeTable::U8,
-                    MirCallee::Intrinsic("num_parse_u64".to_owned()),
+                    MirCallee::Intrinsic(intr.to_owned()),
                     vec![arg0],
                     span,
                 );
+            }
+            if recv_path == "std.text" && mname == "join_into" && args.len() == 3 {
+                let bp = self.lower_to_place(args[0].expr);
+                let parts_op = self.lower_expr(args[1].expr);
+                let sep_op = self
+                    .try_lower_place(args[2].expr)
+                    .map(Operand::MutAddr)
+                    .unwrap_or_else(|| self.lower_expr(args[2].expr));
+                self.push_stmt(MirStmt::Call {
+                    dst: None,
+                    failable: None,
+                    callee: MirCallee::Intrinsic("text_join_into".to_owned()),
+                    args: vec![Operand::MutAddr(bp), parts_op, sep_op],
+                    span,
+                });
+                return Operand::Unit;
+            }
+            if recv_path == "std.text" && mname == "push_f64_shortest" && args.len() == 2 {
+                let sp = self.lower_to_place(args[0].expr);
+                let v_op = self.lower_expr(args[1].expr);
+                self.push_stmt(MirStmt::Call {
+                    dst: None,
+                    failable: None,
+                    callee: MirCallee::Intrinsic("text_push_f64_shortest".to_owned()),
+                    args: vec![Operand::MutAddr(sp), v_op],
+                    span,
+                });
+                return Operand::Unit;
+            }
+            if recv_path == "std.compress" && mname == "zstd_decompress" && args.len() == 2 {
+                let c_op = self.lower_expr(args[0].expr);
+                let m_op = self.lower_expr(args[1].expr);
+                let dst = self.temp_local(ret_ty, span);
+                self.push_stmt(MirStmt::Call {
+                    dst: Some(Place::local(dst)),
+                    failable: None,
+                    callee: MirCallee::Intrinsic("compress_zstd_decompress".to_owned()),
+                    args: vec![c_op, m_op],
+                    span,
+                });
+                return Operand::Copy(Place::local(dst));
             }
             if recv_path == "std.hash" && matches!(mname.as_str(), "blake3" | "sha256") && args.len() == 1 {
                 let arg0 = self.lower_expr(args[0].expr);
@@ -1528,6 +1591,56 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 });
                 return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
             }
+            if recv_path == "std.enc" {
+                if mname == "hex_str" && args.len() == 1 {
+                    let arg0 = self.lower_expr(args[0].expr);
+                    let dst = self.temp_local(TypeTable::STR, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic("enc_hex_str".to_owned()),
+                        args: vec![arg0],
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+                if mname == "push_hex_decoded" && args.len() == 2 {
+                    let bp = self.lower_to_place(args[0].expr);
+                    let s_op = self.lower_expr(args[1].expr);
+                    return self.emit_failable_call(
+                        TypeTable::U64,
+                        TypeTable::U8,
+                        MirCallee::Intrinsic("enc_push_hex_decoded".to_owned()),
+                        vec![Operand::MutAddr(bp), s_op],
+                        span,
+                    );
+                }
+                if mname == "pack_varint" && args.len() == 2 {
+                    let bp = self.lower_to_place(args[0].expr);
+                    let v_op = self.lower_expr(args[1].expr);
+                    self.push_stmt(MirStmt::Call {
+                        dst: None,
+                        failable: None,
+                        callee: MirCallee::Intrinsic("enc_pack_varint".to_owned()),
+                        args: vec![Operand::MutAddr(bp), v_op],
+                        span,
+                    });
+                    return Operand::Unit;
+                }
+                if mname == "unpack_varint" && args.len() == 2 {
+                    let s_op = self.lower_expr(args[0].expr);
+                    let at_p = self.lower_to_place(args[1].expr);
+                    let dst = self.temp_local(TypeTable::U64, span);
+                    self.push_stmt(MirStmt::Call {
+                        dst: Some(Place::local(dst)),
+                        failable: None,
+                        callee: MirCallee::Intrinsic("enc_unpack_varint".to_owned()),
+                        args: vec![s_op, Operand::MutAddr(at_p)],
+                        span,
+                    });
+                    return Operand::Copy(Place::local(dst));
+                }
+            }
         }
 
         let recv_ty = self.lowerer.typed.types.shallow_resolve(self.expr_ty(receiver));
@@ -1535,7 +1648,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
 
         // Place-addressed container & 24B SSO `str` methods (zero unnecessary copies; mutates receiver in-place!)
         match (&recv_ty_kind, mname.as_str()) {
-            (Ty::Str, "push" | "push_u64" | "clear" | "byte") => {
+            (Ty::Str, "push" | "push_u64" | "clear" | "byte" | "hash_fast") => {
                 let rp = self.lower_to_place(receiver);
                 let mut call_args = vec![Operand::MutAddr(rp)];
                 for a in args {
@@ -1545,6 +1658,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     "push" => "str_push_str",
                     "push_u64" => "str_push_u64",
                     "clear" => "str_clear",
+                    "hash_fast" => "str_hash_fast",
                     _ => "str_byte",
                 };
                 let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));
@@ -1557,7 +1671,18 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 });
                 return dst.map(|d| Operand::Copy(Place::local(d))).unwrap_or(Operand::Unit);
             }
-            (Ty::Nominal { name, .. }, "push" | "push_byte" | "pop" | "sort_u64" | "sort" | "view_of" | "byte" | "truncate" | "clear")
+            (Ty::Slice { .. }, "sort_u64") => {
+                let s_op = self.lower_expr(receiver);
+                self.push_stmt(MirStmt::Call {
+                    dst: None,
+                    failable: None,
+                    callee: MirCallee::Intrinsic("slice_sort_u64".to_owned()),
+                    args: vec![s_op],
+                    span,
+                });
+                return Operand::Unit;
+            }
+            (Ty::Nominal { name, .. }, "push" | "push_byte" | "push_bytes" | "pop" | "sort_u64" | "sort" | "view_of" | "byte" | "truncate" | "reserve" | "clear")
                 if name == "Vec" || name == "Bytes" =>
             {
                 let rp = self.lower_to_place(receiver);
@@ -1567,11 +1692,13 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 }
                 let intr = match mname.as_str() {
                     "push" | "push_byte" => "vec_push",
+                    "push_bytes" => "bytes_push_bytes",
                     "pop" => "vec_pop",
                     "sort_u64" | "sort" => "vec_sort_u64",
                     "view_of" => "vec_view_of",
                     "byte" => "bytes_byte",
                     "truncate" => "bytes_truncate",
+                    "reserve" => "bytes_reserve",
                     _ => "vec_clear",
                 };
                 let dst = (ret_ty != TypeTable::UNIT).then(|| self.temp_local(ret_ty, span));

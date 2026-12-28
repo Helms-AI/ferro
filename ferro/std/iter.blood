@@ -1,0 +1,29 @@
+// Ferro zero-allocation slice iteration combinators (<= 29 total LOC).
+namespace std.iter;
+
+@overflow(wrap)
+pub fn sum_u64(xs: [u64]) -> u64 {
+    let acc: u64 = 0
+    let n: u64 = xs.len()
+    for i in 0..n { acc = acc + xs[i] }
+    acc
+}
+
+@overflow(wrap)
+pub fn fold_xor_mul(xs: [u64], init: u64, factor: u64) -> u64 {
+    let acc: u64 = init
+    let n: u64 = xs.len()
+    for i in 0..n { acc = (acc ^ xs[i]) * factor }
+    acc
+}
+
+pub fn count_ge(xs: [u64], thresh: u64) -> u64 {
+    let c: u64 = 0
+    for i in 0..xs.len() { if xs[i] >= thresh { c = c + 1 } }
+    c
+}
+
+test "iter_ops" {
+    let v: Vec<u64> = Vec.filled<u64>(4, 25)
+    assert sum_u64(v.view_of()) == 100 && count_ge(v.view_of(), 25) == 4 && fold_xor_mul(v.view_of(), 1, 3) != 0
+}

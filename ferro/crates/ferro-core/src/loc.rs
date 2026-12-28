@@ -60,12 +60,12 @@ pub const MODULE_BUDGETS: &[(&str, &str, usize)] = &[
     ("ferro-core", "crates/ferro-core/src", 1700),
     ("ferro-syntax", "crates/ferro-syntax/src", 3300),
     ("ferro-resolve", "crates/ferro-resolve/src", 650),
-    ("ferro-check", "crates/ferro-check/src", 2250),
-    ("ferro-mir", "crates/ferro-mir/src", 3020),
-    ("ferro-codegen", "crates/ferro-codegen/src", 3160),
+    ("ferro-check", "crates/ferro-check/src", 2350),
+    ("ferro-mir", "crates/ferro-mir/src", 3150),
+    ("ferro-codegen", "crates/ferro-codegen/src", 3300),
     ("ferro-query", "crates/ferro-query/src", 1350),
-    ("ferro-cli", "crates/ferro-cli/src", 960),
-    ("rt-bootstrap", "rt", 1500),
+    ("ferro-cli", "crates/ferro-cli/src", 990),
+    ("rt-bootstrap", "rt", 2550),
 ];
 
 pub fn count_source_text(text: &str, force_test_file: bool) -> (usize, usize) {

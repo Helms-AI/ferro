@@ -280,9 +280,22 @@ declare void @ferro_rt_vec_grow(ptr, i64)
 declare void @ferro_rt_vec_drop(ptr, i64)
 declare void @ferro_rt_str_drop(ptr)
 declare void @ferro_rt_bytes_from_str(ptr, ptr)
+declare void @ferro_rt_push_f64_shortest(ptr, double)
+declare i1 @ferro_rt_parse_f64(ptr, ptr)
+declare void @ferro_rt_read_file(ptr, ptr)
+declare void @ferro_rt_zstd_decompress(ptr, ptr, i64, i64)
+declare i64 @ferro_rt_str_hash_fast(ptr)
+declare void @ferro_rt_str_join_into(ptr, ptr, i64, ptr)
 declare i1 @ferro_rt_parse_u64(ptr, ptr)
 declare void @ferro_rt_sort_u64(ptr, i64)
 declare i1 @ferro_rt_bytes_eq(ptr, ptr, i64)
+declare i64 @ferro_rt_find_byte(ptr, i64, i64, i64, i8)
+declare i64 @ferro_rt_bytes_find(ptr, i64, i64, i64, ptr, i64)
+declare void @ferro_rt_hex_encode(ptr, ptr, i64)
+declare i1 @ferro_rt_hex_decode(ptr, ptr, ptr)
+declare void @ferro_rt_pack_varint(ptr, i64)
+declare i64 @ferro_rt_unpack_varint(ptr, i64, ptr)
+declare void @ferro_rt_bytes_push_slice(ptr, ptr, i64)
 declare i1 @ferro_rt_validate_utf8(ptr, i64)
 declare void @ferro_rt_blake3(ptr, i64, ptr)
 declare void @ferro_rt_sha256(ptr, i64, ptr)
@@ -445,7 +458,13 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
 
         let is_bench_step = func.symbol.ends_with("__run") || func.symbol.contains("__row_");
         let linkage = if func.is_export || func.symbol == "ferro_user_main" || func.is_test { "" } else { "internal fastcc " };
-        let fn_attr = if is_bench_step { "noinline #0" } else { "#0" };
+        let fn_attr = if is_bench_step {
+            "noinline #0"
+        } else if linkage.starts_with("internal") && func.blocks.len() <= 24 {
+            "inlinehint #0"
+        } else {
+            "#0"
+        };
         self.ir(format_args!(
             "define {linkage}{ret_llvm} @{}({}) {fn_attr} {{\nentry_alloca:\n  %scratch_s0 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_s1 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_i64 = alloca i64, align 8\n  %scratch_enum = alloca [128 x i8], align 8",
             func.symbol,
@@ -629,20 +648,20 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             self.fresh_label("sc_fast"), self.fresh_label("sc_slow"), self.fresh_label("sc_done"),
                         );
                         self.ir(format_args!(
-                            "  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 2\n  {cv} = load i64, ptr {cp}, align 8\n  {hp} = icmp sgt i64 {cv}, 0\n  br i1 {hp}, label %{fl}, label %{sl}\n{fl}:\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  store i64 0, ptr {lp}, align 8\n  br label %{dl_lbl}\n{sl}:\n  call void @ferro_rt_str_reset_empty(ptr {dp})\n  br label %{dl_lbl}\n{dl_lbl}:"
+                            "  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 2\n  {cv} = load i64, ptr {cp}, align 8\n  {hp} = icmp sgt i64 {cv}, 0\n  br i1 {hp}, label %{fl}, label %{sl}\n{fl}:\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  store i64 0, ptr {lp}, align 8\n  br label %{dl_lbl}\n{sl}:\n  store {{ ptr, i64, i64 }} {{ ptr null, i64 0, i64 -9223372036854775808 }}, ptr {dp}, align 8\n  br label %{dl_lbl}\n{dl_lbl}:"
                         ));
                     }
                     "str_byte" if args.len() == 2 => {
                         if let Some(d) = dst {
                             let sp = self.operand_as_str_ptr(func, &args[0], 0);
                             let idx = self.emit_operand(func, &args[1], TypeTable::U64);
-                            let (tp, tb, ts, isso, hp, bp, ep, ch, dp) = (
+                            let (wp, w2, tb, isso, hp, bp, ep, ch, dp) = (
                                 self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                                 self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                                 self.emit_place_addr(func, d),
                             );
                             self.ir(format_args!(
-                                "  {tp} = getelementptr inbounds i8, ptr {sp}, i64 23\n  {tb} = load i8, ptr {tp}, align 1\n  {ts} = sub i8 {tb}, -128\n  {isso} = icmp ule i8 {ts}, 23\n  {hp} = load ptr, ptr {sp}, align 8\n  {bp} = select i1 {isso}, ptr {sp}, ptr {hp}\n  {ep} = getelementptr inbounds i8, ptr {bp}, i64 {idx}\n  {ch} = load i8, ptr {ep}, align 1\n  store i8 {ch}, ptr {dp}, align 1"
+                                "  {wp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {sp}, i32 0, i32 2\n  {w2} = load i64, ptr {wp}, align 8\n  {tb} = lshr i64 {w2}, 56\n  {isso} = icmp uge i64 {tb}, 128\n  {hp} = load ptr, ptr {sp}, align 8\n  {bp} = select i1 {isso}, ptr {sp}, ptr {hp}\n  {ep} = getelementptr inbounds i8, ptr {bp}, i64 {idx}\n  {ch} = load i8, ptr {ep}, align 1\n  store i8 {ch}, ptr {dp}, align 1"
                             ));
                         }
                     }
@@ -705,14 +724,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             }
                         }
                         let vp = self.emit_operand(func, &args[0], vty);
-                        let (lp, cp, old_p, len_v, cap_v, full, grow_l, push_l, nc0, lt64, ncap, new_p, data_p, slot, nlen) = (
+                        let (lp, cp, old_p, len_v, cap_v, full, grow_l, push_l, q4, x4, x2, nc0, lt64, ncap, new_p, data_p, slot, nlen) = (
                             self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                             self.fresh_label("vgrow"), self.fresh_label("vpush"),
+                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                             self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                         );
                         let es = el.size.max(1);
                         self.ir(format_args!(
-                            "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 2\n  {old_p} = load ptr, ptr {vp}, align 8\n  {len_v} = load i64, ptr {lp}, align 8\n  {cap_v} = load i64, ptr {cp}, align 8\n  {full} = icmp eq i64 {len_v}, {cap_v}\n  br i1 {full}, label %{grow_l}, label %{push_l}\n{grow_l}:\n  {nc0} = shl i64 {cap_v}, 1\n  {lt64} = icmp ult i64 {nc0}, 256\n  {ncap} = select i1 {lt64}, i64 256, i64 {nc0}\n  {new_p} = call noalias ptr @ferro_rt_vec_grow_ptr(ptr {old_p}, i64 {es}, i64 {cap_v}, i64 {ncap})\n  store ptr {new_p}, ptr {vp}, align 8\n  store i64 {ncap}, ptr {cp}, align 8\n  br label %{push_l}\n{push_l}:\n  {data_p} = load ptr, ptr {vp}, align 8\n  {slot} = getelementptr inbounds {}, ptr {data_p}, i64 {len_v}\n  store {} {ev}, ptr {slot}, align {}\n  {nlen} = add i64 {len_v}, 1\n  store i64 {nlen}, ptr {lp}, align 8",
+                            "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 2\n  {old_p} = load ptr, ptr {vp}, align 8\n  {len_v} = load i64, ptr {lp}, align 8\n  {cap_v} = load i64, ptr {cp}, align 8\n  {full} = icmp eq i64 {len_v}, {cap_v}\n  br i1 {full}, label %{grow_l}, label %{push_l}\n{grow_l}:\n  {q4} = icmp ult i64 {cap_v}, 2097152\n  {x4} = shl i64 {cap_v}, 2\n  {x2} = shl i64 {cap_v}, 1\n  {nc0} = select i1 {q4}, i64 {x4}, i64 {x2}\n  {lt64} = icmp ult i64 {nc0}, 256\n  {ncap} = select i1 {lt64}, i64 256, i64 {nc0}\n  {new_p} = call noalias ptr @ferro_rt_vec_grow_ptr(ptr {old_p}, i64 {es}, i64 {cap_v}, i64 {ncap})\n  store ptr {new_p}, ptr {vp}, align 8\n  store i64 {ncap}, ptr {cp}, align 8\n  br label %{push_l}\n{push_l}:\n  {data_p} = load ptr, ptr {vp}, align 8\n  {slot} = getelementptr inbounds {}, ptr {data_p}, i64 {len_v}\n  store {} {ev}, ptr {slot}, align {}\n  {nlen} = add i64 {len_v}, 1\n  store i64 {nlen}, ptr {lp}, align 8",
                             el.llvm_ty, el.llvm_ty, el.align.max(1)
                         ));
                     }
@@ -742,6 +762,24 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                         self.ir(format_args!(
                             "  {dp_data} = load ptr, ptr {vp}, align 8\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 1\n  {len_v} = load i64, ptr {lp}, align 8\n  call void @ferro_rt_sort_u64(ptr {dp_data}, i64 {len_v})"
                         ));
+                    }
+                    "slice_sort_u64" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                        self.ir(format_args!("  call void @ferro_rt_sort_u64(ptr {p}, i64 {l})"));
+                    }
+                    "str_hash_fast" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let sp = self.operand_as_str_ptr(func, &args[0], 0);
+                            let (h, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {h} = call i64 @ferro_rt_str_hash_fast(ptr {sp})\n  store i64 {h}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "text_join_into" if args.len() == 3 && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let (pp, pl) = self.extract_slice_ptr_len64(func, &args[1]);
+                        let sp = self.operand_as_str_ptr(func, &args[2], 0);
+                        self.ir(format_args!("  call void @ferro_rt_str_join_into(ptr {bp}, ptr {pp}, i64 {pl}, ptr {sp})"));
                     }
                     "vec_view_of" if args.len() == 1 => {
                         if let Some(d) = dst {
@@ -774,6 +812,38 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {bp}, i32 0, i32 1\n  {cur} = load i64, ptr {lp}, align 8\n  {lt} = icmp ult i64 {nl}, {cur}\n  {mn} = select i1 {lt}, i64 {nl}, i64 {cur}\n  store i64 {mn}, ptr {lp}, align 8"
                         ));
                     }
+                    "bytes_reserve" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let ext = self.emit_operand(func, &args[1], TypeTable::U64);
+                        let (lp, cp, cl, cc, need, gt, gl, dl_l, op, x2, lt2, mx, np) = (
+                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
+                            self.fresh_label("bres_g"), self.fresh_label("bres_d"),
+                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
+                        );
+                        self.ir(format_args!(
+                            "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {bp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {bp}, i32 0, i32 2\n  {cl} = load i64, ptr {lp}, align 8\n  {cc} = load i64, ptr {cp}, align 8\n  {need} = add i64 {cl}, {ext}\n  {gt} = icmp ugt i64 {need}, {cc}\n  br i1 {gt}, label %{gl}, label %{dl_l}\n{gl}:\n  {op} = load ptr, ptr {bp}, align 8\n  {x2} = shl i64 {cc}, 1\n  {lt2} = icmp ult i64 {x2}, {need}\n  {mx} = select i1 {lt2}, i64 {need}, i64 {x2}\n  {np} = call noalias ptr @ferro_rt_vec_grow_ptr(ptr {op}, i64 1, i64 {cc}, i64 {mx})\n  store ptr {np}, ptr {bp}, align 8\n  store i64 {mx}, ptr {cp}, align 8\n  br label %{dl_l}\n{dl_l}:"
+                        ));
+                    }
+                    "bytes_push_bytes" if (args.len() == 2 || args.len() == 4) && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let (sp0, sl0) = self.extract_slice_ptr_len64(func, &args[1]);
+                        let (src_p, n_v) = if args.len() == 4 {
+                            let off_v = self.emit_operand(func, &args[2], TypeTable::U64);
+                            let len_v = self.emit_operand(func, &args[3], TypeTable::U64);
+                            let (end_v, oob, trap_l, ok_l, sp_off) = (
+                                self.fresh_reg(), self.fresh_reg(), self.fresh_label("bpb_trap"), self.fresh_label("bpb_ok"), self.fresh_reg(),
+                            );
+                            self.ir(format_args!(
+                                "  {end_v} = add i64 {off_v}, {len_v}\n  {oob} = icmp ugt i64 {end_v}, {sl0}\n  br i1 {oob}, label %{trap_l}, label %{ok_l}\n{trap_l}:\n  call void @__ferro_trap()\n  unreachable\n{ok_l}:\n  {sp_off} = getelementptr inbounds i8, ptr {sp0}, i64 {off_v}"
+                            ));
+                            (sp_off, len_v)
+                        } else {
+                            (sp0, sl0)
+                        };
+                        self.ir(format_args!("  call void @ferro_rt_bytes_push_slice(ptr {bp}, ptr {src_p}, i64 {n_v})"));
+                    }
                     "vec_clear" if args.len() == 1 => {
                         let vty = self.infer_operand_ty(func, &args[0]);
                         let vp = self.emit_operand(func, &args[0], vty);
@@ -794,11 +864,37 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             ));
                         }
                     }
-                    "bytes_from_str" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                    "bytes_from_str" | "bytes_read_file" if args.len() == 1 && self.target == TargetKind::NativeHost => {
                         if let Some(d) = dst {
                             let sp = self.operand_as_str_ptr(func, &args[0], 0);
                             let dp = self.emit_place_addr(func, d);
-                            self.ir(format_args!("  call void @ferro_rt_bytes_from_str(ptr {dp}, ptr {sp})"));
+                            let fn_sym = if name == "bytes_read_file" { "@ferro_rt_read_file" } else { "@ferro_rt_bytes_from_str" };
+                            self.ir(format_args!("  call void {fn_sym}(ptr {dp}, ptr {sp})"));
+                        }
+                    }
+                    "text_push_f64_shortest" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let sp = self.operand_as_str_ptr(func, &args[0], 0);
+                        let xv = self.emit_operand(func, &args[1], TypeTable::F64);
+                        self.ir(format_args!("  call void @ferro_rt_push_f64_shortest(ptr {sp}, double {xv})"));
+                    }
+                    "num_parse_f64" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        let sp = self.operand_as_str_ptr(func, &args[0], 0);
+                        let out_p = match dst {
+                            Some(d) => self.emit_place_addr(func, d),
+                            None => "%scratch_i64".to_owned(),
+                        };
+                        let (ok, fl) = (self.fresh_reg(), self.fresh_reg());
+                        self.ir(format_args!("  {ok} = call i1 @ferro_rt_parse_f64(ptr {sp}, ptr {out_p})\n  {fl} = xor i1 {ok}, true"));
+                        if let Some((flag_loc, _)) = failable {
+                            self.ir(format_args!("  store i1 {fl}, ptr %loc_{}, align 1", flag_loc.0));
+                        }
+                    }
+                    "compress_zstd_decompress" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (cp, cl) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let mx = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_zstd_decompress(ptr {dp}, ptr {cp}, i64 {cl}, i64 {mx})"));
                         }
                     }
                     "bytes_load_u64_le" if args.len() == 2 => {
@@ -809,6 +905,61 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             self.ir(format_args!(
                                 "  {ep} = getelementptr inbounds i8, ptr {p}, i64 {off}\n  {w} = load i64, ptr {ep}, align 1\n  store i64 {w}, ptr {dp}, align 8"
                             ));
+                        }
+                    }
+                    "bytes_find_byte" if args.len() == 4 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let fr = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let to = self.emit_operand(func, &args[2], TypeTable::U64);
+                            let b = self.emit_operand(func, &args[3], TypeTable::U8);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_find_byte(ptr {p}, i64 {l}, i64 {fr}, i64 {to}, i8 {b})\n  store i64 {r}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "bytes_find" if args.len() == 4 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (hp, hl) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let fr = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let to = self.emit_operand(func, &args[2], TypeTable::U64);
+                            let (np, nl) = self.extract_slice_ptr_len64(func, &args[3]);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_bytes_find(ptr {hp}, i64 {hl}, i64 {fr}, i64 {to}, ptr {np}, i64 {nl})\n  store i64 {r}, ptr {dp}, align 8"));
+                        }
+                    }
+                    "enc_hex_str" if args.len() == 1 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let dp = self.emit_place_addr(func, d);
+                            self.ir(format_args!("  call void @ferro_rt_hex_encode(ptr {dp}, ptr {p}, i64 {l})"));
+                        }
+                    }
+                    "enc_push_hex_decoded" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let sp = self.operand_as_str_ptr(func, &args[1], 0);
+                        let out_p = match dst {
+                            Some(d) => self.emit_place_addr(func, d),
+                            None => "%scratch_i64".to_owned(),
+                        };
+                        let (ok, fl) = (self.fresh_reg(), self.fresh_reg());
+                        self.ir(format_args!("  {ok} = call i1 @ferro_rt_hex_decode(ptr {bp}, ptr {sp}, ptr {out_p})\n  {fl} = xor i1 {ok}, true"));
+                        if let Some((flag_loc, _)) = failable {
+                            self.ir(format_args!("  store i1 {fl}, ptr %loc_{}, align 1", flag_loc.0));
+                        }
+                    }
+                    "enc_pack_varint" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        let bty = self.infer_operand_ty(func, &args[0]);
+                        let bp = self.emit_operand(func, &args[0], bty);
+                        let xv = self.emit_operand(func, &args[1], TypeTable::U64);
+                        self.ir(format_args!("  call void @ferro_rt_pack_varint(ptr {bp}, i64 {xv})"));
+                    }
+                    "enc_unpack_varint" if args.len() == 2 && self.target == TargetKind::NativeHost => {
+                        if let Some(d) = dst {
+                            let (p, l) = self.extract_slice_ptr_len64(func, &args[0]);
+                            let at_p = self.emit_operand(func, &args[1], TypeTable::U64);
+                            let (r, dp) = (self.fresh_reg(), self.emit_place_addr(func, d));
+                            self.ir(format_args!("  {r} = call i64 @ferro_rt_unpack_varint(ptr {p}, i64 {l}, ptr {at_p})\n  store i64 {r}, ptr {dp}, align 8"));
                         }
                     }
                     "bytes_validate_utf8" if args.len() == 1 && self.target == TargetKind::NativeHost => {
@@ -988,12 +1139,12 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                     }
                     Ty::Str if self.target == TargetKind::NativeHost => {
                         let p_addr = self.emit_place_addr(func, place);
-                        let (tp, tb, ts, isso, slen, hlp, hlen, res) = (
+                        let (wp, w2, tb, ts, isso, hlp, hlen, res) = (
                             self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                             self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                         );
                         self.ir(format_args!(
-                            "  {tp} = getelementptr inbounds i8, ptr {p_addr}, i64 23\n  {tb} = load i8, ptr {tp}, align 1\n  {ts} = sub i8 {tb}, -128\n  {isso} = icmp ule i8 {ts}, 23\n  {slen} = zext i8 {ts} to i64\n  {hlp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {p_addr}, i32 0, i32 1\n  {hlen} = load i64, ptr {hlp}, align 8\n  {res} = select i1 {isso}, i64 {slen}, i64 {hlen}"
+                            "  {wp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {p_addr}, i32 0, i32 2\n  {w2} = load i64, ptr {wp}, align 8\n  {tb} = lshr i64 {w2}, 56\n  {ts} = sub i64 {tb}, 128\n  {isso} = icmp ule i64 {ts}, 23\n  {hlp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {p_addr}, i32 0, i32 1\n  {hlen} = load i64, ptr {hlp}, align 8\n  {res} = select i1 {isso}, i64 {ts}, i64 {hlen}"
                         ));
                         res
                     }
@@ -1192,13 +1343,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
         let (mut lv, mut rv) = (self.emit_operand(func, lhs, l_ty), self.emit_operand(func, rhs, r_ty));
         let (ll, rl) = (layout_of(self.typed, l_ty, self.width), layout_of(self.typed, r_ty, self.width));
         if ll.llvm_ty != ol.llvm_ty && ol.llvm_ty.starts_with('i') && ll.llvm_ty.starts_with('i') {
+            let cop = if ll.llvm_ty[1..].parse::<u32>().unwrap_or(64) > ol.llvm_ty[1..].parse::<u32>().unwrap_or(64) { "trunc" } else { "zext" };
             let ext = self.fresh_reg();
-            self.ir(format_args!("  {ext} = zext {} {lv} to {}", ll.llvm_ty, ol.llvm_ty));
+            self.ir(format_args!("  {ext} = {cop} {} {lv} to {}", ll.llvm_ty, ol.llvm_ty));
             lv = ext;
         }
         if rl.llvm_ty != ol.llvm_ty && ol.llvm_ty.starts_with('i') && rl.llvm_ty.starts_with('i') {
+            let cop = if rl.llvm_ty[1..].parse::<u32>().unwrap_or(64) > ol.llvm_ty[1..].parse::<u32>().unwrap_or(64) { "trunc" } else { "zext" };
             let ext = self.fresh_reg();
-            self.ir(format_args!("  {ext} = zext {} {rv} to {}", rl.llvm_ty, ol.llvm_ty));
+            self.ir(format_args!("  {ext} = {cop} {} {rv} to {}", rl.llvm_ty, ol.llvm_ty));
             rv = ext;
         }
 
@@ -1267,7 +1420,8 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
             return;
         }
         let r_ret = self.typed.types.shallow_resolve(func.ret_ty);
-        if !matches!(self.typed.types.get(r_ret), Ty::Unit | Ty::Bool | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::F64) {
+        let ret_is_str = matches!(self.typed.types.get(r_ret), Ty::Str);
+        if !ret_is_str && !matches!(self.typed.types.get(r_ret), Ty::Unit | Ty::Bool | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::F64) {
             return;
         }
         for loc in &func.locals {
@@ -1276,7 +1430,7 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
             }
             let r_ty = self.typed.types.shallow_resolve(loc.ty);
             let drop_kind = match self.typed.types.get(r_ty).clone() {
-                Ty::Str => Some(0usize),
+                Ty::Str if !ret_is_str => Some(0usize),
                 Ty::Nominal { args, .. } if layout_of(self.typed, loc.ty, self.width).llvm_ty == "{ ptr, i64, i64 }" => {
                     let elem = args.first().copied().unwrap_or(TypeTable::U8);
                     let re = self.typed.types.shallow_resolve(elem);
@@ -1289,8 +1443,11 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                 _ => None,
             };
             let Some(esize) = drop_kind else { continue };
-            let escaped = func.blocks.iter().any(|bb| {
+            let aliased_or_escaped = func.blocks.iter().any(|bb| {
                 bb.stmts.iter().any(|st| match st {
+                    MirStmt::Assign { dst, rvalue: MirRvalue::Use(op), .. } if dst.local == loc.id && dst.proj.is_empty() => {
+                        matches!(op, Operand::Copy(p) | Operand::Move(p) if !p.proj.is_empty() || func.locals[p.local.0 as usize].is_param)
+                    }
                     MirStmt::Assign { rvalue: MirRvalue::Use(op) | MirRvalue::Cast { operand: op, .. }, .. } => {
                         matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == loc.id && p.proj.is_empty())
                     }
@@ -1298,15 +1455,15 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                         fields.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == loc.id && p.proj.is_empty()))
                     }
                     MirStmt::Call { callee: MirCallee::Direct { .. }, args, .. } => {
-                        args.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) if p.local == loc.id))
+                        args.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == loc.id))
                     }
-                    MirStmt::Call { callee: MirCallee::Intrinsic(iname), args, .. } => {
-                        iname == "vec_view_of" && args.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) if p.local == loc.id))
+                    MirStmt::Call { callee: MirCallee::Intrinsic(iname), args, .. } if iname == "vec_push" && args.len() == 2 => {
+                        matches!(&args[1], Operand::Copy(p) | Operand::Move(p) if p.local == loc.id && p.proj.is_empty())
                     }
                     _ => false,
                 })
             });
-            if !escaped {
+            if !aliased_or_escaped {
                 if esize == 0 {
                     self.ir(format_args!("  call void @ferro_rt_str_drop(ptr %loc_{})", loc.id.0));
                 } else {

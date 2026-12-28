@@ -15,8 +15,9 @@ fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
 
 @overflow(wrap)
 fn row_u64_to_str(wv: [u64]) -> u64 {
+    let len: u64 = wv.len()
     let acc: u64 = 0
-    for i in 0..wv.len() {
+    for i in 0..len {
         let s: str = ""
         s.push_u64(wv[i])
         let slen: u64 = s.len()

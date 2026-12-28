@@ -10,19 +10,28 @@ fn mix(x0: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+@overflow(wrap)
 pub fn run() -> u64 {
+    let v: Vec<u64> = Vec.filled<u64>(4096, 0)
+    let s: [u64] = v.view_of()
+    let slen: u64 = s.len()
     let sum: u64 = 0
     for p in 0..(262144u64 / 4096) {
-        let v: Vec<u64> = Vec.with_capacity<u64>(4096)
-        for i in 0..4096u64 { v.push(mix((p << 12) | i)) }
-        v.sort_u64()
+        let base: u64 = p << 12
+        for i in 0..slen { s[i] = mix(base | i) }
+        s.sort_u64()
         let word: u64 = 0
-        for i in 0..4095u64 {
-            word = word.wrapping_mul(31).wrapping_add(v[i])
-            if v[i] > v[i + 1] { word = word.wrapping_add(i + 1) }
+        if slen > 0 {
+            let prev: u64 = s[0]
+            for i in 1..slen {
+                let cur: u64 = s[i]
+                word = word * 31 + prev
+                if prev > cur { word = word + i }
+                prev = cur
+            }
+            word = word * 31 + prev
         }
-        word = word.wrapping_mul(31).wrapping_add(v[4095])
-        sum = sum.wrapping_add(word)
+        sum = sum + word
     }
     sum
 }

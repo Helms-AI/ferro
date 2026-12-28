@@ -1,0 +1,93 @@
+// Ferro ultra-fast non-cryptographic hashing: WyHash64, FxHash64 & FNV-1a (<= 193 prod LOC).
+namespace std.hash_fast;
+
+@overflow(wrap)
+pub fn fnv1a_bytes(data: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..data.len() {
+        h = (h ^ data[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn fnv1a_str(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn fx_hash_u64(seed: u64, word: u64) -> u64 {
+    let rot: u64 = (seed << 5) | (seed >> 59)
+    (rot ^ word) * 0x517cc1b727220a95u64
+}
+
+@overflow(wrap)
+pub fn wy_mix64(a0: u64, b0: u64) -> u64 {
+    let a: u64 = a0 ^ 0xa0761d6478bd642fu64
+    let b: u64 = b0 ^ 0xe7037ed1a0b428dbu64
+    let a_lo: u64 = a & 0xffffffffu64
+    let a_hi: u64 = a >> 32
+    let b_lo: u64 = b & 0xffffffffu64
+    let b_hi: u64 = b >> 32
+    let p0: u64 = a_lo * b_lo
+    let p1: u64 = a_lo * b_hi
+    let p2: u64 = a_hi * b_lo
+    let p3: u64 = a_hi * b_hi
+    let mid: u64 = (p0 >> 32) + (p1 & 0xffffffffu64) + (p2 & 0xffffffffu64)
+    let lo: u64 = (p0 & 0xffffffffu64) | (mid << 32)
+    let hi: u64 = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32)
+    lo ^ hi
+}
+
+@overflow(wrap)
+pub fn hash_bytes_fast(data: [u8], seed: u64) -> u64 {
+    let n: u64 = data.len()
+    let h: u64 = seed ^ (n * 0x9e3779b97f4a7c15u64)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let w: u64 = std.bytes.load_u64_le(data, i)
+        h = wy_mix64(h, w)
+        i = i + 8
+    }
+    let tail: u64 = 0
+    let sh: u64 = 0
+    while i < n {
+        tail = tail | (data[i].to_u64() << sh)
+        sh = sh + 8
+        i = i + 1
+    }
+    wy_mix64(h ^ tail, n)
+}
+
+@overflow(wrap)
+pub fn hash_u64_slice(xs: [u64], seed: u64) -> u64 {
+    let h: u64 = seed
+    for i in 0..xs.len() {
+        h = fx_hash_u64(h, xs[i])
+    }
+    wy_mix64(h, xs.len())
+}
+
+test "hash_fast_determinism_and_avalanche" {
+    let a: Bytes = std.bytes.from_str("ferro-fast-hash-input")
+    let b: Bytes = std.bytes.from_str("ferro-fast-hash-inpuu")
+    let ha: u64 = hash_bytes_fast(a.view_of(), 42)
+    let hb: u64 = hash_bytes_fast(b.view_of(), 42)
+    assert ha != 0 && ha != hb
+    assert ha == hash_bytes_fast(a.view_of(), 42)
+    assert fnv1a_bytes(a.view_of()) == fnv1a_str("ferro-fast-hash-input")
+}
+
+test "hash_fast_fx_and_wy_mix" {
+    let v: Vec<u64> = Vec.with_capacity<u64>(3)
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    let h1: u64 = hash_u64_slice(v.view_of(), 0)
+    let h2: u64 = hash_u64_slice(v.view_of(), 1)
+    assert h1 != h2 && wy_mix64(123, 456) != wy_mix64(123, 457)
+}

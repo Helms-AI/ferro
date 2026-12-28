@@ -1344,10 +1344,38 @@ impl<'a> TypeChecker<'a> {
                 self.expect_unify(TypeTable::U64, xt, self.arena.exprs[args[0].expr].span);
                 return TypeTable::F64;
             }
-            if svc_name == "std.num" && mname == "parse_u64" && args.len() == 1 {
+            if svc_name == "std.num" && matches!(mname.as_str(), "parse_u64" | "parse_f64") && args.len() == 1 {
                 let st = self.check_expr(args[0].expr, Some(TypeTable::STR));
                 self.expect_unify(TypeTable::STR, st, self.arena.exprs[args[0].expr].span);
-                return TypeTable::U64;
+                return if mname == "parse_f64" { TypeTable::F64 } else { TypeTable::U64 };
+            }
+            if svc_name == "std.text" && mname == "push_f64_shortest" && args.len() == 2 {
+                let st = self.check_expr(args[0].expr, Some(TypeTable::STR));
+                let ft = self.check_expr(args[1].expr, Some(TypeTable::F64));
+                self.expect_unify(TypeTable::STR, st, self.arena.exprs[args[0].expr].span);
+                self.expect_unify(TypeTable::F64, ft, self.arena.exprs[args[1].expr].span);
+                return TypeTable::UNIT;
+            }
+            if svc_name == "std.text" && mname == "join_into" && args.len() == 3 {
+                let b_def = self.index.prelude["Bytes"];
+                let bytes_ty = self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
+                let str_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::STR });
+                let a0 = self.check_expr(args[0].expr, Some(bytes_ty));
+                let a1 = self.check_expr(args[1].expr, Some(str_slice));
+                let a2 = self.check_expr(args[2].expr, Some(TypeTable::STR));
+                self.expect_unify(bytes_ty, a0, self.arena.exprs[args[0].expr].span);
+                self.expect_unify(str_slice, a1, self.arena.exprs[args[1].expr].span);
+                self.expect_unify(TypeTable::STR, a2, self.arena.exprs[args[2].expr].span);
+                return TypeTable::UNIT;
+            }
+            if svc_name == "std.compress" && mname == "zstd_decompress" && args.len() == 2 {
+                let u8_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 });
+                let ct = self.check_expr(args[0].expr, Some(u8_slice));
+                let mt = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                self.expect_unify(u8_slice, ct, self.arena.exprs[args[0].expr].span);
+                self.expect_unify(TypeTable::U64, mt, self.arena.exprs[args[1].expr].span);
+                let b_def = self.index.prelude["Bytes"];
+                return self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
             }
             if svc_name == "std.hash" && matches!(mname.as_str(), "blake3" | "sha256") && args.len() == 1 {
                 let u8_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 });
@@ -1375,13 +1403,69 @@ impl<'a> TypeChecker<'a> {
                         self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
                         return TypeTable::BOOL;
                     }
-                    "from_str" if args.len() == 1 => {
+                    "from_str" | "read_file" if args.len() == 1 => {
                         let a0 = self.check_expr(args[0].expr, Some(TypeTable::STR));
                         self.expect_unify(TypeTable::STR, a0, self.arena.exprs[args[0].expr].span);
                         let b_def = self.index.prelude["Bytes"];
                         return self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
                     }
                     "load_u64_le" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::U64, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::U64;
+                    }
+                    "find_byte" if args.len() == 4 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                        let a2 = self.check_expr(args[2].expr, Some(TypeTable::U64));
+                        let a3 = self.check_expr(args[3].expr, Some(TypeTable::U8));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::U64, a1, self.arena.exprs[args[1].expr].span);
+                        self.expect_unify(TypeTable::U64, a2, self.arena.exprs[args[2].expr].span);
+                        self.expect_unify(TypeTable::U8, a3, self.arena.exprs[args[3].expr].span);
+                        return TypeTable::U64;
+                    }
+                    "find" if args.len() == 4 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                        let a2 = self.check_expr(args[2].expr, Some(TypeTable::U64));
+                        let a3 = self.check_expr(args[3].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::U64, a1, self.arena.exprs[args[1].expr].span);
+                        self.expect_unify(TypeTable::U64, a2, self.arena.exprs[args[2].expr].span);
+                        self.expect_unify(u8_slice, a3, self.arena.exprs[args[3].expr].span);
+                        return TypeTable::U64;
+                    }
+                    _ => {}
+                }
+            }
+            if svc_name == "std.enc" {
+                let u8_slice = self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 });
+                let b_def = self.index.prelude["Bytes"];
+                let bytes_ty = self.prog.types.intern(Ty::Nominal { def: b_def, name: "Bytes".to_owned(), args: Vec::new() });
+                match mname.as_str() {
+                    "hex_str" if args.len() == 1 => {
+                        let a0 = self.check_expr(args[0].expr, Some(u8_slice));
+                        self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
+                        return TypeTable::STR;
+                    }
+                    "push_hex_decoded" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(bytes_ty));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::STR));
+                        self.expect_unify(bytes_ty, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::STR, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::U64;
+                    }
+                    "pack_varint" if args.len() == 2 => {
+                        let a0 = self.check_expr(args[0].expr, Some(bytes_ty));
+                        let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
+                        self.expect_unify(bytes_ty, a0, self.arena.exprs[args[0].expr].span);
+                        self.expect_unify(TypeTable::U64, a1, self.arena.exprs[args[1].expr].span);
+                        return TypeTable::UNIT;
+                    }
+                    "unpack_varint" if args.len() == 2 => {
                         let a0 = self.check_expr(args[0].expr, Some(u8_slice));
                         let a1 = self.check_expr(args[1].expr, Some(TypeTable::U64));
                         self.expect_unify(u8_slice, a0, self.arena.exprs[args[0].expr].span);
@@ -1443,7 +1527,7 @@ impl<'a> TypeChecker<'a> {
             let arg_exp = match (&recv_ty_clone, mname.as_str(), idx) {
                 (Ty::Nominal { name, args: vargs, .. }, "push", 0) if name == "Vec" && vargs.len() == 1 => Some(vargs[0]),
                 (Ty::Nominal { name, .. }, "push_byte", 0) if name == "Bytes" => Some(TypeTable::U8),
-                (Ty::Nominal { name, .. }, "byte" | "truncate", 0) if name == "Bytes" => Some(TypeTable::U64),
+                (Ty::Nominal { name, .. }, "byte" | "truncate" | "reserve", 0) if name == "Bytes" => Some(TypeTable::U64),
                 (Ty::Nominal { name, .. }, "push_u64", 0) if name == "Bytes" => Some(TypeTable::U64),
                 (Ty::Str, "byte" | "push_u64", 0) => Some(TypeTable::U64),
                 (Ty::Str, "push", 0) => Some(TypeTable::STR),
@@ -1479,7 +1563,9 @@ impl<'a> TypeChecker<'a> {
                 self.prog.types.intern(Ty::Nominal { def: ord_def, name: "Ordering".to_owned(), args: Vec::new() })
             }
             (Ty::Str, "byte") => TypeTable::U8,
+            (Ty::Str, "hash_fast") => TypeTable::U64,
             (Ty::Str, "push" | "push_u64" | "clear") => TypeTable::UNIT,
+            (Ty::Slice { .. }, "sort_u64") => TypeTable::UNIT,
             (Ty::Str, "trim" | "replace") => TypeTable::STR,
             (Ty::Str, "split" | "lines") => {
                 let vec_def = self.index.prelude["Vec"];
@@ -1493,7 +1579,7 @@ impl<'a> TypeChecker<'a> {
             (Ty::Nominal { name, args, .. }, "view_of") if name == "Vec" && args.len() == 1 => {
                 self.prog.types.intern(Ty::Slice { is_mut: false, elem: args[0] })
             }
-            (Ty::Nominal { name, .. }, "push_byte" | "push_bytes" | "push_str" | "push_u64" | "truncate" | "clear") if name == "Bytes" => TypeTable::UNIT,
+            (Ty::Nominal { name, .. }, "push_byte" | "push_bytes" | "push_str" | "push_u64" | "truncate" | "reserve" | "clear") if name == "Bytes" => TypeTable::UNIT,
             (Ty::Nominal { name, .. }, "byte") if name == "Bytes" => TypeTable::U8,
             (Ty::Nominal { name, .. }, "view_of") if name == "Bytes" => {
                 self.prog.types.intern(Ty::Slice { is_mut: false, elem: TypeTable::U8 })

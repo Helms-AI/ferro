@@ -1,0 +1,95 @@
+// Ferro freestanding WASM32 benchmark kernel: regex_teddy
+// Golden checksum (blood/bench/wasm/expected.tsv): 16875476589529824599
+namespace bench.kernels.wasm_regex_teddy;
+
+@overflow(wrap)
+fn mix(h: u64, v: u64) -> u64 { (h ^ v) * 0x100000001b3 }
+
+fn eq4(d: [u8], o: u64, a: u8, b: u8, c: u8, e: u8) -> bool {
+    d[o] == a && d[o + 1] == b && d[o + 2] == c && d[o + 3] == e
+}
+
+fn match_pat(d: [u8], at: u64, n: u64, id: u64) -> u64 {
+    if id == 0 {
+        if at + 17 <= n && eq4(d, at + 1, 69u8, 84u8, 32u8, 47u8) && eq4(d, at + 5, 97u8, 112u8, 105u8, 47u8) && eq4(d, at + 9, 118u8, 49u8, 47u8, 117u8) && eq4(d, at + 13, 115u8, 101u8, 114u8, 115u8) { return 17 }
+    } else if id == 1 {
+        if at + 19 <= n && eq4(d, at + 1, 79u8, 83u8, 84u8, 32u8) && eq4(d, at + 5, 47u8, 97u8, 112u8, 105u8) && eq4(d, at + 9, 47u8, 118u8, 49u8, 47u8) && eq4(d, at + 13, 111u8, 114u8, 100u8, 101u8) && d[at + 17] == 114u8 && d[at + 18] == 115u8 { return 19 }
+    } else if id == 2 {
+        if at + 16 <= n && eq4(d, at + 1, 48u8, 49u8, 32u8, 85u8) && eq4(d, at + 5, 110u8, 97u8, 117u8, 116u8) && eq4(d, at + 9, 104u8, 111u8, 114u8, 105u8) && d[at + 13] == 122u8 && d[at + 14] == 101u8 && d[at + 15] == 100u8 { return 16 }
+    } else if id == 3 {
+        if at + 25 <= n && eq4(d, at + 1, 48u8, 48u8, 32u8, 73u8) && eq4(d, at + 5, 110u8, 116u8, 101u8, 114u8) && eq4(d, at + 9, 110u8, 97u8, 108u8, 32u8) && eq4(d, at + 13, 83u8, 101u8, 114u8, 118u8) && eq4(d, at + 17, 101u8, 114u8, 32u8, 69u8) && eq4(d, at + 21, 114u8, 114u8, 111u8, 114u8) { return 25 }
+    } else if id == 4 {
+        if at + 13 <= n && eq4(d, at + 1, 105u8, 109u8, 101u8, 111u8) && eq4(d, at + 5, 117u8, 116u8, 32u8, 97u8) && eq4(d, at + 9, 102u8, 116u8, 101u8, 114u8) { return 13 }
+    } else if id == 5 {
+        if at + 16 <= n && eq4(d, at + 2, 110u8, 110u8, 101u8, 99u8) && eq4(d, at + 6, 116u8, 105u8, 111u8, 110u8) && eq4(d, at + 10, 32u8, 114u8, 101u8, 115u8) && d[at + 14] == 101u8 && d[at + 15] == 116u8 { return 16 }
+    } else if id == 6 {
+        if at + 10 <= n && eq4(d, at + 2, 99u8, 104u8, 101u8, 32u8) && eq4(d, at + 6, 109u8, 105u8, 115u8, 115u8) { return 10 }
+    } else if id == 7 {
+        if at + 13 <= n && eq4(d, at + 1, 76u8, 83u8, 32u8, 104u8) && eq4(d, at + 5, 97u8, 110u8, 100u8, 115u8) && eq4(d, at + 9, 104u8, 97u8, 107u8, 101u8) { return 13 }
+    } else if id == 8 {
+        if at + 10 <= n && eq4(d, at + 1, 97u8, 116u8, 101u8, 32u8) && eq4(d, at + 5, 108u8, 105u8, 109u8, 105u8) && d[at + 9] == 116u8 { return 10 }
+    } else if id == 9 {
+        if at + 17 <= n && eq4(d, at + 1, 101u8, 114u8, 109u8, 105u8) && eq4(d, at + 5, 115u8, 115u8, 105u8, 111u8) && eq4(d, at + 9, 110u8, 32u8, 100u8, 101u8) && eq4(d, at + 13, 110u8, 105u8, 101u8, 100u8) { return 17 }
+    } else if id == 10 {
+        if at + 9 <= n && eq4(d, at + 1, 111u8, 116u8, 32u8, 102u8) && eq4(d, at + 5, 111u8, 117u8, 110u8, 100u8) { return 9 }
+    } else if id == 11 {
+        if at + 13 <= n && eq4(d, at + 1, 110u8, 118u8, 97u8, 108u8) && eq4(d, at + 5, 105u8, 100u8, 32u8, 116u8) && eq4(d, at + 9, 111u8, 107u8, 101u8, 110u8) { return 13 }
+    } else if id == 12 {
+        if at + 10 <= n && eq4(d, at + 2, 108u8, 100u8, 32u8, 115u8) && eq4(d, at + 6, 116u8, 97u8, 114u8, 116u8) { return 10 }
+    } else if id == 13 {
+        if at + 11 <= n && eq4(d, at + 1, 117u8, 101u8, 117u8, 101u8) && eq4(d, at + 5, 32u8, 100u8, 101u8, 112u8) && d[at + 9] == 116u8 && d[at + 10] == 104u8 { return 11 }
+    } else if id == 14 {
+        if at + 9 <= n && eq4(d, at + 1, 101u8, 97u8, 112u8, 32u8) && eq4(d, at + 5, 103u8, 114u8, 111u8, 119u8) { return 9 }
+    } else if id == 15 {
+        if at + 17 <= n && eq4(d, at + 2, 101u8, 99u8, 107u8, 115u8) && eq4(d, at + 6, 117u8, 109u8, 32u8, 109u8) && eq4(d, at + 10, 105u8, 115u8, 109u8, 97u8) && d[at + 14] == 116u8 && d[at + 15] == 99u8 && d[at + 16] == 104u8 { return 17 }
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn one_regex_teddy(data: [u8]) -> u64 {
+    let n: u64 = data.len()
+    let h: u64 = 0xcbf29ce484222325
+    let count: u64 = 0
+    let at: u64 = 0
+    while at + 9 <= n {
+        let b0: u8 = data[at]
+        let pat: u64 = 99
+        let mlen: u64 = 0
+        if b0 == 99u8 {
+            let b1: u8 = data[at + 1]
+            if b1 == 111u8 {
+                mlen = match_pat(data, at, n, 5)
+                if mlen > 0 { pat = 5 } else {
+                    mlen = match_pat(data, at, n, 12)
+                    if mlen > 0 { pat = 12 }
+                }
+            } else if b1 == 97u8 {
+                mlen = match_pat(data, at, n, 6)
+                if mlen > 0 { pat = 6 }
+            } else if b1 == 104u8 {
+                mlen = match_pat(data, at, n, 15)
+                if mlen > 0 { pat = 15 }
+            }
+        } else if b0 == 71u8 { mlen = match_pat(data, at, n, 0); if mlen > 0 { pat = 0 } }
+        else if b0 == 80u8 { mlen = match_pat(data, at, n, 1); if mlen > 0 { pat = 1 } }
+        else if b0 == 52u8 { mlen = match_pat(data, at, n, 2); if mlen > 0 { pat = 2 } }
+        else if b0 == 53u8 { mlen = match_pat(data, at, n, 3); if mlen > 0 { pat = 3 } }
+        else if b0 == 116u8 { mlen = match_pat(data, at, n, 4); if mlen > 0 { pat = 4 } }
+        else if b0 == 84u8 { mlen = match_pat(data, at, n, 7); if mlen > 0 { pat = 7 } }
+        else if b0 == 114u8 { mlen = match_pat(data, at, n, 8); if mlen > 0 { pat = 8 } }
+        else if b0 == 112u8 { mlen = match_pat(data, at, n, 9); if mlen > 0 { pat = 9 } }
+        else if b0 == 110u8 { mlen = match_pat(data, at, n, 10); if mlen > 0 { pat = 10 } }
+        else if b0 == 105u8 { mlen = match_pat(data, at, n, 11); if mlen > 0 { pat = 11 } }
+        else if b0 == 113u8 { mlen = match_pat(data, at, n, 13); if mlen > 0 { pat = 13 } }
+        else if b0 == 104u8 { mlen = match_pat(data, at, n, 14); if mlen > 0 { pat = 14 } }
+        if pat < 16 {
+            h = mix(mix(mix(h, at), mlen), pat)
+            count = count + 1
+            at = at + mlen
+        } else {
+            at = at + 1
+        }
+    }
+    mix(mix(h, count), n)
+}
