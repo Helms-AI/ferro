@@ -28,7 +28,7 @@
     "description": "Remaining failing real-app parity acceptance checks (5 compiler/language + 3 runtime/stdlib + 5 unmodified llm-gateway + 11 unmodified easyracer/fixed-point checks) -\u003e 0",
     "command": "if out=$(ferro/target/release/ferro real-app-ratchet --metric 2\u003e/dev/null); then echo \"$out\"; else echo 24; fi",
     "baseline": 24,
-    "currentCeiling": 22,
+    "currentCeiling": 19,
     "target": 0
   },
   "adapter": {
@@ -74,7 +74,13 @@
         "ferro/std/vec.blood"
       ],
       "expectedCeiling": 19,
-      "status": "pending"
+      "status": "merged",
+      "branch": "feat/s02-generics-enums-patterns-closures-defer",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s02-generics-enums-patterns-closures-defer",
+      "workerName": "coordinator-s02",
+      "actualAfter": 19,
+      "startedAt": "2026-12-28T14:58:19.071876Z",
+      "mergedAt": "2026-12-28T15:07:52.705011Z"
     },
     {
       "id": "s03-tls-errors-provide-and-cli-derive",
@@ -156,5 +162,5 @@
     }
   ],
   "createdAt": "2026-12-28T14:44:07.576063Z",
-  "updatedAt": "2026-12-28T14:57:15.991304Z"
+  "updatedAt": "2026-12-28T15:07:52.705011Z"
 }
