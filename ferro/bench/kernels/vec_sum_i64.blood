@@ -1,0 +1,21 @@
+// Ferro conformance & benchmark kernel: vec_sum_i64
+// Golden checksum (blood/bench/bvr/sums.tsv): 4345562413545316847
+namespace bench.kernels.vec_sum_i64;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 4000000
+    let data: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n { data.push(mix(i)) }
+    let s: u64 = 0
+    for i in 0..n { s = s + data[i] }
+    s
+}

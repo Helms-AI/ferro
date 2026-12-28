@@ -1,0 +1,155 @@
+// Ferro Core Standard Library Prelude (lean zero-GC declarations; bit-compatible with Blood).
+namespace std;
+
+// ── Structural Marker & Core Operator Traits ────────────────────────────────────────────
+@prelude pub trait Copy {}
+@prelude pub trait Clone {}
+@prelude pub trait Discard {}
+@prelude pub trait Storable {}
+@prelude pub trait Portable {}
+@prelude pub trait Shareable {}
+
+@prelude pub trait Eq {
+    fn eq(a: Self, b: Self) -> bool
+}
+
+@prelude pub trait Ord {
+    fn cmp(a: Self, b: Self) -> Ordering
+}
+
+@prelude pub trait Hash {
+    fn hash(x: Self) -> u64
+}
+
+@prelude pub trait Show {
+    fn show(x: Self) -> str
+}
+
+@prelude pub trait Default {
+    fn default() -> Self
+}
+
+// ── Core Sum Types & Standard Errors ────────────────────────────────────────────────────
+@prelude @derive(Copy, Eq, Ord, Hash, Show)
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
+@prelude @derive(Eq, Show)
+pub enum Option<T> {
+    None,
+    Some { value: T },
+}
+
+@prelude @derive(Eq, Show)
+pub enum Result<T, E> {
+    Ok { value: T },
+    Err { error: E },
+}
+
+@prelude @derive(Copy, Eq, Show)
+pub struct NotFound {}
+
+@prelude @derive(Copy, Eq, Show)
+pub struct Malformed {}
+
+@prelude @derive(Copy, Eq, Show)
+pub struct Overflow {}
+
+@derive(Copy, Eq, Show)
+pub enum IoKind {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    Invalid,
+    WouldBlock,
+    BrokenPipe,
+    UnexpectedEof,
+    Other { code: i32 },
+}
+
+@prelude @derive(Eq, Show)
+pub struct IoError {
+    pub path: str = "",
+    pub kind: IoKind,
+}
+
+// ── Zero-GC Value Containers & Memory Layouts ───────────────────────────────────────────
+// 24B headerless { ptr, len, cap } with 8B trailing guard & cap < 2^48 niche.
+@prelude pub struct Vec<T> {
+    priv ptr: u64,
+    priv len: u64,
+    priv cap: u64,
+}
+
+// 8B tagged pointer { ptr } (4B on wasm32); bit 0 marks taken-but-retained cell; niche 0..16.
+@prelude pub struct Box<T> {
+    priv raw: u64,
+}
+
+@prelude pub struct Bytes {
+    priv data: Vec<u8>,
+}
+
+@prelude pub struct Map<K, V> {
+    priv keys: Vec<K>,
+    priv values: Vec<V>,
+    priv hashes: Vec<u64>,
+    priv buckets: Vec<u32>,
+    priv mask: u64,
+}
+
+// Stack-scoped per-thread bump arena (0 B heap-budget charge).
+@prelude pub service Arena {}
+
+// ── Core Host Services & Capabilities ───────────────────────────────────────────────────
+@prelude pub service Stdio {
+    fn write_out(data: [u8]) fails { IoError }
+    fn read_in(mut out: Bytes) -> u64 fails { IoError }
+    fn eprintln(msg: str)
+}
+
+@prelude pub service Fs {
+    fn read(path: str) -> Vec<u8> fails { IoError }
+    fn read_text(path: str) -> str fails { IoError, Malformed }
+    fn write(path: str, data: [u8]) fails { IoError }
+    fn exists(path: str) -> bool
+}
+
+@prelude pub service Env {
+    fn var(name: str) -> Option<str>
+    fn arg(index: u64) -> Option<str>
+}
+
+@prelude pub service Clock {
+    fn now() -> u64
+}
+
+@prelude pub bundle Host = { Stdio, Fs, Env, Clock }
+
+// ── Structured Concurrency & Property-Testing Tape ──────────────────────────────────────
+@prelude pub linear struct Task<T, E> {
+    priv handle: u64,
+}
+
+@prelude @derive(Copy)
+pub struct CancelToken {
+    priv frame_ptr: u64,
+}
+
+@prelude pub linear struct Shared<T> {
+    priv raw: u64,
+}
+
+@prelude pub linear struct Mutex<T> {
+    priv state: u64,
+    priv value: T,
+}
+
+@prelude pub struct Tape {
+    priv seed: u64,
+    priv draws: Vec<u64>,
+    priv cursor: u64,
+}

@@ -1,0 +1,22 @@
+// Ferro conformance & benchmark kernel: blake3_16mb
+// Golden checksum (blood/bench/bvr/sums.tsv): 5492782376953613958
+namespace bench.kernels.blake3_16mb;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 16777216
+    let b: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { b.push_byte((mix(i) & 255).to_u8()) }
+    let d: [u8; 32] = std.hash.blake3(b.view_of())
+    let s: u64 = 0
+    for i in 0..32u64 { s = s * 257 + d[i].to_u64() }
+    s
+}

@@ -1,0 +1,49 @@
+// Ferro conformance & benchmark kernel: particles
+// Golden checksum (blood/bench/bvr/sums.tsv): 3184925146738312960
+namespace bench.kernels.particles;
+
+@derive(Copy)
+pub struct Particle { x: i64, y: i64, vx: i64, vy: i64 }
+
+const PARTICLE_W: i64 = 1048576
+
+priv fn lcg_next31(mut s: u64) -> u64 {
+    s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    s >> 33
+}
+
+priv fn pmix(h: u64, v: i64) -> u64 { h.wrapping_mul(1000003).wrapping_add(v.to_u64()) }
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    provide { Arena } {
+        let ps: [Particle] = std.slice.new<Particle>(4096, Particle { x: 0, y: 0, vx: 0, vy: 0 })
+        let rng: u64 = 1
+        for i in 0..4096u64 {
+            let x: i64 = (lcg_next31(mut rng) % PARTICLE_W.to_u64()).to_i64()
+            let y: i64 = (lcg_next31(mut rng) % PARTICLE_W.to_u64()).to_i64()
+            let vx: i64 = (lcg_next31(mut rng) % 2001).to_i64() - 1000
+            let vy: i64 = (lcg_next31(mut rng) % 2001).to_i64() - 1000
+            ps[i] = Particle { x, y, vx, vy }
+        }
+        for _s in 0..20000u64 {
+            for i in 0..4096u64 {
+                let p: Particle = ps[i]
+                p.vy = p.vy + 1
+                p.x = p.x + p.vx
+                p.y = p.y + p.vy
+                if p.x < 0 { p.x = -p.x; p.vx = -p.vx }
+                if p.x >= PARTICLE_W { p.x = 2 * (PARTICLE_W - 1) - p.x; p.vx = -p.vx }
+                if p.y < 0 { p.y = -p.y; p.vy = -p.vy }
+                if p.y >= PARTICLE_W { p.y = 2 * (PARTICLE_W - 1) - p.y; p.vy = -p.vy }
+                ps[i] = p
+            }
+        }
+        let h: u64 = 0
+        for i in 0..4096u64 {
+            let p: Particle = ps[i]
+            h = pmix(pmix(pmix(pmix(h, p.x), p.y), p.vx), p.vy)
+        }
+        h
+    }
+}

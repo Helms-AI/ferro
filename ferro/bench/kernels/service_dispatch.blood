@@ -1,0 +1,29 @@
+// Ferro conformance & benchmark kernel: service_dispatch
+// Golden checksum (blood/bench/bvr/sums.tsv): 1238993384745835304
+namespace bench.kernels.service_dispatch;
+
+pub service Scorer {
+    fn score(acc: u64, x: u64) -> u64
+}
+
+@overflow(wrap)
+fn scorer_mix(acc: u64, x: u64, bias: u64) -> u64 {
+    let t: u64 = (acc ^ (x * bias)) + 0x517cc1b727220a95
+    (t ^ (t >> 27)) * 0x94d049bb133111eb
+}
+
+pub layer MixScorer: Scorer {
+    let bias: u64 = 0x9e3779b97f4a7c15
+    fn score(acc: u64, x: u64) -> u64 { scorer_mix(acc, x, bias) }
+}
+
+@overflow(wrap)
+fn run_loop(n: u64, seed: u64) -> u64 needs { Scorer } {
+    let acc: u64 = seed
+    for i in 0..n { acc = Scorer.score(acc, i + (acc >> 33)) }
+    acc
+}
+
+pub fn run() -> u64 {
+    provide { MixScorer } { run_loop(2000000, 0xcbf29ce484222325) }
+}

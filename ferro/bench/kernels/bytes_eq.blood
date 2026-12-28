@@ -1,0 +1,27 @@
+// Ferro conformance & benchmark kernel: bytes_eq
+// Golden checksum (blood/bench/bvr/sums.tsv): 9223373140015448499
+namespace bench.kernels.bytes_eq;
+
+@overflow(wrap)
+fn mix(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+fn fold(acc: u64, x: u64) -> u64 { (acc ^ x) * 0x100000001b3 }
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 8388608
+    let a: Bytes = Bytes.with_capacity(n)
+    let b: Bytes = Bytes.with_capacity(n)
+    for i in 0..n {
+        let byte: u8 = (mix(i) & 255).to_u8()
+        a.push_byte(byte)
+        b.push_byte(byte)
+    }
+    if std.bytes.eq(a.view_of(), b.view_of()) { fold(1, n) } else { 0 }
+}

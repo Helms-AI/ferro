@@ -1,0 +1,10 @@
+// Ferro conformance & benchmark kernel: bytes_push
+// Golden checksum (blood/bench/bvr/sums.tsv): 4000128
+namespace bench.kernels.bytes_push;
+
+pub fn run() -> u64 {
+    let n: u64 = 4000000
+    let b: Bytes = Bytes.new()
+    for i in 0..n { b.push_byte((i & 255).to_u8()) }
+    b.len() ^ b.byte(n / 2).to_u64()
+}

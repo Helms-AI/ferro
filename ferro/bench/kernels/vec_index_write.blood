@@ -1,0 +1,9 @@
+// Ferro conformance & benchmark kernel: vec_index_write
+// Golden checksum (blood/bench/bvr/sums.tsv): 585
+namespace bench.kernels.vec_index_write;
+
+pub fn run() -> u64 {
+    let v: Vec<u64> = Vec.filled<u64>(4096, 0)
+    for i in 0..4000000u64 { v[(i * 7) & 4095] = i }
+    v[0] ^ v[4095]
+}

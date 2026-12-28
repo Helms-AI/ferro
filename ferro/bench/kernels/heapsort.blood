@@ -1,0 +1,48 @@
+// Ferro conformance & benchmark kernel: heapsort
+// Golden checksum (blood/bench/bvr/sums.tsv): 12501212581290341983
+namespace bench.kernels.heapsort;
+
+priv fn lcg_next31(mut s: u64) -> u64 {
+    s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    s >> 33
+}
+
+pub fn heap_sift_down(mut a: [i64], root0: u64, end: u64) requires end <= a.len() {
+    loop (root: u64 = root0) {
+        let c0: u64 = 2 * root + 1
+        if c0 >= end { break }
+        let child: u64 = if c0 + 1 < end && a[c0] < a[c0 + 1] { c0 + 1 } else { c0 }
+        let ar: i64 = a[root]
+        let ac: i64 = a[child]
+        if ar >= ac { break }
+        a[root] = ac
+        a[child] = ar
+        continue(child)
+    }
+}
+
+pub fn run() -> u64 {
+    provide { Arena } {
+        let n: u64 = 1048576
+        let a: [i64] = std.slice.new<i64>(n, 0)
+        let rng: u64 = 2
+        for i in 0..n { a[i] = lcg_next31(mut rng).to_i64() - 1073741824 }
+        loop (i: u64 = n / 2) {
+            if i == 0 { break }
+            heap_sift_down(mut a, i - 1, n)
+            continue(i - 1)
+        }
+        loop (end: u64 = n) {
+            if end <= 1 { break }
+            let end1: u64 = end - 1
+            let t0: i64 = a[0]
+            a[0] = a[end1]
+            a[end1] = t0
+            heap_sift_down(mut a, 0, end1)
+            continue(end1)
+        }
+        let h: u64 = 0
+        for i in 0..n { h = h.wrapping_add(a[i].to_u64().wrapping_mul(i + 1)) }
+        h
+    }
+}
