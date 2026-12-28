@@ -26,7 +26,7 @@ impl OptLevel {
         match self {
             Self::O0 => "default<O0>",
             Self::O1 => "default<O1>",
-            Self::O3 => "default<O3>",
+            Self::O3 => "default<O3>,function(sroa,instcombine,simplifycfg)",
             // LLVM 23+ retired `default<Os>`/`default<Oz>` in favor of `default<O2>` + `optsize` / `minsize`.
             Self::Os | Self::Oz => "default<O2>",
         }
@@ -279,14 +279,29 @@ impl LibLlvm {
         features: &str,
         opt: OptLevel,
     ) -> Result<Vec<u8>, String> {
-        self.compile_ir_with_extra(ir_text, None, triple, cpu, features, opt)
+        self.compile_ir_with_extras(ir_text, &[], triple, cpu, features, opt)
     }
 
-    /// Compiles primary IR plus an optional linked companion LLVM IR module (in-memory LTO via `LLVMLinkModules2`).
     pub fn compile_ir_with_extra(
         &self,
         ir_text: &str,
         extra_ir: Option<&str>,
+        triple: &str,
+        cpu: &str,
+        features: &str,
+        opt: OptLevel,
+    ) -> Result<Vec<u8>, String> {
+        match extra_ir {
+            Some(ext) => self.compile_ir_with_extras(ir_text, &[ext], triple, cpu, features, opt),
+            None => self.compile_ir_with_extras(ir_text, &[], triple, cpu, features, opt),
+        }
+    }
+
+    /// Compiles primary IR plus zero or more linked companion LLVM IR modules (in-memory LTO via `LLVMLinkModules2`).
+    pub fn compile_ir_with_extras(
+        &self,
+        ir_text: &str,
+        extra_irs: &[&str],
         triple: &str,
         cpu: &str,
         features: &str,
@@ -330,7 +345,7 @@ impl LibLlvm {
                 return Err(format!("LLVM IR parse error: {err}"));
             }
 
-            if let Some(ext_src) = extra_ir {
+            for &ext_src in extra_irs {
                 let ext_cstr = CString::new(ext_src)
                     .map_err(|_| "extra LLVM IR contained NUL".to_owned())?;
                 let ext_name = CString::new("ferro_extra.ll").unwrap();

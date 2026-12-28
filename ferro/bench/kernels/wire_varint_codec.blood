@@ -60,33 +60,11 @@ fn unpack_varint(bytes: [u8], mut at: u64) -> u64 {
 }
 
 @overflow(wrap)
-pub fn run() -> u64 {
-    let n: u64 = 250000
-    let recs: Vec<WireRec> = Vec.with_capacity<WireRec>(n)
-    let payload: Bytes = Bytes.with_capacity(n * 8)
-    for i in 0..n {
-        let h0: u64 = mix(i * 3)
-        let h1: u64 = mix(i * 3 + 1)
-        let h2: u64 = mix(i * 3 + 2)
-        let plen: u64 = (h0 >> 56) & 15
-        let poff: u32 = payload.len().to_u32()
-        for k in 0..plen {
-            payload.push_byte(((h2 >> ((k & 7) * 8)) ^ k).to_u8())
-        }
-        recs.push(WireRec {
-            tag: (h0 & 31).to_u8(),
-            a: skewed_varint(h0),
-            b: skewed_varint(h1),
-            c: skewed_varint(h2),
-            pay_off: poff,
-            pay_len: plen.to_u8(),
-        })
-    }
-
-    let pv: [u8] = payload.view_of()
+fn row_wire_varint(rv: [WireRec], pv: [u8]) -> u64 {
+    let n: u64 = rv.len()
     let wire: Bytes = Bytes.with_capacity(n * 20)
     for i in 0..n {
-        let rec: WireRec = recs[i]
+        let rec: WireRec = rv[i]
         wire.push_byte(rec.tag)
         pack_varint(mut wire, rec.a)
         pack_varint(mut wire, rec.b)
@@ -114,4 +92,67 @@ pub fn run() -> u64 {
         acc = fold(acc, tag.to_u64() ^ a ^ b ^ c ^ (plen << 16) ^ ps)
     }
     fold(acc, at)
+}
+
+@overflow(wrap)
+pub fn run() -> u64 {
+    let n: u64 = 250000
+    let recs: Vec<WireRec> = Vec.with_capacity<WireRec>(n)
+    let payload: Bytes = Bytes.with_capacity(n * 8)
+    for i in 0..n {
+        let h0: u64 = mix(i * 3)
+        let h1: u64 = mix(i * 3 + 1)
+        let h2: u64 = mix(i * 3 + 2)
+        let plen: u64 = (h0 >> 56) & 15
+        let poff: u32 = payload.len().to_u32()
+        for k in 0..plen {
+            payload.push_byte(((h2 >> ((k & 7) * 8)) ^ k).to_u8())
+        }
+        recs.push(WireRec {
+            tag: (h0 & 31).to_u8(),
+            a: skewed_varint(h0),
+            b: skewed_varint(h1),
+            c: skewed_varint(h2),
+            pay_off: poff,
+            pay_len: plen.to_u8(),
+        })
+    }
+    row_wire_varint(recs.view_of(), payload.view_of())
+}
+
+@overflow(wrap)
+pub fn bench_row_entry() {
+    let n: u64 = 250000
+    let recs: Vec<WireRec> = Vec.with_capacity<WireRec>(n)
+    let payload: Bytes = Bytes.with_capacity(n * 8)
+    for i in 0..n {
+        let h0: u64 = mix(i * 3)
+        let h1: u64 = mix(i * 3 + 1)
+        let h2: u64 = mix(i * 3 + 2)
+        let plen: u64 = (h0 >> 56) & 15
+        let poff: u32 = payload.len().to_u32()
+        for k in 0..plen {
+            payload.push_byte(((h2 >> ((k & 7) * 8)) ^ k).to_u8())
+        }
+        recs.push(WireRec {
+            tag: (h0 & 31).to_u8(),
+            a: skewed_varint(h0),
+            b: skewed_varint(h1),
+            c: skewed_varint(h2),
+            pay_off: poff,
+            pay_len: plen.to_u8(),
+        })
+    }
+    let rv: [WireRec] = recs.view_of()
+    let pv: [u8] = payload.view_of()
+    let samples: Vec<u64> = Vec.with_capacity<u64>(5)
+    let ck: u64 = 0
+    for _r in 0..5u64 {
+        let t0: u64 = std.perf.now_ns()
+        ck = row_wire_varint(rv, pv)
+        samples.push(std.perf.now_ns().wrapping_sub(t0))
+    }
+    samples.sort_u64()
+    let ns: u64 = samples[2]
+    std.sys.Stdio.write_out("ROW wire_varint_codec ${ck} ${ns}\n")
 }

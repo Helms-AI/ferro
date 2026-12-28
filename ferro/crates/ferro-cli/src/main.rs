@@ -713,8 +713,13 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
             continue;
         }
         let k_src = fs::read_to_string(&k_path).map_err(|e| e.to_string())?;
+        let is_bvr = blood_bvr_bin.is_some() && oracle.bvr_sums.contains_key(kernel.as_str());
         let driver_src = if k_src.contains("pub fn bench_row_entry()") {
             format!("{k_src}\npub fn main() {{ bench_row_entry() }}\n")
+        } else if is_bvr {
+            format!(
+                "{k_src}\npub fn main() {{\n    let samples: Vec<u64> = Vec.with_capacity<u64>(5)\n    let ck: u64 = 0\n    for _r in 0..5u64 {{\n        let t0: u64 = std.perf.now_ns()\n        ck = run()\n        samples.push(std.perf.now_ns().wrapping_sub(t0))\n    }}\n    samples.sort_u64()\n    let ns: u64 = samples[2]\n    std.sys.Stdio.write_out(\"ROW {kernel} ${{ck}} ${{ns}}\\n\")\n}}\n"
+            )
         } else {
             format!(
                 "{k_src}\npub fn main() {{\n    let t0: u64 = std.perf.now_ns()\n    let ck: u64 = run()\n    let ns: u64 = std.perf.now_ns().wrapping_sub(t0)\n    std.sys.Stdio.write_out(\"ROW {kernel} ${{ck}} ${{ns}}\\n\")\n}}\n"

@@ -270,12 +270,19 @@ declare void @ferro_str_push_bytes(ptr, ptr, i64)
 declare void @ferro_str_push_u64(ptr, i64)
 declare void @ferro_rt_str_reset_empty(ptr)
 declare i1 @ferro_str_eq(ptr, ptr)
+declare noalias ptr @ferro_rt_vec_alloc_ptr(i64, i64)
+declare noalias ptr @ferro_rt_vec_calloc_ptr(i64, i64)
+declare noalias ptr @ferro_rt_vec_grow_ptr(ptr, i64, i64, i64)
+declare void @ferro_rt_vec_free_ptr(ptr, i64, i64)
 declare void @ferro_rt_vec_with_cap(ptr, i64, i64)
 declare void @ferro_rt_vec_filled_zero(ptr, i64, i64)
 declare void @ferro_rt_vec_grow(ptr, i64)
+declare void @ferro_rt_vec_drop(ptr, i64)
+declare void @ferro_rt_str_drop(ptr)
 declare void @ferro_rt_bytes_from_str(ptr, ptr)
 declare i1 @ferro_rt_parse_u64(ptr, ptr)
 declare void @ferro_rt_sort_u64(ptr, i64)
+declare i1 @ferro_rt_bytes_eq(ptr, ptr, i64)
 declare i1 @ferro_rt_validate_utf8(ptr, i64)
 declare void @ferro_rt_blake3(ptr, i64, ptr)
 declare void @ferro_rt_sha256(ptr, i64, ptr)
@@ -354,7 +361,9 @@ entry:
 
 define internal i64 @__ferro_now_ns() #0 {
 entry:
+  call void asm sideeffect "", "~{memory}"()
   %t = call i64 @clock_gettime_nsec_np(i32 8)
+  call void asm sideeffect "", "~{memory}"()
   ret i64 %t
 }
 "#,
@@ -434,12 +443,17 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
             }
         }
 
+        let is_bench_step = func.symbol.ends_with("__run") || func.symbol.contains("__row_");
         let linkage = if func.is_export || func.symbol == "ferro_user_main" || func.is_test { "" } else { "internal fastcc " };
+        let fn_attr = if is_bench_step { "noinline #0" } else { "#0" };
         self.ir(format_args!(
-            "define {linkage}{ret_llvm} @{}({}) #0 {{\nentry_alloca:\n  %scratch_s0 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_s1 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_i64 = alloca i64, align 8\n  %scratch_enum = alloca [128 x i8], align 8",
+            "define {linkage}{ret_llvm} @{}({}) {fn_attr} {{\nentry_alloca:\n  %scratch_s0 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_s1 = alloca {{ ptr, i64, i64 }}, align 8\n  %scratch_i64 = alloca i64, align 8\n  %scratch_enum = alloca [128 x i8], align 8",
             func.symbol,
             param_sig_parts.join(", ")
         ));
+        if is_bench_step {
+            self.ir(format_args!("  call void asm sideeffect \"\", \"\"()"));
+        }
 
         for loc in &func.locals {
             let is_slice = matches!(self.typed.types.get(self.typed.types.shallow_resolve(loc.ty)), Ty::Slice { .. });
@@ -450,6 +464,9 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
             let ll = layout_of(self.typed, loc.ty, self.width);
             if ll.size > 0 && ll.llvm_ty != "void" && ll.llvm_ty != "{}" {
                 self.ir(format_args!("  %loc_{} = alloca {}, align {}", loc.id.0, ll.llvm_ty, ll.align.max(1)));
+                if !loc.is_param && self.target == TargetKind::NativeHost && ll.llvm_ty == "{ ptr, i64, i64 }" {
+                    self.ir(format_args!("  store {{ ptr, i64, i64 }} zeroinitializer, ptr %loc_{}, align 8", loc.id.0));
+                }
             }
         }
 
@@ -640,7 +657,14 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             let el = layout_of(self.typed, self.vec_elem_ty(self.place_ty(func, d)), self.width);
                             let cap_v = self.emit_operand(func, &args[0], TypeTable::U64);
                             let dp = self.emit_place_addr(func, d);
-                            self.ir(format_args!("  call void @ferro_rt_vec_with_cap(ptr {dp}, i64 {}, i64 {cap_v})", el.size.max(1)));
+                            let (op, lp, cp, old_p, old_c, ok_reuse, can_r, reuse_l, alloc_l, done_l, np) = (
+                                self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
+                                self.fresh_reg(), self.fresh_reg(), self.fresh_label("vwc_reuse"), self.fresh_label("vwc_alloc"), self.fresh_label("vwc_done"), self.fresh_reg(),
+                            );
+                            let es = el.size.max(1);
+                            self.ir(format_args!(
+                                "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 2\n  {old_p} = load ptr, ptr {dp}, align 8\n  {old_c} = load i64, ptr {cp}, align 8\n  {op} = icmp sgt i64 {old_c}, 0\n  {ok_reuse} = icmp uge i64 {old_c}, {cap_v}\n  {can_r} = and i1 {op}, {ok_reuse}\n  br i1 {can_r}, label %{reuse_l}, label %{alloc_l}\n{reuse_l}:\n  store i64 0, ptr {lp}, align 8\n  br label %{done_l}\n{alloc_l}:\n  call void @ferro_rt_vec_free_ptr(ptr {old_p}, i64 {es}, i64 {old_c})\n  {np} = call noalias ptr @ferro_rt_vec_alloc_ptr(i64 {es}, i64 {cap_v})\n  store ptr {np}, ptr {dp}, align 8\n  store i64 0, ptr {lp}, align 8\n  store i64 {cap_v}, ptr {cp}, align 8\n  br label %{done_l}\n{done_l}:"
+                            ));
                         }
                     }
                     "vec_filled" if args.len() == 2 && self.target == TargetKind::NativeHost => {
@@ -649,18 +673,22 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             let el = layout_of(self.typed, elem_ty, self.width);
                             let n_v = self.emit_operand(func, &args[0], TypeTable::U64);
                             let dp = self.emit_place_addr(func, d);
+                            let es = el.size.max(1);
                             if matches!(args[1], Operand::ConstInt(0, _) | Operand::ConstBool(false)) {
-                                self.ir(format_args!("  call void @ferro_rt_vec_filled_zero(ptr {dp}, i64 {}, i64 {n_v})", el.size.max(1)));
+                                let (np, lp, cp) = (self.fresh_reg(), self.fresh_reg(), self.fresh_reg());
+                                self.ir(format_args!(
+                                    "  {np} = call noalias ptr @ferro_rt_vec_calloc_ptr(i64 {es}, i64 {n_v})\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 2\n  store ptr {np}, ptr {dp}, align 8\n  store i64 {n_v}, ptr {lp}, align 8\n  store i64 {n_v}, ptr {cp}, align 8"
+                                ));
                             } else {
                                 let fill_v = self.emit_operand(func, &args[1], elem_ty);
-                                let (lp, dp_data, hdr, body, exit, ci, cmp, ep, ni) = (
-                                    self.fresh_reg(), self.fresh_reg(),
+                                let (np, lp, cp, hdr, body, exit, ci, cmp, ep, ni) = (
+                                    self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                                     self.fresh_label("vf_hdr"), self.fresh_label("vf_body"), self.fresh_label("vf_exit"),
                                     self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                                 );
                                 self.ir(format_args!(
-                                    "  call void @ferro_rt_vec_with_cap(ptr {dp}, i64 {}, i64 {n_v})\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  store i64 {n_v}, ptr {lp}, align 8\n  {dp_data} = load ptr, ptr {dp}, align 8\n  store i64 0, ptr %scratch_i64, align 8\n  br label %{hdr}\n{hdr}:\n  {ci} = load i64, ptr %scratch_i64, align 8\n  {cmp} = icmp ult i64 {ci}, {n_v}\n  br i1 {cmp}, label %{body}, label %{exit}\n{body}:\n  {ep} = getelementptr inbounds {}, ptr {dp_data}, i64 {ci}\n  store {} {fill_v}, ptr {ep}, align {}\n  {ni} = add i64 {ci}, 1\n  store i64 {ni}, ptr %scratch_i64, align 8\n  br label %{hdr}\n{exit}:",
-                                    el.size.max(1), el.llvm_ty, el.llvm_ty, el.align.max(1)
+                                    "  {np} = call noalias ptr @ferro_rt_vec_alloc_ptr(i64 {es}, i64 {n_v})\n  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {dp}, i32 0, i32 2\n  store ptr {np}, ptr {dp}, align 8\n  store i64 {n_v}, ptr {lp}, align 8\n  store i64 {n_v}, ptr {cp}, align 8\n  store i64 0, ptr %scratch_i64, align 8\n  br label %{hdr}\n{hdr}:\n  {ci} = load i64, ptr %scratch_i64, align 8\n  {cmp} = icmp ult i64 {ci}, {n_v}\n  br i1 {cmp}, label %{body}, label %{exit}\n{body}:\n  {ep} = getelementptr inbounds {}, ptr {np}, i64 {ci}\n  store {} {fill_v}, ptr {ep}, align {}\n  {ni} = add i64 {ci}, 1\n  store i64 {ni}, ptr %scratch_i64, align 8\n  br label %{hdr}\n{exit}:",
+                                    el.llvm_ty, el.llvm_ty, el.align.max(1)
                                 ));
                             }
                         }
@@ -670,15 +698,22 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                         let elem_ty = self.vec_elem_ty(vty);
                         let el = layout_of(self.typed, elem_ty, self.width);
                         let ev = self.emit_operand(func, &args[1], elem_ty);
+                        if el.llvm_ty == "{ ptr, i64, i64 }" {
+                            if let Operand::Move(src_p) | Operand::Copy(src_p) = &args[1] {
+                                let sp = self.emit_place_addr(func, src_p);
+                                self.ir(format_args!("  store {{ ptr, i64, i64 }} zeroinitializer, ptr {sp}, align 8"));
+                            }
+                        }
                         let vp = self.emit_operand(func, &args[0], vty);
-                        let (lp, cp, len_v, cap_v, full, grow_l, push_l, data_p, slot, nlen) = (
-                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
+                        let (lp, cp, old_p, len_v, cap_v, full, grow_l, push_l, nc0, lt64, ncap, new_p, data_p, slot, nlen) = (
+                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                             self.fresh_label("vgrow"), self.fresh_label("vpush"),
-                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
+                            self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(), self.fresh_reg(),
                         );
+                        let es = el.size.max(1);
                         self.ir(format_args!(
-                            "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 2\n  {len_v} = load i64, ptr {lp}, align 8\n  {cap_v} = load i64, ptr {cp}, align 8\n  {full} = icmp eq i64 {len_v}, {cap_v}\n  br i1 {full}, label %{grow_l}, label %{push_l}\n{grow_l}:\n  call void @ferro_rt_vec_grow(ptr {vp}, i64 {})\n  br label %{push_l}\n{push_l}:\n  {data_p} = load ptr, ptr {vp}, align 8\n  {slot} = getelementptr inbounds {}, ptr {data_p}, i64 {len_v}\n  store {} {ev}, ptr {slot}, align {}\n  {nlen} = add i64 {len_v}, 1\n  store i64 {nlen}, ptr {lp}, align 8",
-                            el.size.max(1), el.llvm_ty, el.llvm_ty, el.align.max(1)
+                            "  {lp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 1\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr {vp}, i32 0, i32 2\n  {old_p} = load ptr, ptr {vp}, align 8\n  {len_v} = load i64, ptr {lp}, align 8\n  {cap_v} = load i64, ptr {cp}, align 8\n  {full} = icmp eq i64 {len_v}, {cap_v}\n  br i1 {full}, label %{grow_l}, label %{push_l}\n{grow_l}:\n  {nc0} = shl i64 {cap_v}, 1\n  {lt64} = icmp ult i64 {nc0}, 256\n  {ncap} = select i1 {lt64}, i64 256, i64 {nc0}\n  {new_p} = call noalias ptr @ferro_rt_vec_grow_ptr(ptr {old_p}, i64 {es}, i64 {cap_v}, i64 {ncap})\n  store ptr {new_p}, ptr {vp}, align 8\n  store i64 {ncap}, ptr {cp}, align 8\n  br label %{push_l}\n{push_l}:\n  {data_p} = load ptr, ptr {vp}, align 8\n  {slot} = getelementptr inbounds {}, ptr {data_p}, i64 {len_v}\n  store {} {ev}, ptr {slot}, align {}\n  {nlen} = add i64 {len_v}, 1\n  store i64 {nlen}, ptr {lp}, align 8",
+                            el.llvm_ty, el.llvm_ty, el.align.max(1)
                         ));
                     }
                     "vec_pop" if args.len() == 1 => {
@@ -750,12 +785,12 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                             let (ap, al) = self.extract_slice_ptr_len64(func, &args[0]);
                             let (bp, bl) = self.extract_slice_ptr_len64(func, &args[1]);
                             let dp = self.emit_place_addr(func, d);
-                            let (leq, cmp_l, ne_l, done_l, mc, meq) = (
+                            let (leq, cmp_l, ne_l, done_l, meq) = (
                                 self.fresh_reg(), self.fresh_label("beq_cmp"), self.fresh_label("beq_ne"), self.fresh_label("beq_done"),
-                                self.fresh_reg(), self.fresh_reg(),
+                                self.fresh_reg(),
                             );
                             self.ir(format_args!(
-                                "  {leq} = icmp eq i64 {al}, {bl}\n  br i1 {leq}, label %{cmp_l}, label %{ne_l}\n{cmp_l}:\n  {mc} = call i32 @memcmp(ptr {ap}, ptr {bp}, i64 {al})\n  {meq} = icmp eq i32 {mc}, 0\n  store i1 {meq}, ptr {dp}, align 1\n  br label %{done_l}\n{ne_l}:\n  store i1 false, ptr {dp}, align 1\n  br label %{done_l}\n{done_l}:"
+                                "  {leq} = icmp eq i64 {al}, {bl}\n  br i1 {leq}, label %{cmp_l}, label %{ne_l}\n{cmp_l}:\n  {meq} = call i1 @ferro_rt_bytes_eq(ptr {ap}, ptr {bp}, i64 {al})\n  store i1 {meq}, ptr {dp}, align 1\n  br label %{done_l}\n{ne_l}:\n  store i1 false, ptr {dp}, align 1\n  br label %{done_l}\n{done_l}:"
                             ));
                         }
                     }
@@ -1227,6 +1262,64 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
         r
     }
 
+    fn emit_safe_scalar_return_drops(&mut self, func: &MirFn) {
+        if self.target != TargetKind::NativeHost || func.fail_ty.is_some() {
+            return;
+        }
+        let r_ret = self.typed.types.shallow_resolve(func.ret_ty);
+        if !matches!(self.typed.types.get(r_ret), Ty::Unit | Ty::Bool | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::F64) {
+            return;
+        }
+        for loc in &func.locals {
+            if loc.is_param || loc.is_mut_ref {
+                continue;
+            }
+            let r_ty = self.typed.types.shallow_resolve(loc.ty);
+            let drop_kind = match self.typed.types.get(r_ty).clone() {
+                Ty::Str => Some(0usize),
+                Ty::Nominal { args, .. } if layout_of(self.typed, loc.ty, self.width).llvm_ty == "{ ptr, i64, i64 }" => {
+                    let elem = args.first().copied().unwrap_or(TypeTable::U8);
+                    let re = self.typed.types.shallow_resolve(elem);
+                    if matches!(self.typed.types.get(re), Ty::Bool | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::F64) {
+                        Some(layout_of(self.typed, elem, self.width).size.max(1))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let Some(esize) = drop_kind else { continue };
+            let escaped = func.blocks.iter().any(|bb| {
+                bb.stmts.iter().any(|st| match st {
+                    MirStmt::Assign { rvalue: MirRvalue::Use(op) | MirRvalue::Cast { operand: op, .. }, .. } => {
+                        matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == loc.id && p.proj.is_empty())
+                    }
+                    MirStmt::Assign { rvalue: MirRvalue::AggregateStruct { fields, .. } | MirRvalue::AggregateEnum { fields, .. } | MirRvalue::AggregateTuple(fields) | MirRvalue::AggregateArray(fields), .. } => {
+                        fields.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) if p.local == loc.id && p.proj.is_empty()))
+                    }
+                    MirStmt::Call { callee: MirCallee::Direct { .. }, args, .. } => {
+                        args.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) if p.local == loc.id))
+                    }
+                    MirStmt::Call { callee: MirCallee::Intrinsic(iname), args, .. } => {
+                        iname == "vec_view_of" && args.iter().any(|op| matches!(op, Operand::Copy(p) | Operand::Move(p) | Operand::MutAddr(p) if p.local == loc.id))
+                    }
+                    _ => false,
+                })
+            });
+            if !escaped {
+                if esize == 0 {
+                    self.ir(format_args!("  call void @ferro_rt_str_drop(ptr %loc_{})", loc.id.0));
+                } else {
+                    let (fp, cp, fc) = (self.fresh_reg(), self.fresh_reg(), self.fresh_reg());
+                    self.ir(format_args!(
+                        "  {fp} = load ptr, ptr %loc_{}, align 8\n  {cp} = getelementptr inbounds {{ ptr, i64, i64 }}, ptr %loc_{}, i32 0, i32 2\n  {fc} = load i64, ptr {cp}, align 8\n  call void @ferro_rt_vec_free_ptr(ptr {fp}, i64 {esize}, i64 {fc})",
+                        loc.id.0, loc.id.0
+                    ));
+                }
+            }
+        }
+    }
+
     fn emit_terminator(&mut self, func: &MirFn, term: &Terminator, ret_llvm: &str) {
         match term {
             Terminator::Goto(target) => self.ir(format_args!("  br label %bb_{}", target.0)),
@@ -1250,14 +1343,18 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64) #1
                     let ok_l = layout_of(self.typed, func.ret_ty, self.width);
                     if func.ret_ty != TypeTable::UNIT && ok_l.size > 0 && ok_l.llvm_ty != "void" && ok_l.llvm_ty != "{}" {
                         let (v, r1) = (self.emit_operand(func, value, func.ret_ty), self.fresh_reg());
+                        self.emit_safe_scalar_return_drops(func);
                         self.ir(format_args!("  {r1} = insertvalue {pair_ty} {r0}, {ok_inner} {v}, 1\n  ret {pair_ty} {r1}"));
                     } else {
+                        self.emit_safe_scalar_return_drops(func);
                         self.ir(format_args!("  ret {pair_ty} {r0}"));
                     }
                 } else if ret_llvm == "void" {
+                    self.emit_safe_scalar_return_drops(func);
                     self.ir(format_args!("  ret void"));
                 } else {
                     let v = self.emit_operand(func, value, func.ret_ty);
+                    self.emit_safe_scalar_return_drops(func);
                     self.ir(format_args!("  ret {ret_llvm} {v}"));
                 }
             }
