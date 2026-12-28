@@ -12,6 +12,7 @@ pub fn print_help() {
     std.sys.Stdio.write_out("  fmt [--check] <file.blood>                Verify/format .blood source\n")
     std.sys.Stdio.write_out("  new <dir> [--name <pkg>]                  Create a new Ferro package\n")
     std.sys.Stdio.write_out("  ratchet [--metric]                        Differential parity, <=50% LOC & speed gate\n")
+    std.sys.Stdio.write_out("  real-app-ratchet [--metric]               24-check unmodified easyracer + llm-gateway parity gate\n")
     std.sys.Stdio.write_out("  loc                                       Measure pure-Ferro & bootstrap LOC\n")
 }
 
@@ -38,6 +39,15 @@ pub fn main() -> u8 {
             i = i + 1u64
         }
         return cmd_ratchet(metric_only)
+    }
+    if cmd == "real-app-ratchet" {
+        let metric_only: bool = false
+        let i: u64 = 2u64
+        while i < argc {
+            if std.sys.Env.arg(i) == "--metric" { metric_only = true }
+            i = i + 1u64
+        }
+        return cmd_real_app_ratchet(metric_only)
     }
     if cmd == "loc" {
         return cmd_loc()

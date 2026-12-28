@@ -35,17 +35,20 @@ pub struct TypeSpec { pub ty: u32, pub elem: u32 }
 pub struct Val { pub reg: u32, pub ty: u32, pub elem: u32 }
 
 @derive(Copy)
-pub struct StructInfo { pub name_s: u32, pub name_e: u32, pub field_start: u32, pub field_count: u32 }
+pub struct StructInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub field_start: u32, pub field_count: u32 }
 
 @derive(Copy)
-pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32 }
+pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32, pub def_s: u32, pub def_e: u32 }
 
 @derive(Copy)
 pub struct FnInfo {
+    pub ns_s: u32, pub ns_e: u32,
+    pub owner_s: u32, pub owner_e: u32,
     pub name_s: u32, pub name_e: u32,
     pub param_start: u32, pub param_count: u32,
     pub ret_ty: u32, pub ret_elem: u32,
     pub is_main: bool,
+    pub idx_id: u32,
 }
 
 @derive(Copy)
@@ -58,7 +61,7 @@ pub struct LocalInfo { pub name_s: u32, pub name_e: u32, pub slot: u32, pub ty: 
 pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool }
 
 @derive(Copy)
-pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32 }
+pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32, pub res_slot: u32, pub res_ty: u32, pub res_elem: u32, pub has_val: bool }
 
 @derive(Copy)
 pub struct TestInfo { pub idx: u32, pub title_s: u32, pub title_e: u32 }
@@ -75,6 +78,8 @@ pub struct Compiler {
     pub arrays: Vec<ArrayInfo>,
     pub layer_ops: Vec<LayerOpInfo>,
     pub enum_vars: Vec<EnumVarInfo>,
+    pub ast_decls: Vec<AstDecl>,
+    pub ast_nodes: Vec<AstNode>,
     pub locals: Vec<LocalInfo>,
     pub loops: Vec<LoopInfo>,
     pub tests: Vec<TestInfo>,
@@ -85,6 +90,8 @@ pub struct Compiler {
     pub next_reg: u32,
     pub next_lbl: u32,
     pub next_str: u32,
+    pub cur_ns_s: u32,
+    pub cur_ns_e: u32,
     pub cur_ret_ty: u32,
     pub cur_ret_elem: u32,
     pub terminated: bool,
@@ -93,7 +100,25 @@ pub struct Compiler {
     pub has_main: bool,
     pub main_ret_ty: u32,
     pub errors: u64,
+    pub err_msg: str,
     pub item_count: u64,
+}
+
+pub fn record_err(mut c: Compiler, msg: str) {
+    c.errors = c.errors + 1u64
+    if c.err_msg.len() == 0u64 {
+        c.err_msg.push(msg)
+    }
+}
+
+pub fn record_err_tok(mut c: Compiler, msg: str, t: LexTok) {
+    c.errors = c.errors + 1u64
+    if c.err_msg.len() == 0u64 {
+        c.err_msg.push(msg)
+        c.err_msg.push(": `")
+        push_src_span(mut c.err_msg, c.src, t.start, t.end)
+        c.err_msg.push("`")
+    }
 }
 
 pub fn compiler_new(src: str) -> Compiler {
@@ -110,6 +135,8 @@ pub fn compiler_new(src: str) -> Compiler {
         arrays: Vec.new(),
         layer_ops: Vec.new(),
         enum_vars: Vec.new(),
+        ast_decls: Vec.new(),
+        ast_nodes: Vec.new(),
         locals: Vec.new(),
         loops: Vec.new(),
         tests: Vec.new(),
@@ -120,6 +147,8 @@ pub fn compiler_new(src: str) -> Compiler {
         next_reg: 1u32,
         next_lbl: 1u32,
         next_str: 0u32,
+        cur_ns_s: 0u32,
+        cur_ns_e: 0u32,
         cur_ret_ty: TY_VOID,
         cur_ret_elem: TY_VOID,
         terminated: false,
@@ -128,6 +157,7 @@ pub fn compiler_new(src: str) -> Compiler {
         has_main: false,
         main_ret_ty: TY_VOID,
         errors: 0u64,
+        err_msg: "",
         item_count: 0u64,
     }
 }
@@ -215,10 +245,65 @@ pub fn find_fn_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
     let i: u64 = 0u64
     while i < c.fns.len() {
         let f: FnInfo = c.fns[i]
-        if src_spans_eq(c.src, f.name_s, f.name_e, s, e) { return i.to_i64() }
+        if f.owner_e == f.owner_s && src_spans_eq(c.src, f.name_s, f.name_e, s, e) { return i.to_i64() }
         i = i + 1u64
     }
     -1i64
+}
+
+pub fn find_fn_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
+    if ns_e > ns_s {
+        let i: u64 = 0u64
+        while i < c.fns.len() {
+            let f: FnInfo = c.fns[i]
+            if f.owner_e == f.owner_s && src_spans_eq(c.src, f.ns_s, f.ns_e, ns_s, ns_e) && src_spans_eq(c.src, f.name_s, f.name_e, s, e) {
+                return i.to_i64()
+            }
+            i = i + 1u64
+        }
+    }
+    find_fn_idx(mut c, s, e)
+}
+
+pub fn find_qualified_fn(mut c: Compiler, q_s: u32, q_e: u32, m_s: u32, m_e: u32) -> i64 {
+    let i: u64 = 0u64
+    while i < c.fns.len() {
+        let f: FnInfo = c.fns[i]
+        if f.owner_e == f.owner_s && f.ns_e > f.ns_s && src_spans_eq(c.src, f.ns_s, f.ns_e, q_s, q_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
+            return i.to_i64()
+        }
+        if f.owner_e > f.owner_s && src_spans_eq(c.src, f.owner_s, f.owner_e, q_s, q_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
+            return i.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn find_method_fn(mut c: Compiler, owner_s: u32, owner_e: u32, m_s: u32, m_e: u32) -> i64 {
+    let i: u64 = 0u64
+    while i < c.fns.len() {
+        let f: FnInfo = c.fns[i]
+        if f.owner_e > f.owner_s && src_spans_eq(c.src, f.owner_s, f.owner_e, owner_s, owner_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
+            return i.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn find_struct_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
+    if ns_e > ns_s {
+        let i: u64 = 0u64
+        while i < c.structs.len() {
+            let st: StructInfo = c.structs[i]
+            if src_spans_eq(c.src, st.ns_s, st.ns_e, ns_s, ns_e) && src_spans_eq(c.src, st.name_s, st.name_e, s, e) {
+                return i.to_i64()
+            }
+            i = i + 1u64
+        }
+    }
+    find_struct_idx(mut c, s, e)
 }
 
 pub fn find_const_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
@@ -293,8 +378,11 @@ pub fn push_llvm_ty(mut out: str, mut c: Compiler, ty: u32) {
         push_llvm_ty(mut out, mut c, ai.elem)
         out.push("]")
     } else if ty >= TY_STRUCT_BASE {
-        let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+        let st_i: u64 = (ty - TY_STRUCT_BASE).to_u64()
+        let st: StructInfo = c.structs[st_i]
         out.push("%S_")
+        out.push_u64(st_i)
+        out.push("_")
         push_src_span(mut out, c.src, st.name_s, st.name_e)
     } else {
         out.push("i64")
@@ -401,6 +489,9 @@ pub fn skip_balanced_braces(mut c: Compiler) {
 pub fn skip_attrs(mut c: Compiler) {
     while eat_kind(mut c, TK_AT) {
         let _ = bump_tok(mut c)
+        while eat_kind(mut c, TK_DOT) {
+            let _ = bump_tok(mut c)
+        }
         if eat_kind(mut c, TK_LPAREN) {
             let depth: u64 = 1u64
             while depth > 0u64 && peek_kind(mut c) != TK_EOF {
@@ -409,6 +500,28 @@ pub fn skip_attrs(mut c: Compiler) {
                 else if k == TK_RPAREN { depth = depth - 1u64 }
             }
         }
+    }
+}
+
+pub fn skip_requires_clause(mut c: Compiler) {
+    if !eat_kind(mut c, TK_REQUIRES) { return () }
+    let pdepth: u64 = 0u64
+    while peek_kind(mut c) != TK_EOF {
+        let k: u8 = peek_kind(mut c)
+        if pdepth == 0u64 && (k == TK_LBRACE || k == TK_NEEDS || k == TK_FAILS) { break }
+        if k == TK_LPAREN { pdepth = pdepth + 1u64 }
+        else if k == TK_RPAREN && pdepth > 0u64 { pdepth = pdepth - 1u64 }
+        let _ = bump_tok(mut c)
+    }
+}
+
+pub fn skip_generic_params(mut c: Compiler) {
+    if !eat_kind(mut c, TK_LT) { return () }
+    let depth: u64 = 1u64
+    while depth > 0u64 && peek_kind(mut c) != TK_EOF {
+        let k: u8 = bump_tok(mut c).kind
+        if k == TK_LT { depth = depth + 1u64 }
+        else if k == TK_GT { depth = depth - 1u64 }
     }
 }
 
@@ -466,20 +579,33 @@ pub fn parse_int_lit_ty(src: str, s: u32, e: u32) -> u32 {
 }
 
 // Pass 1a: Register all struct names first (supports forward references between structs)
-// Pass 1b: Register struct fields, consts, and fn signatures across all loaded files
+// Pass 1b: Register struct fields, consts, fn/method/layer/test signatures & AstDecl records
 pub fn collect_all_decls(mut c: Compiler) {
-    // Pass 1a: struct names
+    // Pass 1a: struct names with namespace scope
     c.pos = 0u64
+    let ns_s: u32 = 0u32
+    let ns_e: u32 = 0u32
     while peek_kind(mut c) != TK_EOF {
         skip_attrs(mut c)
         let _ = eat_kind(mut c, TK_PUB)
         let _ = eat_kind(mut c, TK_PRIV)
         let k: u8 = peek_kind(mut c)
-        if k == TK_STRUCT {
+        if k == TK_NAMESPACE {
+            let _ = bump_tok(mut c)
+            let n0: LexTok = bump_tok(mut c)
+            ns_s = n0.start
+            ns_e = n0.end
+            while eat_kind(mut c, TK_DOT) {
+                let nx: LexTok = bump_tok(mut c)
+                ns_e = nx.end
+            }
+            let _ = eat_kind(mut c, TK_SEMI)
+        } else if k == TK_STRUCT {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
-            if find_struct_idx(mut c, nm.start, nm.end) < 0i64 {
-                c.structs.push(StructInfo { name_s: nm.start, name_e: nm.end, field_start: 0u32, field_count: 0u32 })
+            skip_generic_params(mut c)
+            if find_struct_in_ns(mut c, ns_s, ns_e, nm.start, nm.end) < 0i64 {
+                c.structs.push(StructInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, field_start: 0u32, field_count: 0u32 })
             }
             skip_balanced_braces(mut c)
         } else if k == TK_LBRACE {
@@ -489,8 +615,11 @@ pub fn collect_all_decls(mut c: Compiler) {
         }
     }
 
-    // Pass 1b: struct fields, consts, fn signatures
+    // Pass 1b: struct fields, consts, fn/method/layer/test signatures & AstDecl table
     c.pos = 0u64
+    ns_s = 0u32
+    ns_e = 0u32
+    let test_idx: u32 = 0u32
     while peek_kind(mut c) != TK_EOF {
         skip_attrs(mut c)
         let _ = eat_kind(mut c, TK_PUB)
@@ -498,30 +627,59 @@ pub fn collect_all_decls(mut c: Compiler) {
         let k: u8 = peek_kind(mut c)
         if k == TK_NAMESPACE {
             let _ = bump_tok(mut c)
-            while peek_kind(mut c) == TK_IDENT || peek_kind(mut c) == TK_DOT { let _ = bump_tok(mut c) }
+            let n0: LexTok = bump_tok(mut c)
+            ns_s = n0.start
+            ns_e = n0.end
+            while eat_kind(mut c, TK_DOT) {
+                let nx: LexTok = bump_tok(mut c)
+                ns_e = nx.end
+            }
             let _ = eat_kind(mut c, TK_SEMI)
         } else if k == TK_STRUCT {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
-            let si: i64 = find_struct_idx(mut c, nm.start, nm.end)
+            skip_generic_params(mut c)
+            let si: i64 = find_struct_in_ns(mut c, ns_s, ns_e, nm.start, nm.end)
             let fstart: u32 = c.fields.len().to_u32()
             let fcnt: u32 = 0u32
             if eat_kind(mut c, TK_LBRACE) {
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    skip_attrs(mut c)
+                    if peek_kind(mut c) == TK_RBRACE { break }
                     let _ = eat_kind(mut c, TK_PUB)
                     let _ = eat_kind(mut c, TK_PRIV)
                     let fnm: LexTok = bump_tok(mut c)
                     let _ = eat_kind(mut c, TK_COLON)
                     let ts: TypeSpec = parse_type_spec(mut c)
-                    c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt })
+                    let ds: u32 = 0u32
+                    let de: u32 = 0u32
+                    if eat_kind(mut c, TK_EQ) {
+                        ds = c.pos.to_u32()
+                        let pd: u64 = 0u64
+                        let bd: u64 = 0u64
+                        let brd: u64 = 0u64
+                        while peek_kind(mut c) != TK_EOF {
+                            let fk: u8 = peek_kind(mut c)
+                            if pd == 0u64 && bd == 0u64 && brd == 0u64 && (fk == TK_COMMA || fk == TK_RBRACE) { break }
+                            if fk == TK_LPAREN { pd = pd + 1u64 }
+                            else if fk == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
+                            else if fk == TK_LBRACK { bd = bd + 1u64 }
+                            else if fk == TK_RBRACK && bd > 0u64 { bd = bd - 1u64 }
+                            else if fk == TK_LBRACE { brd = brd + 1u64 }
+                            else if fk == TK_RBRACE && brd > 0u64 { brd = brd - 1u64 }
+                            let _ = bump_tok(mut c)
+                        }
+                        de = c.pos.to_u32()
+                    }
+                    c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt, def_s: ds, def_e: de })
                     fcnt = fcnt + 1u32
                     let _ = eat_kind(mut c, TK_COMMA)
                 }
                 let _ = eat_kind(mut c, TK_RBRACE)
             }
             if si >= 0i64 {
-                c.structs[si.to_u64()] = StructInfo { name_s: nm.start, name_e: nm.end, field_start: fstart, field_count: fcnt }
+                c.structs[si.to_u64()] = StructInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, field_start: fstart, field_count: fcnt }
             }
         } else if k == TK_CONST {
             c.item_count = c.item_count + 1u64
@@ -542,12 +700,22 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_FN {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
-            let nm: LexTok = bump_tok(mut c)
+            let first_nm: LexTok = bump_tok(mut c)
+            let owner_s: u32 = 0u32
+            let owner_e: u32 = 0u32
+            let nm: LexTok = first_nm
+            if eat_kind(mut c, TK_DOT) {
+                owner_s = first_nm.start
+                owner_e = first_nm.end
+                nm = bump_tok(mut c)
+            }
+            skip_generic_params(mut c)
             let pstart: u32 = c.params.len().to_u32()
             let pcnt: u32 = 0u32
             if eat_kind(mut c, TK_LPAREN) {
                 while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                     let is_m: bool = eat_kind(mut c, TK_MUT)
+                    let _ = eat_kind(mut c, TK_MOVE)
                     let pnm: LexTok = bump_tok(mut c)
                     let _ = eat_kind(mut c, TK_COLON)
                     let pts: TypeSpec = parse_type_spec(mut c)
@@ -564,41 +732,80 @@ pub fn collect_all_decls(mut c: Compiler) {
                 rty = rts.ty
                 relem = rts.elem
             }
-            // Skip optional needs { ... } / fails { ... }
-            while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS {
-                let _ = bump_tok(mut c)
-                skip_balanced_braces(mut c)
+            while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
+                if peek_kind(mut c) == TK_REQUIRES {
+                    skip_requires_clause(mut c)
+                } else {
+                    let _ = bump_tok(mut c)
+                    skip_balanced_braces(mut c)
+                }
             }
-            let is_m_fn: bool = src_eq_lit(c.src, nm.start, nm.end, "main")
+            let is_m_fn: bool = owner_e == owner_s && src_eq_lit(c.src, nm.start, nm.end, "main")
             if is_m_fn {
                 c.has_main = true
                 c.main_ret_ty = rty
             }
-            if find_fn_idx(mut c, nm.start, nm.end) < 0i64 {
-                c.fns.push(FnInfo {
-                    name_s: nm.start, name_e: nm.end,
-                    param_start: pstart, param_count: pcnt,
-                    ret_ty: rty, ret_elem: relem,
-                    is_main: is_m_fn,
-                })
-            }
+            let fidx: u32 = c.fns.len().to_u32()
+            c.fns.push(FnInfo {
+                ns_s: ns_s, ns_e: ns_e,
+                owner_s: owner_s, owner_e: owner_e,
+                name_s: nm.start, name_e: nm.end,
+                param_start: pstart, param_count: pcnt,
+                ret_ty: rty, ret_elem: relem,
+                is_main: is_m_fn,
+                idx_id: fidx,
+            })
+            let bpos: u64 = c.pos
             skip_balanced_braces(mut c)
+            let bend: u64 = c.pos
+            let dk: u8 = if owner_e > owner_s { DK_METHOD } else { DK_FN }
+            c.ast_decls.push(AstDecl {
+                kind: dk,
+                fn_idx: fidx,
+                ns_s: ns_s,
+                ns_e: ns_e,
+                body_pos: bpos,
+                body_end: bend,
+                root_node: 0u32,
+            })
         } else if k == TK_TEST {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
-            let _ = bump_tok(mut c)
+            let title_t: LexTok = bump_tok(mut c)
+            c.tests.push(TestInfo { idx: test_idx, title_s: title_t.start, title_e: title_t.end })
+            let bpos: u64 = c.pos
             skip_balanced_braces(mut c)
+            let bend: u64 = c.pos
+            c.ast_decls.push(AstDecl {
+                kind: DK_TEST,
+                fn_idx: test_idx,
+                ns_s: ns_s,
+                ns_e: ns_e,
+                body_pos: bpos,
+                body_end: bend,
+                root_node: 0u32,
+            })
+            test_idx = test_idx + 1u32
         } else if k == TK_ENUM {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
             let _ = bump_tok(mut c)
+            skip_generic_params(mut c)
             if eat_kind(mut c, TK_LBRACE) {
                 let tag: u32 = 0u32
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
                     let vnm: LexTok = bump_tok(mut c)
                     c.enum_vars.push(EnumVarInfo { var_s: vnm.start, var_e: vnm.end, tag: tag })
                     tag = tag + 1u32
-                    if peek_kind(mut c) == TK_LBRACE { skip_balanced_braces(mut c) }
+                    if peek_kind(mut c) == TK_LBRACE {
+                        skip_balanced_braces(mut c)
+                    } else if eat_kind(mut c, TK_LPAREN) {
+                        let pd: u64 = 1u64
+                        while pd > 0u64 && peek_kind(mut c) != TK_EOF {
+                            let pk: u8 = bump_tok(mut c).kind
+                            if pk == TK_LPAREN { pd = pd + 1u64 } else if pk == TK_RPAREN { pd = pd - 1u64 }
+                        }
+                    }
                     let _ = eat_kind(mut c, TK_COMMA)
                 }
                 let _ = eat_kind(mut c, TK_RBRACE)
@@ -606,9 +813,19 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_LAYER {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
+            // Skip dotted layer name and optional (params)
             let _ = bump_tok(mut c)
+            while eat_kind(mut c, TK_DOT) { let _ = bump_tok(mut c) }
+            if eat_kind(mut c, TK_LPAREN) {
+                let pd: u64 = 1u64
+                while pd > 0u64 && peek_kind(mut c) != TK_EOF {
+                    let pk: u8 = bump_tok(mut c).kind
+                    if pk == TK_LPAREN { pd = pd + 1u64 } else if pk == TK_RPAREN { pd = pd - 1u64 }
+                }
+            }
             let _ = eat_kind(mut c, TK_COLON)
             let svc: LexTok = bump_tok(mut c)
+            while eat_kind(mut c, TK_DOT) { svc = bump_tok(mut c) }
             if eat_kind(mut c, TK_LBRACE) {
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
                     let lk: u8 = peek_kind(mut c)
@@ -631,6 +848,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                         if eat_kind(mut c, TK_LPAREN) {
                             while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                                 let is_m: bool = eat_kind(mut c, TK_MUT)
+                                let _ = eat_kind(mut c, TK_MOVE)
                                 let pnm: LexTok = bump_tok(mut c)
                                 let _ = eat_kind(mut c, TK_COLON)
                                 let pts: TypeSpec = parse_type_spec(mut c)
@@ -647,10 +865,37 @@ pub fn collect_all_decls(mut c: Compiler) {
                             rty = rts.ty
                             relem = rts.elem
                         }
+                        while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
+                            if peek_kind(mut c) == TK_REQUIRES {
+                                skip_requires_clause(mut c)
+                            } else {
+                                let _ = bump_tok(mut c)
+                                skip_balanced_braces(mut c)
+                            }
+                        }
                         let fidx: u32 = c.fns.len().to_u32()
-                        c.fns.push(FnInfo { name_s: onm.start, name_e: onm.end, param_start: pstart, param_count: pcnt, ret_ty: rty, ret_elem: relem, is_main: false })
+                        c.fns.push(FnInfo {
+                            ns_s: ns_s, ns_e: ns_e,
+                            owner_s: svc.start, owner_e: svc.end,
+                            name_s: onm.start, name_e: onm.end,
+                            param_start: pstart, param_count: pcnt,
+                            ret_ty: rty, ret_elem: relem,
+                            is_main: false,
+                            idx_id: fidx,
+                        })
                         c.layer_ops.push(LayerOpInfo { svc_s: svc.start, svc_e: svc.end, op_s: onm.start, op_e: onm.end, fn_idx: fidx })
+                        let bpos: u64 = c.pos
                         skip_balanced_braces(mut c)
+                        let bend: u64 = c.pos
+                        c.ast_decls.push(AstDecl {
+                            kind: DK_LAYER_FN,
+                            fn_idx: fidx,
+                            ns_s: ns_s,
+                            ns_e: ns_e,
+                            body_pos: bpos,
+                            body_end: bend,
+                            root_node: 0u32,
+                        })
                     } else {
                         let _ = bump_tok(mut c)
                     }
@@ -672,6 +917,8 @@ pub fn emit_struct_type_defs(mut out: str, mut c: Compiler) {
     while i < c.structs.len() {
         let st: StructInfo = c.structs[i]
         out.push("%S_")
+        out.push_u64(i)
+        out.push("_")
         push_src_span(mut out, c.src, st.name_s, st.name_e)
         out.push(" = type { ")
         let j: u64 = 0u64

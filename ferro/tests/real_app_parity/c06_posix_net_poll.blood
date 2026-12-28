@@ -1,0 +1,14 @@
+namespace c06
+
+test "c06_posix_net_poll_timer_loopback" {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 }) catch { _ => { assert false; return } }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { _ => { assert false; return } }
+    assert port > 0u16
+    let poller = std.sys.Poll.open() catch { _ => { assert false; return } }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let timers = std.sys.TimerHeap.new()
+    let now = std.sys.Clock.now()
+    timers.set(7u64, .Some(now))
+    assert timers.pop_due(now + 1u64) == Option<u64>.Some(7u64)
+}

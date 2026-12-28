@@ -1,0 +1,139 @@
+// Ferro Self-Hosted Compiler — Compact Flat-Arena AST/HIR.
+// Zero-pointer, cache-hot flat arenas (`Vec<AstDecl>`, `Vec<AstNode>`, `Vec<u32>`)
+// storing namespace-scoped declarations and parsed statement/expression trees.
+namespace compiler.selfhost;
+
+pub const DK_FN: u8 = 1u8
+pub const DK_METHOD: u8 = 2u8
+pub const DK_LAYER_FN: u8 = 3u8
+pub const DK_TEST: u8 = 4u8
+
+pub const NK_NONE: u8 = 0u8
+pub const NK_BLOCK: u8 = 1u8
+pub const NK_LET: u8 = 2u8
+pub const NK_ASSIGN: u8 = 3u8
+pub const NK_COMPOUND_ASSIGN: u8 = 4u8
+pub const NK_RETURN: u8 = 5u8
+pub const NK_BREAK: u8 = 6u8
+pub const NK_CONTINUE: u8 = 7u8
+pub const NK_ASSERT: u8 = 8u8
+pub const NK_IF: u8 = 9u8
+pub const NK_WHILE: u8 = 10u8
+pub const NK_LOOP: u8 = 11u8
+pub const NK_FOR: u8 = 12u8
+pub const NK_DEFER: u8 = 13u8
+pub const NK_MATCH: u8 = 14u8
+pub const NK_TRY: u8 = 15u8
+pub const NK_FAIL: u8 = 16u8
+pub const NK_PROVIDE: u8 = 17u8
+pub const NK_EXPR_STMT: u8 = 18u8
+
+@derive(Copy)
+pub struct AstDecl {
+    pub kind: u8,
+    pub fn_idx: u32,
+    pub ns_s: u32,
+    pub ns_e: u32,
+    pub body_pos: u64,
+    pub body_end: u64,
+    pub root_node: u32,
+}
+
+@derive(Copy)
+pub struct AstNode {
+    pub kind: u8,
+    pub op: u8,
+    pub tok_s: u32,
+    pub tok_e: u32,
+    pub a: u32,
+    pub b: u32,
+    pub d: u32,
+}
+
+pub fn ast_push_node(mut c: Compiler, kind: u8, op: u8, tok_s: u32, tok_e: u32, a: u32, b: u32, d: u32) -> u32 {
+    let id: u32 = c.ast_nodes.len().to_u32()
+    c.ast_nodes.push(AstNode { kind: kind, op: op, tok_s: tok_s, tok_e: tok_e, a: a, b: b, d: d })
+    id
+}
+
+// Parse a brace-delimited block at c.pos into flat AstNode statement skeletons for HIR analysis.
+pub fn ast_index_block(mut c: Compiler) -> u32 {
+    let open_t: LexTok = peek_tok(mut c)
+    if !eat_kind(mut c, TK_LBRACE) {
+        return ast_push_node(mut c, NK_NONE, 0u8, open_t.start, open_t.end, 0u32, 0u32, 0u32)
+    }
+    let stmt_count: u32 = 0u32
+    let first_child: u32 = c.ast_nodes.len().to_u32()
+    while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        let t: LexTok = peek_tok(mut c)
+        let k: u8 = t.kind
+        let nk: u8 = if k == TK_LET { NK_LET }
+            else if k == TK_RETURN { NK_RETURN }
+            else if k == TK_BREAK { NK_BREAK }
+            else if k == TK_CONTINUE { NK_CONTINUE }
+            else if k == TK_ASSERT { NK_ASSERT }
+            else if k == TK_IF { NK_IF }
+            else if k == TK_WHILE { NK_WHILE }
+            else if k == TK_LOOP { NK_LOOP }
+            else if k == TK_FOR { NK_FOR }
+            else if k == TK_DEFER { NK_DEFER }
+            else if k == TK_MATCH { NK_MATCH }
+            else if k == TK_TRY { NK_TRY }
+            else if k == TK_FAIL { NK_FAIL }
+            else if k == TK_PROVIDE { NK_PROVIDE }
+            else { NK_EXPR_STMT }
+        let start_pos: u32 = c.pos.to_u32()
+        // Advance through one balanced top-level statement unit inside the block
+        let _ = bump_tok(mut c)
+        let pdepth: u64 = 0u64
+        let bdepth: u64 = 0u64
+        while peek_kind(mut c) != TK_EOF {
+            let ck: u8 = peek_kind(mut c)
+            if pdepth == 0u64 && bdepth == 0u64 {
+                if ck == TK_RBRACE { break }
+                if ck == TK_SEMI { let _ = bump_tok(mut c); break }
+                if ck == TK_LBRACE {
+                    let sub: u32 = ast_index_block(mut c)
+                    let _ = sub
+                    // Continue if followed by else or catch
+                    let nk2: u8 = peek_kind(mut c)
+                    if nk2 != TK_ELSE && nk2 != TK_CATCH { break }
+                } else {
+                    let _ = bump_tok(mut c)
+                }
+            } else {
+                if ck == TK_LPAREN { pdepth = pdepth + 1u64 }
+                else if ck == TK_RPAREN && pdepth > 0u64 { pdepth = pdepth - 1u64 }
+                else if ck == TK_LBRACK { bdepth = bdepth + 1u64 }
+                else if ck == TK_RBRACK && bdepth > 0u64 { bdepth = bdepth - 1u64 }
+                else if ck == TK_LBRACE { let _ = ast_index_block(mut c) }
+                let _ = bump_tok(mut c)
+            }
+        }
+        let end_pos: u32 = c.pos.to_u32()
+        let _ = ast_push_node(mut c, nk, k, t.start, t.end, start_pos, end_pos, 0u32)
+        stmt_count = stmt_count + 1u32
+    }
+    let close_t: LexTok = peek_tok(mut c)
+    let _ = eat_kind(mut c, TK_RBRACE)
+    ast_push_node(mut c, NK_BLOCK, 0u8, open_t.start, close_t.end, first_child, stmt_count, 0u32)
+}
+
+pub fn ast_index_all_decls(mut c: Compiler) {
+    let i: u64 = 0u64
+    while i < c.ast_decls.len() {
+        let d: AstDecl = c.ast_decls[i]
+        c.pos = d.body_pos
+        let root: u32 = ast_index_block(mut c)
+        c.ast_decls[i] = AstDecl {
+            kind: d.kind,
+            fn_idx: d.fn_idx,
+            ns_s: d.ns_s,
+            ns_e: d.ns_e,
+            body_pos: d.body_pos,
+            body_end: d.body_end,
+            root_node: root,
+        }
+        i = i + 1u64
+    }
+}

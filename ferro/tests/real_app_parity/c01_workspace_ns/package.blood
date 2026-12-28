@@ -1,0 +1,6 @@
+Package {
+    name: "c01-workspace-ns"
+    src: "src"
+    entry: "c01.main"
+    deps: []
+}

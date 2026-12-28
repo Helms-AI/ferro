@@ -1,0 +1,13 @@
+namespace c05
+
+@derive(cli.Command)
+priv struct SampleCli {
+    @cli.Command(help: "run server") serve: bool,
+    @cli.Command(last_wins: true, default: "64", value_name: "N", help: "streams") streams: u64,
+    @cli.Command(last_wins: true, value_name: "URL", help: "upstream") upstream: Option<str>,
+}
+
+test "c05_cli_derive_parse" {
+    let args: SampleCli = try { cli.try_parse_env_as<SampleCli>("sample", "0.1")? } catch { _ => { assert false; return } }
+    assert !args.serve && args.streams == 64u64 && args.upstream is .None
+}

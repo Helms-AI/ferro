@@ -1,0 +1,16 @@
+namespace c07
+
+test "c07_pooltasks_scope_fork_cancel" {
+    provide { std.tasks.PoolTasks } {
+        let ch = std.sync.Channel.unbounded<u64>()
+        let res: u64 = scope {
+            let t = fork {
+                ch.send(42u64)
+                100u64
+            }
+            let got = ch.recv() catch { _ => 0u64 }
+            got + t.join_ok()
+        }
+        assert res == 142u64
+    }
+}

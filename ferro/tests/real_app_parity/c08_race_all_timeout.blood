@@ -1,0 +1,17 @@
+namespace c08
+
+test "c08_race_all_timeout_defer" {
+    provide { std.tasks.PoolTasks } {
+        let cleaned = std.sync.Atomic.new<u64>(0u64)
+        let winner: u64 = race_ok {
+            {
+                defer cleaned.store(1u64, std.sync.Ordering.Release)
+                let _ = try std.tasks.sleep(std.time.seconds(10i64))
+                2u64
+            },
+            1u64,
+        }
+        assert winner == 1u64
+        assert cleaned.load(std.sync.Ordering.Acquire) == 1u64
+    }
+}

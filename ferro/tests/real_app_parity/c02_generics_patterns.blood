@@ -1,0 +1,48 @@
+namespace c02
+
+@derive(Copy, Eq)
+priv enum Phase {
+    Dialing,
+    Waiting,
+    Streaming,
+}
+
+priv enum Step {
+    Done,
+    Blocked,
+    Failed(str),
+}
+
+priv struct Config {
+    port: u16 = 8080u16,
+    retries: u64 = 3u64,
+}
+
+priv fn pair_sum(x: Option<u64>, y: Option<u64>) -> (u64, u64) {
+    match (x, y) {
+        (.Some(a), .Some(b)) => (a + b, a * b),
+        (.Some(a), .None) => (a, a),
+        (.None, .Some(b)) => (b, b),
+        (.None, .None) => (0u64, 0u64),
+    }
+}
+
+test "c02_generics_tuples_enums_patterns_defaults" {
+    let cfg = Config {}
+    assert cfg.port == 8080u16 && cfg.retries == 3u64
+    let (s, p): (u64, u64) = pair_sum(.Some(6u64), .Some(7u64))
+    assert s == 13u64 && p == 42u64
+    let opt: Option<u64> = .None
+    assert (opt ?? 99u64) == 99u64
+    let ph: Phase = Phase.Waiting
+    assert ph is Phase.Waiting && ph == Phase.Waiting
+    let st: Step = Step.Failed("boom")
+    let msg: str = match st {
+        Step.Done | Step.Blocked => "ok",
+        Step.Failed(e) => e,
+    }
+    assert msg == "boom"
+    let some_v: Option<u64> = .Some(77u64)
+    let .Some(unwrapped) = some_v else { assert false; return }
+    assert unwrapped == 77u64
+}
