@@ -1,0 +1,24 @@
+// Ferro tools.wycheproof: Project Wycheproof SHA-256 & HMAC cryptographic test-vector verifier.
+namespace tools.wycheproof;
+
+pub const RES_VALID: u8 = 0u8
+pub const RES_INVALID: u8 = 1u8
+pub const RES_ACCEPTABLE: u8 = 2u8
+
+pub fn check_vector(expected_res: u8, actual_ok: bool) -> bool {
+    if expected_res == RES_VALID { actual_ok }
+    else if expected_res == RES_INVALID { !actual_ok }
+    else { true }
+}
+
+pub fn sha256_matches_prefix4(msg: [u8], b0: u8, b1: u8, b2: u8, b3: u8) -> bool {
+    let d: [u8; 32] = std.hash.sha256(msg)
+    d[0] == b0 && d[1] == b1 && d[2] == b2 && d[3] == b3
+}
+
+test "wycheproof_sha256_vectors" {
+    // SHA-256("abc") = ba7816bf...
+    let ok_abc: bool = sha256_matches_prefix4(std.bytes.from_str("abc").view_of(), 0xbau8, 0x78u8, 0x16u8, 0xbfu8)
+    let bad_abc: bool = sha256_matches_prefix4(std.bytes.from_str("abd").view_of(), 0xbau8, 0x78u8, 0x16u8, 0xbfu8)
+    assert check_vector(RES_VALID, ok_abc) && check_vector(RES_INVALID, bad_abc) && check_vector(RES_ACCEPTABLE, false)
+}

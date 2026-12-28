@@ -1,0 +1,54 @@
+// Ferro apps.bjq: jq-style JSON key extractor & top-level array element counter.
+namespace apps.bjq;
+
+pub fn extract_u64_field(json: [u8], key: [u8]) -> u64 fails { NotFound } {
+    let n: u64 = json.len(); let klen: u64 = key.len()
+    let i: u64 = 0u64
+    while i + klen + 3u64 < n {
+        if json[i] == 34u8 && json[i + 1u64 + klen] == 34u8 {
+            let ok: bool = true
+            for j in 0..klen { if json[i + 1u64 + j] != key[j] { ok = false; break } }
+            if ok {
+                let p: u64 = i + klen + 2u64
+                while p < n && (json[p] == 32u8 || json[p] == 9u8) { p = p + 1u64 }
+                if p < n && json[p] == 58u8 {
+                    p = p + 1u64
+                    while p < n && (json[p] == 32u8 || json[p] == 9u8) { p = p + 1u64 }
+                    let v: u64 = 0u64; let d0: u64 = p
+                    while p < n && json[p] >= 48u8 && json[p] <= 57u8 {
+                        v = v * 10u64 + (json[p] - 48u8).to_u64(); p = p + 1u64
+                    }
+                    if p > d0 { return v }
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    fail NotFound {}
+}
+
+pub fn array_len(json: [u8]) -> u64 {
+    let depth: u64 = 0u64; let elems: u64 = 0u64; let has_any: bool = false
+    for i in 0..json.len() {
+        let c: u8 = json[i]
+        if c == 91u8 || c == 123u8 {
+            if depth == 1u64 { has_any = true }
+            depth = depth + 1u64
+        } else if c == 93u8 || c == 125u8 {
+            if depth == 1u64 && has_any { elems = elems + 1u64 }
+            if depth > 0u64 { depth = depth - 1u64 }
+        } else if c == 44u8 && depth == 1u64 {
+            elems = elems + 1u64
+        } else if depth == 1u64 && c != 32u8 && c != 9u8 && c != 10u8 {
+            has_any = true
+        }
+    }
+    elems
+}
+
+test "bjq_field_extract_and_array_len" {
+    let obj: Bytes = std.bytes.from_str("{\"baseline\": 332, \"remaining\": 211}")
+    assert (try { extract_u64_field(obj.view_of(), std.bytes.from_str("remaining").view_of())? } catch { _ => 0u64 }) == 211u64
+    assert array_len(std.bytes.from_str("[10, 20, {\"a\":1}, 40]").view_of()) == 4u64
+    assert array_len(std.bytes.from_str("[]").view_of()) == 0u64
+}

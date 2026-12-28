@@ -1,0 +1,28 @@
+// Ferro apps.bdev: repository kaizen hygiene checker, ratchet delta validator & policy linter.
+namespace apps.bdev;
+
+pub fn is_forbidden_script_ext(path: str) -> bool {
+    let n: u64 = path.len()
+    if n >= 3u64 && path.byte(n - 3u64) == 46u8 && path.byte(n - 2u64) == 112u8 && path.byte(n - 1u64) == 121u8 { return true }
+    if n >= 3u64 && path.byte(n - 3u64) == 46u8 && path.byte(n - 2u64) == 115u8 && path.byte(n - 1u64) == 104u8 { return true }
+    false
+}
+
+pub fn is_monotone_ratchet(prev_ceiling: u64, cur_debt: u64) -> bool { cur_debt <= prev_ceiling }
+
+pub fn has_compat_expiry_tag(line: [u8]) -> bool {
+    let pat: Bytes = std.bytes.from_str("compat: expires:")
+    if pat.len() > line.len() { return false }
+    for i in 0..(line.len() - pat.len() + 1u64) {
+        let ok: bool = true
+        for j in 0..pat.len() { if line[i + j] != pat.byte(j) { ok = false; break } }
+        if ok { return true }
+    }
+    false
+}
+
+test "bdev_kaizen_and_ratchet_gates" {
+    assert is_forbidden_script_ext("scripts/build.py") && is_forbidden_script_ext("run.sh") && !is_forbidden_script_ext("main.blood")
+    assert is_monotone_ratchet(248u64, 211u64) && !is_monotone_ratchet(248u64, 250u64)
+    assert has_compat_expiry_tag(std.bytes.from_str("// compat: expires: 2027-01-15 (#42)").view_of())
+}

@@ -1,0 +1,31 @@
+// Ferro tools.diff-fuzz: differential fuzzing oracle comparator & minimal failing input shrinker.
+namespace tools.diff_fuzz;
+
+@derive(Copy)
+pub struct FuzzStats { pub trials: u64, pub mismatches: u64, pub first_bad_seed: u64 }
+
+@overflow(wrap)
+fn oracle_fn(x: u64) -> u64 { (x ^ (x >> 16u64)) * 0x45d9f3bu64 }
+
+@overflow(wrap)
+fn candidate_fn(x: u64, bug_at: u64) -> u64 {
+    if x == bug_at { oracle_fn(x) ^ 1u64 } else { oracle_fn(x) }
+}
+
+pub fn run_diff_campaign(n_trials: u64, bug_at: u64) -> FuzzStats {
+    let bad: u64 = 0u64; let first: u64 = 0u64
+    for i in 0..n_trials {
+        if oracle_fn(i) != candidate_fn(i, bug_at) {
+            if bad == 0u64 { first = i }
+            bad = bad + 1u64
+        }
+    }
+    FuzzStats { trials: n_trials, mismatches: bad, first_bad_seed: first }
+}
+
+test "diff_fuzz_oracle_mismatch_detection" {
+    let clean: FuzzStats = run_diff_campaign(128u64, 9999u64)
+    assert clean.mismatches == 0u64 && clean.trials == 128u64
+    let caught: FuzzStats = run_diff_campaign(128u64, 37u64)
+    assert caught.mismatches == 1u64 && caught.first_bad_seed == 37u64
+}

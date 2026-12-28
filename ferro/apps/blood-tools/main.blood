@@ -1,0 +1,28 @@
+// Ferro apps.blood-tools: busybox-style multi-call applet router for Ferro CLI suite.
+namespace apps.blood_tools;
+
+pub const APP_UNKNOWN: u8 = 0u8
+pub const APP_BGREP: u8 = 1u8
+pub const APP_BWC: u8 = 2u8
+pub const APP_BJQ: u8 = 3u8
+pub const APP_BHASH: u8 = 4u8
+pub const APP_BSORT: u8 = 5u8
+pub const APP_BDIFF: u8 = 6u8
+
+pub fn resolve_applet(name: str) -> u8 {
+    if name == "bgrep" { APP_BGREP }
+    else if name == "bwc" { APP_BWC }
+    else if name == "bjq" { APP_BJQ }
+    else if name == "bhash" { APP_BHASH }
+    else if name == "bsort" { APP_BSORT }
+    else if name == "bdiff" { APP_BDIFF }
+    else { APP_UNKNOWN }
+}
+
+pub fn count_supported_applets() -> u64 { 6u64 }
+
+test "blood_tools_multicall_router" {
+    assert resolve_applet("bgrep") == APP_BGREP && resolve_applet("bwc") == APP_BWC
+    assert resolve_applet("bhash") == APP_BHASH && resolve_applet("none") == APP_UNKNOWN
+    assert count_supported_applets() == 6u64
+}

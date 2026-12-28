@@ -1,0 +1,32 @@
+// Ferro apps.btoml: TOML CLI key-query & boolean/integer extractor.
+namespace apps.btoml;
+
+pub fn query_bool_key(doc: [u8], key: [u8]) -> bool fails { NotFound } {
+    let i: u64 = 0u64; let n: u64 = doc.len()
+    while i < n {
+        let p: u64 = i
+        while i < n && doc[i] != 10u8 { i = i + 1u64 }
+        let end: u64 = i
+        while p < end && doc[p] == 32u8 { p = p + 1u64 }
+        if p + key.len() < end {
+            let ok: bool = true
+            for j in 0..key.len() { if doc[p + j] != key[j] { ok = false; break } }
+            let q: u64 = p + key.len()
+            while ok && q < end && doc[q] == 32u8 { q = q + 1u64 }
+            if ok && q < end && doc[q] == 61u8 {
+                q = q + 1u64
+                while q < end && doc[q] == 32u8 { q = q + 1u64 }
+                if q + 4u64 <= end && doc[q] == 116u8 && doc[q + 1u64] == 114u8 && doc[q + 2u64] == 117u8 && doc[q + 3u64] == 101u8 { return true }
+                if q + 5u64 <= end && doc[q] == 102u8 && doc[q + 1u64] == 97u8 && doc[q + 2u64] == 108u8 && doc[q + 3u64] == 115u8 && doc[q + 4u64] == 101u8 { return false }
+            }
+        }
+        if i < n { i = i + 1u64 }
+    }
+    fail NotFound {}
+}
+
+test "btoml_query_bool" {
+    let cfg: Bytes = std.bytes.from_str("[ratchet]\nstrict = true\nallow_py = false\n")
+    assert (try { query_bool_key(cfg.view_of(), std.bytes.from_str("strict").view_of())? } catch { _ => false })
+    assert !(try { query_bool_key(cfg.view_of(), std.bytes.from_str("allow_py").view_of())? } catch { _ => true })
+}

@@ -1,0 +1,29 @@
+// Ferro tools.blood-swift: Swift <-> Ferro FFI scalar & struct type-bridge generator.
+namespace tools.blood_swift;
+
+pub fn map_scalar_to_swift(blood_ty: str) -> str {
+    if blood_ty == "u8" { "UInt8" }
+    else if blood_ty == "u16" { "UInt16" }
+    else if blood_ty == "u32" { "UInt32" }
+    else if blood_ty == "u64" { "UInt64" }
+    else if blood_ty == "i8" { "Int8" }
+    else if blood_ty == "i16" { "Int16" }
+    else if blood_ty == "i32" { "Int32" }
+    else if blood_ty == "i64" { "Int64" }
+    else if blood_ty == "f32" { "Float" }
+    else if blood_ty == "f64" { "Double" }
+    else if blood_ty == "bool" { "Bool" }
+    else if blood_ty == "str" { "String" }
+    else { "OpaquePointer" }
+}
+
+pub fn emit_swift_param(name: str, blood_ty: str) -> str {
+    let out: str = ""
+    out.push(name); out.push(": "); out.push(map_scalar_to_swift(blood_ty))
+    out
+}
+
+test "blood_swift_type_mapping" {
+    assert map_scalar_to_swift("u64") == "UInt64" && map_scalar_to_swift("f64") == "Double"
+    assert emit_swift_param("count", "u32") == "count: UInt32"
+}

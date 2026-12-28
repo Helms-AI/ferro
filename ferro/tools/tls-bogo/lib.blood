@@ -1,0 +1,24 @@
+// Ferro tools.tls-bogo: BoringSSL BoGo TLS 1.3 handshake state-machine & alert conformance checker.
+namespace tools.tls_bogo;
+
+pub const HS_INIT: u8 = 0u8
+pub const HS_CLIENT_HELLO: u8 = 1u8
+pub const HS_SERVER_HELLO: u8 = 2u8
+pub const HS_FINISHED: u8 = 3u8
+pub const ALERT_UNEXPECTED_MSG: u8 = 10u8
+pub const ALERT_BAD_RECORD_MAC: u8 = 20u8
+
+pub fn next_hs_state(cur: u8, msg_type: u8) -> u8 fails { Malformed } {
+    if cur == HS_INIT && msg_type == 1u8 { HS_CLIENT_HELLO }
+    else if cur == HS_CLIENT_HELLO && msg_type == 2u8 { HS_SERVER_HELLO }
+    else if cur == HS_SERVER_HELLO && msg_type == 20u8 { HS_FINISHED }
+    else { fail Malformed {} }
+}
+
+test "tls_bogo_handshake_state_machine" {
+    let s1: u8 = try { next_hs_state(HS_INIT, 1u8)? } catch { _ => 99u8 }
+    let s2: u8 = try { next_hs_state(s1, 2u8)? } catch { _ => 99u8 }
+    let s3: u8 = try { next_hs_state(s2, 20u8)? } catch { _ => 99u8 }
+    let bad: u8 = try { next_hs_state(HS_INIT, 20u8)? } catch { _ => ALERT_UNEXPECTED_MSG }
+    assert s3 == HS_FINISHED && bad == ALERT_UNEXPECTED_MSG
+}

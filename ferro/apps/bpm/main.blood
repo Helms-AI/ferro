@@ -1,0 +1,44 @@
+// Ferro apps.bpm: package manager lockfile digest verifier & topological build-order solver.
+namespace apps.bpm;
+
+pub fn topo_order_valid(n_pkgs: u64, dep_src: [u64], dep_dst: [u64]) -> bool {
+    let indeg: Vec<u64> = Vec.filled<u64>(n_pkgs, 0u64)
+    for e in 0..dep_dst.len() { indeg[dep_dst[e]] = indeg[dep_dst[e]] + 1u64 }
+    let q: Vec<u64> = Vec.with_capacity<u64>(n_pkgs)
+    for i in 0..n_pkgs { if indeg[i] == 0u64 { q.push(i) } }
+    let head: u64 = 0u64
+    while head < q.len() {
+        let u: u64 = q[head]; head = head + 1u64
+        for e in 0..dep_src.len() {
+            if dep_src[e] == u {
+                let v: u64 = dep_dst[e]
+                indeg[v] = indeg[v] - 1u64
+                if indeg[v] == 0u64 { q.push(v) }
+            }
+        }
+    }
+    q.len() == n_pkgs
+}
+
+pub fn lockfile_digest_matches(content: [u8], expected: [u8; 32]) -> bool {
+    let got: [u8; 32] = std.hash.blake3(content)
+    let diff: u64 = 0u64
+    for i in 0..32u64 { diff = diff | (got[i].to_u64() ^ expected[i].to_u64()) }
+    diff == 0u64
+}
+
+test "bpm_dag_resolver_and_lock_digest" {
+    provide { Arena } {
+        let src: [u64] = std.slice.new<u64>(2, 0u64)
+        let dst: [u64] = std.slice.new<u64>(2, 0u64)
+        src[0] = 0u64; dst[0] = 1u64; src[1] = 1u64; dst[1] = 2u64
+        assert topo_order_valid(3u64, src, dst)
+        let cyc_s: [u64] = std.slice.new<u64>(2, 0u64)
+        let cyc_d: [u64] = std.slice.new<u64>(2, 0u64)
+        cyc_s[0] = 0u64; cyc_d[0] = 1u64; cyc_s[1] = 1u64; cyc_d[1] = 0u64
+        assert !topo_order_valid(2u64, cyc_s, cyc_d)
+    }
+    let pkg: Bytes = std.bytes.from_str("Package { name: \"demo\" }")
+    let d: [u8; 32] = std.hash.blake3(pkg.view_of())
+    assert lockfile_digest_matches(pkg.view_of(), d)
+}

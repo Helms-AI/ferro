@@ -1,0 +1,34 @@
+// Ferro tools.gen-idna: RFC 3492 Punycode bias adaptation & IDNA ASCII label classifier (<= 87 prod LOC).
+namespace tools.gen_idna;
+
+pub const BASE: u64 = 36u64
+pub const TMIN: u64 = 1u64
+pub const TMAX: u64 = 26u64
+pub const SKEW: u64 = 38u64
+pub const DAMP: u64 = 700u64
+pub const INITIAL_BIAS: u64 = 72u64
+
+pub fn punycode_adapt(delta0: u64, num_points: u64, first_time: bool) -> u64 {
+    let delta: u64 = if first_time { delta0 / DAMP } else { delta0 >> 1u64 }
+    delta = delta + (delta / num_points)
+    let k: u64 = 0u64
+    while delta > ((BASE - TMIN) * TMAX) / 2u64 {
+        delta = delta / (BASE - TMIN)
+        k = k + BASE
+    }
+    k + (((BASE - TMIN + 1u64) * delta) / (delta + SKEW))
+}
+
+pub fn is_ascii_label(label: [u8]) -> bool {
+    if label.len() == 0u64 || label.len() > 63u64 { return false }
+    for i in 0..label.len() { if label[i] >= 128u8 { return false } }
+    true
+}
+
+test "gen_idna_punycode_adapt" {
+    assert punycode_adapt(131u64, 2u64, true) == 0u64
+    assert punycode_adapt(131u64, 2u64, false) == 25u64
+    assert punycode_adapt(1000000u64, 2u64, true) == 58u64
+    assert is_ascii_label(std.bytes.from_str("xn--bcher-kva").view_of())
+    assert !is_ascii_label(Bytes.new().view_of())
+}

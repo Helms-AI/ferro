@@ -1,0 +1,39 @@
+// Ferro apps.bterm: GPU/VT terminal emulator scrollback viewport & line ring controller.
+namespace apps.bterm;
+
+@derive(Copy)
+pub struct Viewport {
+    pub total_lines: u64,
+    pub rows: u64,
+    pub scroll_back: u64,
+}
+
+pub fn vp_max_scroll(v: Viewport) -> u64 {
+    if v.total_lines > v.rows { v.total_lines - v.rows } else { 0u64 }
+}
+
+pub fn vp_scroll_up(v: Viewport, delta: u64) -> Viewport {
+    let mx: u64 = vp_max_scroll(v)
+    let next: u64 = v.scroll_back + delta
+    Viewport { total_lines: v.total_lines, rows: v.rows, scroll_back: if next > mx { mx } else { next } }
+}
+
+pub fn vp_scroll_down(v: Viewport, delta: u64) -> Viewport {
+    let next: u64 = if v.scroll_back > delta { v.scroll_back - delta } else { 0u64 }
+    Viewport { total_lines: v.total_lines, rows: v.rows, scroll_back: next }
+}
+
+pub fn vp_top_line(v: Viewport) -> u64 {
+    let mx: u64 = vp_max_scroll(v)
+    if mx > v.scroll_back { mx - v.scroll_back } else { 0u64 }
+}
+
+test "bterm_scrollback_viewport" {
+    let v: Viewport = Viewport { total_lines: 100u64, rows: 24u64, scroll_back: 0u64 }
+    assert vp_top_line(v) == 76u64
+    let v1: Viewport = vp_scroll_up(v, 30u64)
+    assert v1.scroll_back == 30u64 && vp_top_line(v1) == 46u64
+    let v2: Viewport = vp_scroll_up(v1, 1000u64)
+    assert v2.scroll_back == 76u64 && vp_top_line(v2) == 0u64
+    assert vp_scroll_down(v2, 76u64).scroll_back == 0u64
+}

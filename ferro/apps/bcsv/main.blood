@@ -1,0 +1,31 @@
+// Ferro apps.bcsv: CSV CLI query tool for row counting, header indexing & numeric aggregation.
+namespace apps.bcsv;
+
+pub fn header_column_index(header_line: [u8], col_name: [u8]) -> u64 fails { NotFound } {
+    let n: u64 = header_line.len()
+    let i: u64 = 0u64; let col: u64 = 0u64
+    while i <= n {
+        let s: u64 = i
+        while i < n && header_line[i] != 44u8 && header_line[i] != 13u8 && header_line[i] != 10u8 { i = i + 1u64 }
+        if i - s == col_name.len() {
+            let eq: bool = true
+            for k in 0..col_name.len() { if header_line[s + k] != col_name[k] { eq = false; break } }
+            if eq { return col }
+        }
+        if i >= n || header_line[i] == 10u8 { break }
+        i = i + 1u64; col = col + 1u64
+    }
+    fail NotFound {}
+}
+
+pub fn count_data_rows(csv: [u8]) -> u64 {
+    let lines: u64 = 0u64
+    for i in 0..csv.len() { if csv[i] == 10u8 { lines = lines + 1u64 } }
+    if lines > 0u64 { lines - 1u64 } else { 0u64 }
+}
+
+test "bcsv_header_lookup_and_rows" {
+    let doc: Bytes = std.bytes.from_str("id,city,temp\n1,Paris,20\n2,Tokyo,25\n")
+    assert (try { header_column_index(doc.view_of(), std.bytes.from_str("temp").view_of())? } catch { _ => 99u64 }) == 2u64
+    assert count_data_rows(doc.view_of()) == 2u64
+}

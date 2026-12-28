@@ -1,0 +1,35 @@
+// Ferro tools.ctgrind: Dudect Welch t-test constant-time timing side-channel analyzer.
+namespace tools.ctgrind;
+
+pub const LEAK_THRESHOLD_T: f64 = 4.5
+
+pub fn welch_t_abs(a: [f64], b: [f64]) -> f64 {
+    let na: u64 = a.len(); let nb: u64 = b.len()
+    if na < 2u64 || nb < 2u64 { return 0.0 }
+    let ma: f64 = 0.0; let mb: f64 = 0.0
+    for i in 0..na { ma = ma + a[i] }
+    for i in 0..nb { mb = mb + b[i] }
+    ma = ma / na.to_f64(); mb = mb / nb.to_f64()
+    let va: f64 = 0.0; let vb: f64 = 0.0
+    for i in 0..na { let d: f64 = a[i] - ma; va = va + d * d }
+    for i in 0..nb { let d: f64 = b[i] - mb; vb = vb + d * d }
+    va = va / (na - 1u64).to_f64(); vb = vb / (nb - 1u64).to_f64()
+    let denom: f64 = (va / na.to_f64() + vb / nb.to_f64()).sqrt()
+    if denom == 0.0 { return 0.0 }
+    let t: f64 = (ma - mb) / denom
+    if t < 0.0 { 0.0 - t } else { t }
+}
+
+pub fn is_constant_time(a: [f64], b: [f64]) -> bool { welch_t_abs(a, b) < LEAK_THRESHOLD_T }
+
+test "ctgrind_welch_t_test" {
+    provide { Arena } {
+        let a: [f64] = std.slice.new<f64>(8, 100.0)
+        let b: [f64] = std.slice.new<f64>(8, 100.0)
+        a[0] = 99.0; a[1] = 101.0; b[0] = 99.5; b[1] = 100.5
+        assert is_constant_time(a, b)
+        let leak: [f64] = std.slice.new<f64>(8, 150.0)
+        leak[0] = 149.0; leak[1] = 151.0
+        assert !is_constant_time(a, leak)
+    }
+}

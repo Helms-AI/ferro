@@ -1,0 +1,31 @@
+// Ferro apps.bhash: multi-algorithm content digester (BLAKE3, SHA-256, FNV-1a) & hex formatter.
+namespace apps.bhash;
+
+@overflow(wrap)
+pub fn fnv1a_64(data: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..data.len() { h = (h ^ data[i].to_u64()) * 0x100000001b3u64 }
+    h
+}
+
+fn hex_ch(n: u64) -> u8 { if n < 10u64 { (48u64 + n).to_u8() } else { (87u64 + n).to_u8() } }
+
+pub fn digest32_to_hex(d: [u8; 32]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(64u64)
+    for i in 0..32u64 {
+        let b: u64 = d[i].to_u64()
+        out.push_byte(hex_ch((b >> 4u64) & 15u64))
+        out.push_byte(hex_ch(b & 15u64))
+    }
+    out
+}
+
+test "bhash_blake3_sha256_and_fnv1a" {
+    let empty: Bytes = Bytes.new()
+    let b3h: Bytes = digest32_to_hex(std.hash.blake3(empty.view_of()))
+    let s2h: Bytes = digest32_to_hex(std.hash.sha256(empty.view_of()))
+    assert b3h.len() == 64u64 && s2h.len() == 64u64
+    assert b3h.byte(0u64) == 97u8 && b3h.byte(1u64) == 102u8
+    assert s2h.byte(0u64) == 101u8 && s2h.byte(1u64) == 51u8
+    assert fnv1a_64(std.bytes.from_str("ferro").view_of()) != fnv1a_64(empty.view_of())
+}

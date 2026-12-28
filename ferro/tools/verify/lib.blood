@@ -1,0 +1,25 @@
+// Ferro tools.verify: trace-level temporal safety (G) & liveness (F) invariant verifier.
+namespace tools.verify;
+
+pub fn always_ge(trace: [i64], min_val: i64) -> bool {
+    for i in 0..trace.len() { if trace[i] < min_val { return false } }
+    true
+}
+
+pub fn eventually_eq(trace: [i64], target: i64) -> bool {
+    for i in 0..trace.len() { if trace[i] == target { return true } }
+    false
+}
+
+pub fn is_monotone_non_increasing(trace: [i64]) -> bool {
+    for i in 1..trace.len() { if trace[i] > trace[i - 1u64] { return false } }
+    true
+}
+
+test "tools_verify_temporal_trace_properties" {
+    provide { Arena } {
+        let tr: [i64] = std.slice.new<i64>(4, 0i64)
+        tr[0] = 332; tr[1] = 248; tr[2] = 211; tr[3] = 0
+        assert always_ge(tr, 0i64) && eventually_eq(tr, 0i64) && is_monotone_non_increasing(tr)
+    }
+}
