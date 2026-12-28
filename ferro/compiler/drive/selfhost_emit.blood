@@ -885,6 +885,21 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             c.fn_body.push("  call void @sh_net_close(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64()); c.fn_body.push(")\n")
             return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
         }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "pipe_open") {
+            let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = call i64 @sh_pipe_open()\n")
+            return Val { reg: r, ty: TY_U64, elem: TY_VOID }
+        }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "pipe_wake") {
+            let fd: Val = emit_coerce(mut c, args[0u64], TY_I32)
+            c.fn_body.push("  call void @sh_pipe_wake(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "pipe_drain") {
+            let fd: Val = emit_coerce(mut c, args[0u64], TY_I32)
+            c.fn_body.push("  call void @sh_pipe_drain(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
     }
     if src_eq_lit(c.src, sub_tok.start, sub_tok.end, "Poll") {
         if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "open") {
@@ -1694,6 +1709,39 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
             c.fn_body.push(" = load "); c.fn_body.push(ets)
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(oslot.to_u64()); c.fn_body.push(", align 8\n")
             return Val { reg: rr, ty: p.elem, elem: TY_VOID }
+        }
+        if src_eq_lit(c.src, mtok.start, mtok.end, "try_recv") {
+            let oty: u32 = intern_option_ty(mut c, p.elem, TY_VOID)
+            let ots: str = llvm_ty_str(mut c, oty)
+            let oslot: u32 = emit_alloca_slot(mut c, p.elem)
+            let szs: str = sizeof_str(mut c, p.elem)
+            let ets: str = llvm_ty_str(mut c, p.elem)
+            let okr: u32 = fresh_reg(mut c)
+            let rslot: u32 = emit_alloca_slot(mut c, oty)
+            let l_ok: u32 = fresh_lbl(mut c)
+            let l_no: u32 = fresh_lbl(mut c)
+            let l_en: u32 = fresh_lbl(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(okr.to_u64())
+            c.fn_body.push(" = call i1 @sh_chan_try_recv(ptr %v"); c.fn_body.push_u64(lv.reg.to_u64())
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(oslot.to_u64())
+            c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(okr.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_no.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push(":\n")
+            let rv: u32 = fresh_reg(mut c); let o0: u32 = fresh_reg(mut c); let o1: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(rv.to_u64()); c.fn_body.push(" = load "); c.fn_body.push(ets); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(oslot.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(o0.to_u64()); c.fn_body.push(" = insertvalue "); c.fn_body.push(ots); c.fn_body.push(" zeroinitializer, i8 1, 0\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(o1.to_u64()); c.fn_body.push(" = insertvalue "); c.fn_body.push(ots); c.fn_body.push(" %v"); c.fn_body.push_u64(o0.to_u64()); c.fn_body.push(", "); c.fn_body.push(ets); c.fn_body.push(" %v"); c.fn_body.push_u64(rv.to_u64()); c.fn_body.push(", 1\n")
+            c.fn_body.push("  store "); c.fn_body.push(ots); c.fn_body.push(" %v"); c.fn_body.push_u64(o1.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_en.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_no.to_u64()); c.fn_body.push(":\n")
+            c.fn_body.push("  store "); c.fn_body.push(ots); c.fn_body.push(" zeroinitializer, ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+            c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_en.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("L"); c.fn_body.push_u64(l_en.to_u64()); c.fn_body.push(":\n")
+            let rr: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(rr.to_u64()); c.fn_body.push(" = load "); c.fn_body.push(ots); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push(", align 8\n")
+            return Val { reg: rr, ty: oty, elem: p.elem }
         }
         if src_eq_lit(c.src, mtok.start, mtok.end, "close") {
             c.fn_body.push("  call void @sh_chan_close(ptr %v"); c.fn_body.push_u64(lv.reg.to_u64()); c.fn_body.push(")\n")

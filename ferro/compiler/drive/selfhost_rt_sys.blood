@@ -134,6 +134,26 @@ pub fn emit_llvm_sys_runtime(mut out: str) {
     out.push("  %bad = icmp slt i64 %w, 0\n  br i1 %bad, label %err, label %done\n")
     out.push("err:\n  call void @sh_set_io_errno()\n  ret i64 0\ndone:\n  ret i64 %w\nret0:\n  ret i64 0\n}\n\n")
 
+    // Non-blocking POSIX wakeup pipe for sub-ms kqueue notifications
+    out.push("define internal i64 @sh_pipe_open() {\n")
+    out.push("  %fds = alloca [2 x i32], align 4\n  store [2 x i32] [i32 -1, i32 -1], ptr %fds, align 4\n")
+    out.push("  %rc = call i32 @pipe(ptr %fds)\n")
+    out.push("  %rfd = load i32, ptr %fds, align 4\n")
+    out.push("  %wp = getelementptr inbounds [2 x i32], ptr %fds, i64 0, i64 1\n  %wfd = load i32, ptr %wp, align 4\n")
+    out.push("  call void @sh_net_set_nb(i32 %rfd, i1 true)\n  call void @sh_net_set_nb(i32 %wfd, i1 true)\n")
+    out.push("  %r64 = zext i32 %rfd to i64\n  %w64 = zext i32 %wfd to i64\n")
+    out.push("  %hi = shl i64 %r64, 32\n  %pk = or i64 %hi, %w64\n  ret i64 %pk\n}\n\n")
+
+    out.push("define internal void @sh_pipe_wake(i32 %wfd) {\n")
+    out.push("  %ok = icmp sge i32 %wfd, 0\n  br i1 %ok, label %do_w, label %done\n")
+    out.push("do_w:\n  %b = alloca i8, align 1\n  store i8 1, ptr %b, align 1\n")
+    out.push("  %w = call i64 @write(i32 %wfd, ptr %b, i64 1)\n  br label %done\ndone:\n  ret void\n}\n\n")
+
+    out.push("define internal void @sh_pipe_drain(i32 %rfd) {\n")
+    out.push("entry:\n  %buf = alloca [64 x i8], align 1\n  br label %loop\n")
+    out.push("loop:\n  %n = call i64 @read(i32 %rfd, ptr %buf, i64 64)\n")
+    out.push("  %more = icmp sgt i64 %n, 0\n  br i1 %more, label %loop, label %done\ndone:\n  ret void\n}\n\n")
+
     // DNS resolve (IPv4 via POSIX getaddrinfo): returns host-order u32 IPv4 bits, sets err_flag on failure
     out.push("define internal i32 @sh_dns_resolve(ptr %host_buf) {\n")
     out.push("entry:\n  %cs = call ptr @sh_str_cstr(ptr %host_buf)\n")

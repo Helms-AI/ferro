@@ -127,6 +127,9 @@ pub fn fmt_ipv4_bits(bits: u32) -> str {
 }
 
 pub fn resolve_ipv4_bits(host: str) -> u32 fails { FetchError } {
+    if host == "localhost" {
+        return 0x7f00_0001u32
+    }
     if parse_ipv4_bits(host) is .Some(bits) {
         return bits
     }

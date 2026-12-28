@@ -560,24 +560,55 @@ pub fn find_layer_by_name(mut c: Compiler, s: u32, e: u32) -> i64 {
         if src_spans_eq(c.src, ly.name_s, ly.name_e, s, e) { return i.to_i64() }
         i = i + 1u64
     }
+    // Strip leading namespace prefix (e.g. `http.WorkerLane.FromPool` -> `WorkerLane.FromPool`)
+    let d: u32 = s
+    while d < e && c.src.byte(d.to_u64()) != 46u8 { d = d + 1u32 }
+    if d + 1u32 < e {
+        let s2: u32 = d + 1u32
+        let j: u64 = 0u64
+        while j < c.layers.len() {
+            let ly: LayerInfo = c.layers[j]
+            if src_spans_eq(c.src, ly.name_s, ly.name_e, s2, e) { return j.to_i64() }
+            j = j + 1u64
+        }
+    }
     -1i64
 }
 
-pub fn approx_ty_bytes(ty: u32) -> u32 {
+pub fn approx_ty_bytes(mut c: Compiler, ty: u32, depth: u32) -> u32 {
     if ty == TY_STR || ty == TY_BYTES || ty == TY_VEC { return 24u32 }
     if ty == TY_SLICE || ty >= TY_FN_BASE { return 16u32 }
-    if ty >= TY_STRUCT_BASE { return 64u32 }
+    if depth > 4u32 { return 128u32 }
+    if is_struct_ty(ty) {
+        let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+        if st.field_count == 0u32 { return 128u32 }
+        let sum: u32 = 0u32
+        let i: u64 = 0u64
+        while i < st.field_count.to_u64() {
+            let fld: FieldInfo = c.fields[st.field_start.to_u64() + i]
+            let fb: u32 = approx_ty_bytes(mut c, fld.ty, depth + 1u32)
+            let aligned: u32 = ((fb + 7u32) / 8u32) * 8u32
+            sum = sum + aligned
+            i = i + 1u64
+        }
+        if sum < 16u32 { return 16u32 }
+        return sum
+    }
+    if is_enum_ty(ty) {
+        let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]
+        return 8u32 + en.payload_bytes
+    }
     8u32
 }
 
 pub fn find_layer_op_fn(mut c: Compiler, svc_s: u32, svc_e: u32, op_s: u32, op_e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.layer_ops.len() {
+    let i: u64 = c.layer_ops.len()
+    while i > 0u64 {
+        i = i - 1u64
         let lo: LayerOpInfo = c.layer_ops[i]
         if src_spans_eq(c.src, lo.svc_s, lo.svc_e, svc_s, svc_e) && src_spans_eq(c.src, lo.op_s, lo.op_e, op_s, op_e) {
             return lo.fn_idx.to_i64()
         }
-        i = i + 1u64
     }
     -1i64
 }
@@ -1243,7 +1274,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                             let _ = eat_kind(mut c, TK_COLON)
                             let fts: TypeSpec = parse_type_spec(mut c)
                             c.enum_fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
-                            pb = pb + approx_ty_bytes(fts.ty)
+                            pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
                             fcnt = fcnt + 1u32
                             let _ = eat_kind(mut c, TK_COMMA)
                         }
@@ -1253,7 +1284,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                         while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
                             let fts: TypeSpec = parse_type_spec(mut c)
                             c.enum_fields.push(FieldInfo { name_s: 0u32, name_e: 0u32, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
-                            pb = pb + approx_ty_bytes(fts.ty)
+                            pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
                             fcnt = fcnt + 1u32
                             let _ = eat_kind(mut c, TK_COMMA)
                         }

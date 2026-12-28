@@ -232,39 +232,12 @@ pub fn RouterBuilder.add_with_plan(mut b: RouterBuilder, m: Method, path: str, r
 
 pub struct OffloadOptions { pub max_in_flight: u64 = 128u64 }
 pub struct WorkerConfig { pub offload: OffloadOptions = OffloadOptions {}, pub workers: u64 = 4u64 }
-pub struct WorkerPool { pub workers: u64 = 4u64, pub max_in_flight: u64 = 128u64, pub closed: bool = false }
-
-pub fn WorkerPool.max_workers() -> u64 { 16u64 }
-
-pub fn WorkerPool.new(cfg: WorkerConfig) -> WorkerPool fails { WorkerLimitExceeded } {
-    if cfg.workers > 16u64 {
-        fail WorkerLimitExceeded { requested: cfg.workers, limit: 16u64 }
-    }
-    WorkerPool { workers: cfg.workers, max_in_flight: cfg.offload.max_in_flight, closed: false }
-}
-
-pub fn WorkerPool.run(p: WorkerPool) { let _ = p.workers }
-pub fn WorkerPool.close(p: WorkerPool) { let _ = p.workers }
-pub fn WorkerPool.release(p: WorkerPool) { let _ = p.workers }
 
 pub struct ServerConfig {
     pub addr: u32 = 0x7f00_0001u32,
     pub port: u16 = 8080u16,
     pub max_conns: u64 = 1024u64,
 }
-
-pub struct ServerHandle { pub fd: i32 = -1i32 }
-pub fn ServerHandle.shutdown(h: ServerHandle) { let _ = h.fd }
-pub fn ServerHandle.release(h: ServerHandle) { let _ = h.fd }
-
-pub struct BoundServer { pub fd: i32 = -1i32, pub listen_port: u16 = 0u16, pub max_conns: u64 = 1024u64 }
-pub fn BoundServer.port(s: BoundServer) -> u16 { s.listen_port }
-pub fn BoundServer.bind(cfg: ServerConfig) -> (BoundServer, ServerHandle) fails { std.sys.IoError } {
-    let fd: i32 = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(cfg.addr), cfg.port), std.sys.ListenOptions { backlog: 1024u64 })?
-    let p: u16 = std.sys.Net.local_port(fd)?
-    (BoundServer { fd: fd, listen_port: p, max_conns: cfg.max_conns }, ServerHandle { fd: fd })
-}
-pub fn BoundServer.run(s: BoundServer) fails { std.sys.IoError, RouteConflict } { let _ = s.fd }
 
 pub struct PipeConfig {
     pub client: ClientReactorConfig = ClientReactorConfig {},
