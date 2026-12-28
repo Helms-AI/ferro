@@ -41,7 +41,8 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("declare i64 @clock_gettime_nsec_np(i32)\n")
     out.push("declare void @abort()\n")
     out.push("declare double @llvm.sqrt.f64(double)\n")
-    out.push("declare i64 @llvm.ctpop.i64(i64)\n\n")
+    out.push("declare i64 @llvm.ctpop.i64(i64)\n")
+    out.push("declare ptr @CC_SHA256(ptr, i32, ptr)\n\n")
 
     // Static string constants & globals
     out.push("@__sh_empty = private unnamed_addr constant [1 x i8] c\"\\00\"\n")
@@ -332,6 +333,14 @@ pub fn emit_llvm_runtime_prelude(mut out: str) {
     out.push("  %p2 = getelementptr inbounds i64, ptr %out, i64 2\n  store i64 %f2, ptr %p2, align 8\n")
     out.push("  %p3 = getelementptr inbounds i64, ptr %out, i64 3\n  store i64 %f3, ptr %p3, align 8\n")
     out.push("  %res = load [32 x i8], ptr %out, align 8\n  ret [32 x i8] %res\n}\n\n")
+
+    // Strict RFC 3629 UTF-8 validator (ASCII fast-path + 2/3/4-byte overlong/surrogate checks)
+    out.push("define internal i1 @sh_validate_utf8(ptr %s, i64 %n) {\n  %p = alloca i64, align 8\n  store i64 0, ptr %p, align 8\n  br label %L\nL:\n  %i = load i64, ptr %p, align 8\n  %k = icmp ult i64 %i, %n\n  br i1 %k, label %S, label %P\nS:\n  %q = getelementptr inbounds i8, ptr %s, i64 %i\n  %b = load i8, ptr %q, align 1\n  %a = icmp ult i8 %b, 128\n  br i1 %a, label %A, label %M\nA:\n  %i1 = add i64 %i, 1\n  store i64 %i1, ptr %p, align 8\n  br label %L\n")
+    out.push("M:\n  %g2 = icmp uge i8 %b, 194\n  %l2 = icmp ule i8 %b, 223\n  %u2 = and i1 %g2, %l2\n  br i1 %u2, label %C2, label %T3\nC2:\n  %n2 = add i64 %i, 2\n  %r2 = icmp ule i64 %n2, %n\n  br i1 %r2, label %D2, label %F\nD2:\n  %p21 = getelementptr inbounds i8, ptr %q, i64 1\n  %x21 = load i8, ptr %p21, align 1\n  %m21 = and i8 %x21, 192\n  %k21 = icmp eq i8 %m21, 128\n  store i64 %n2, ptr %p, align 8\n  br i1 %k21, label %L, label %F\nT3:\n  %g3 = icmp uge i8 %b, 224\n  %l3 = icmp ule i8 %b, 239\n  %u3 = and i1 %g3, %l3\n  br i1 %u3, label %C3, label %T4\nC3:\n  %n3 = add i64 %i, 3\n  %r3 = icmp ule i64 %n3, %n\n  br i1 %r3, label %D3, label %F\nD3:\n  %p31 = getelementptr inbounds i8, ptr %q, i64 1\n  %p32 = getelementptr inbounds i8, ptr %q, i64 2\n  %x31 = load i8, ptr %p31, align 1\n  %x32 = load i8, ptr %p32, align 1\n  %m31 = and i8 %x31, 192\n  %m32 = and i8 %x32, 192\n  %k31 = icmp eq i8 %m31, 128\n  %k32 = icmp eq i8 %m32, 128\n  %e0 = icmp eq i8 %b, 224\n  %la0 = icmp ult i8 %x31, 160\n  %ov3 = and i1 %e0, %la0\n  %ed = icmp eq i8 %b, 237\n  %ga0 = icmp uge i8 %x31, 160\n  %sur = and i1 %ed, %ga0\n  %bad3 = or i1 %ov3, %sur\n  %g3a = and i1 %k31, %k32\n  %nb3 = xor i1 %bad3, true\n  %ok3 = and i1 %g3a, %nb3\n  store i64 %n3, ptr %p, align 8\n  br i1 %ok3, label %L, label %F\n")
+    out.push("T4:\n  %g4 = icmp uge i8 %b, 240\n  %l4 = icmp ule i8 %b, 244\n  %u4 = and i1 %g4, %l4\n  br i1 %u4, label %C4, label %F\nC4:\n  %n4 = add i64 %i, 4\n  %r4 = icmp ule i64 %n4, %n\n  br i1 %r4, label %D4, label %F\nD4:\n  %p41 = getelementptr inbounds i8, ptr %q, i64 1\n  %p42 = getelementptr inbounds i8, ptr %q, i64 2\n  %p43 = getelementptr inbounds i8, ptr %q, i64 3\n  %x41 = load i8, ptr %p41, align 1\n  %x42 = load i8, ptr %p42, align 1\n  %x43 = load i8, ptr %p43, align 1\n  %m41 = and i8 %x41, 192\n  %m42 = and i8 %x42, 192\n  %m43 = and i8 %x43, 192\n  %k41 = icmp eq i8 %m41, 128\n  %k42 = icmp eq i8 %m42, 128\n  %k43 = icmp eq i8 %m43, 128\n  %f0 = icmp eq i8 %b, 240\n  %l90 = icmp ult i8 %x41, 144\n  %ov4 = and i1 %f0, %l90\n  %f4 = icmp eq i8 %b, 244\n  %g90 = icmp uge i8 %x41, 144\n  %hi4 = and i1 %f4, %g90\n  %bad4 = or i1 %ov4, %hi4\n  %g4a = and i1 %k41, %k42\n  %g4b = and i1 %g4a, %k43\n  %nb4 = xor i1 %bad4, true\n  %ok4 = and i1 %g4b, %nb4\n  store i64 %n4, ptr %p, align 8\n  br i1 %ok4, label %L, label %F\nP:\n  ret i1 true\nF:\n  ret i1 false\n}\n\n")
+
+    // Hardware-accelerated FIPS 180-4 SHA-256 via libSystem CC_SHA256
+    out.push("define internal [32 x i8] @sh_sha256(ptr %s, i64 %n) {\n  %o = alloca [32 x i8], align 8\n  %n32 = trunc i64 %n to i32\n  %p = call ptr @CC_SHA256(ptr %s, i32 %n32, ptr %o)\n  %r = load [32 x i8], ptr %o, align 8\n  ret [32 x i8] %r\n}\n\n")
     emit_llvm_sys_runtime(mut out)
     emit_llvm_sync_runtime(mut out)
 }
