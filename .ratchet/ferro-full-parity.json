@@ -104,7 +104,11 @@
         "ferro/bench/receipts.tsv"
       ],
       "expectedCeiling": 294,
-      "status": "pending"
+      "status": "in_progress",
+      "branch": "feat/s03-pure-ferro-std-collections-and-bvr",
+      "worktreePath": "/Users/ryan/.worktrees/ferro/s03-pure-ferro-std-collections-and-bvr",
+      "workerName": "session-a-std-collections-bvr",
+      "startedAt": "2026-12-28T10:38:12.875247Z"
     },
     {
       "id": "s04-complete-std-and-48-benchmarks",
@@ -206,5 +210,5 @@
     }
   ],
   "createdAt": "2026-12-28T09:49:20.416774Z",
-  "updatedAt": "2026-12-28T10:37:10.961808Z"
+  "updatedAt": "2026-12-28T10:38:12.875247Z"
 }
