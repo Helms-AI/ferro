@@ -1,12 +1,19 @@
 {
   "permissions": {
     "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push --force-with-lease*)",
+      "Bash(git push -f*)",
+      "Bash(git push*)",
       "Bash(git rm --cached blood*)",
       "Bash(git rm -f blood*)",
       "Bash(git rm -fr blood*)",
       "Bash(git rm -r blood*)",
       "Bash(git rm -rf blood*)",
       "Bash(git rm blood*)"
+    ],
+    "ask": [
+      "Bash(git reset --hard*)"
     ]
   }
 }
