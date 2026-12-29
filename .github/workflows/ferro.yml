@@ -12,7 +12,7 @@ permissions:
   packages: read
 
 jobs:
-  compiler:
+  ferro:
     uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-compiler.yml@v1.0.1
   plugin:
     uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-plugin.yml@v1.0.1
