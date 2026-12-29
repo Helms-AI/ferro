@@ -19,6 +19,7 @@ jobs:
     with:
       plugin-path: plugin
       marketplace: Helms-AI/ferro-marketplace
+      install-ferro: false
       run-ferro-tests: false
       runs-on: '"ubuntu-latest"'
     secrets: inherit
