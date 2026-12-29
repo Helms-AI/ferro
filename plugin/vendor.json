@@ -1,0 +1,11 @@
+{
+  "output": [
+    ".claude-plugin",
+    ".codex-plugin",
+    ".antigravity-plugin",
+    ".cursor-plugin",
+    "plugin.json",
+    "skills",
+    "README.md"
+  ]
+}

@@ -1,0 +1,24 @@
+name: ferro
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ferro:
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-compiler.yml@v1.0.1
+  plugin:
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-plugin.yml@v1.0.1
+    with:
+      plugin-path: plugin
+      marketplace: Helms-AI/ferro-marketplace
+      run-ferro-tests: false
+      runs-on: '"ubuntu-latest"'
+    secrets: inherit
