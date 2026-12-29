@@ -116,7 +116,7 @@ test "c15_02_native_list_dir_ir_and_cross_target_abi" {
     assert rc_mac == 0i32
     assert c15_has_substr(ir_mac, "declare ptr @readdir(ptr)")
     assert c15_has_substr(ir_mac, "call ptr @readdir(ptr")
-    assert c15_has_substr(ir_mac, "getelementptr inbounds i8, ptr %ent, i64 21")
+    assert c15_has_substr(ir_mac, "getelementptr i8, ptr %e, i64 21")
     assert !c15_has_substr(ir_mac, "__sh_ls_pre")
     assert !c15_has_substr(ir_mac, "ls -1A")
 
@@ -129,7 +129,7 @@ test "c15_02_native_list_dir_ir_and_cross_target_abi" {
     let _ = std.sys.Fs.remove(lx_ll)
     assert rc_lx == 0i32
     assert c15_has_substr(ir_lx, "declare ptr @readdir(ptr)")
-    assert c15_has_substr(ir_lx, "getelementptr inbounds i8, ptr %ent, i64 19")
+    assert c15_has_substr(ir_lx, "getelementptr i8, ptr %e, i64 19")
     assert !c15_has_substr(ir_lx, "__sh_ls_pre")
 
     // 3. Linux aarch64 ELF64: opendir + readdir + closedir, d_name offset 19, zero popen/ls
@@ -141,7 +141,7 @@ test "c15_02_native_list_dir_ir_and_cross_target_abi" {
     let _ = std.sys.Fs.remove(la_ll)
     assert rc_la == 0i32
     assert c15_has_substr(ir_la, "declare ptr @readdir(ptr)")
-    assert c15_has_substr(ir_la, "getelementptr inbounds i8, ptr %ent, i64 19")
+    assert c15_has_substr(ir_la, "getelementptr i8, ptr %e, i64 19")
     assert !c15_has_substr(ir_la, "__sh_ls_pre")
 
     // 4. Windows x86_64 COFF: FindFirstFileA + FindNextFileA + FindClose, cFileName offset 44, zero dir /b
@@ -157,7 +157,8 @@ test "c15_02_native_list_dir_ir_and_cross_target_abi" {
     assert c15_has_substr(ir_win, "declare ptr @FindFirstFileA(ptr, ptr)")
     assert c15_has_substr(ir_win, "declare i32 @FindNextFileA(ptr, ptr)")
     assert c15_has_substr(ir_win, "declare i32 @FindClose(ptr)")
-    assert c15_has_substr(ir_win, "getelementptr inbounds i8, ptr %fd, i64 44")
+    assert c15_has_substr(ir_win, "getelementptr i8, ptr %f, i64 44")
+    assert c15_has_substr(ir_win, "icmp eq i64 %ln, 0")
     assert c15_has_substr(nm_win, "FindFirstFileA")
     assert c15_has_substr(nm_win, "FindNextFileA")
     assert c15_has_substr(nm_win, "FindClose")
