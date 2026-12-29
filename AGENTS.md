@@ -46,3 +46,12 @@
 - **Owns:** Pure-Ferro self-hosted compiler (`ferro/compiler/drive/`), stdlib, multi-target LLVM backend (`macos-arm64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `wasm32`), `ferro/pkg/http`, `--plugger` binding hook, and parity/ratchet tests.
 - **Excludes:** Zero application, UI, plugger-framework, desktop, capture, ACP, or harness-detection domain logic; `blood/` is strictly read-only (`HEAD:blood == upstream-blood^{tree}`).
 - **Verification:** 3-stage 0-byte fixed point (`cmp -s stage2.ll stage3.ll`), `ferro ratchet --metric == 0`, `ferro real-app-ratchet --metric == 0`, and `node .rules/sync.mjs --check`.
+
+## Modular Rules Index
+
+For harnesses without native path or topic rule loading (such as Codex), read the relevant file in `.rules/` before working on matching paths or topics:
+
+| Rule | Trigger | Scope / Topic |
+| :--- | :--- | :--- |
+| `.rules/hub/ferro-hub/workflows/cross-repo-handoff.md` | Topic match | Structured template and checklist for handing off upstream or sibling repo work to a dedicated target-repo agent session. |
+| `.rules/hub/ferro-hub/workflows/gitflow-release.md` | Topic match | Step-by-step GitFlow and SemVer release checklist for cutting vX.Y.Z releases across Ferro repositories. |

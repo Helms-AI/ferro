@@ -1,7 +1,27 @@
 {
   "version": 1,
   "files": [
+    ".agents/rules/hub--ferro-hub--workflows--cross-repo-handoff.md",
+    ".agents/rules/hub--ferro-hub--workflows--gitflow-release.md",
+    ".claude/settings.json",
+    ".claude/skills/rule-hub--ferro-hub--workflows--cross-repo-handoff/SKILL.md",
+    ".claude/skills/rule-hub--ferro-hub--workflows--gitflow-release/SKILL.md",
+    ".codex/rules/rulebook-blood-oracle-readonly.rules",
     "AGENTS.md",
     "CLAUDE.md"
-  ]
+  ],
+  "managedSettingsEntries": {
+    ".claude/settings.json": {
+      "allow": [],
+      "ask": [],
+      "deny": [
+        "Bash(git rm --cached blood*)",
+        "Bash(git rm -f blood*)",
+        "Bash(git rm -fr blood*)",
+        "Bash(git rm -r blood*)",
+        "Bash(git rm -rf blood*)",
+        "Bash(git rm blood*)"
+      ]
+    }
+  }
 }

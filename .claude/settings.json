@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git rm --cached blood*)",
+      "Bash(git rm -f blood*)",
+      "Bash(git rm -fr blood*)",
+      "Bash(git rm -r blood*)",
+      "Bash(git rm -rf blood*)",
+      "Bash(git rm blood*)"
+    ]
+  }
+}
