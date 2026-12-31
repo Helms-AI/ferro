@@ -2,7 +2,7 @@
 namespace compiler.selfhost;
 
 pub fn print_help() {
-    std.sys.Stdio.write_out("Ferro 0.3.0 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
+    std.sys.Stdio.write_out("Ferro 0.4.0 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
     std.sys.Stdio.write_out("Usage: ferro <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  check [--json] [--target <t>] [--plugger <lock>] <path> Parse, resolve & type-check sources\n")
@@ -83,7 +83,7 @@ pub fn main() -> u8 {
         return 0u8
     }
     if cmd == "--version" || cmd == "-V" {
-        std.sys.Stdio.write_out("ferro 0.3.0 (self-hosted pure-Ferro)\n")
+        std.sys.Stdio.write_out("ferro 0.4.0 (self-hosted pure-Ferro)\n")
         return 0u8
     }
     if cmd == "ratchet" {
