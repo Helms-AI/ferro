@@ -351,3 +351,39 @@ test "c22_07_workspace_relative_dot_dedups_seen_dirs" {
 
     let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
 }
+
+test "c22_08_frozen_cold_fetch_and_legacy_workspaces" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_v052_reg_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/ext' '${root}/app' '${root}/sib/src' '${root}/leg1/src' '${root}/leg1/tests' '${root}/leg1/examples' '${root}/leg2/src' '${root}/leg2/tests' '${root}/leg2/providers'")
+
+    // 1. Cold `pkg fetch --frozen` (no --offline) fetches locked Git rev; `--offline --frozen` fails closed.
+    assert std.sys.Fs.write_str("${root}/ext/package.ferro", "Package { name: \"ext\", version: \"0.1.0\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/ext/lib.ferro", "namespace ext;\npub fn k() -> u64 { 11u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/ext' init -q -b main && git -C '${root}/ext' config user.email t@t && git -C '${root}/ext' config user.name t && git -C '${root}/ext' add -A && git -C '${root}/ext' commit -q -m init && git -C '${root}/ext' tag v0.1.0") == 0i32
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package { name: \"app\", deps: [Dep { name: \"ext\", source: .Git { url: \"file://${root}/ext\", tag: \"v0.1.0\" } }] }\n")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { assert ext.k() == 11u64; 0u8 }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/lock_cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cold_offline' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --offline --frozen >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cold_online' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --frozen >/dev/null 2>&1") == 0i32
+
+    // 2. Legacy `workspace { members = ["../sib/src", "src", "tests"] }` without package.ferro ignores decoy examples/.
+    assert std.sys.Fs.write_str("${root}/sib/src/lib.ferro", "namespace sib;\npub fn s() -> u64 { 5u64 }\n")
+    assert std.sys.Fs.write_str("${root}/leg1/workspace.ferro", "workspace {\n    members = [\"../sib/src\", \"src\", \"tests\"]\n}\n")
+    assert std.sys.Fs.write_str("${root}/leg1/src/lib.ferro", "namespace leg1;\npub fn v() -> u64 { sib.s() + 2u64 }\npub fn main() -> u8 { 0u8 }\n")
+    assert std.sys.Fs.write_str("${root}/leg1/tests/t.ferro", "namespace leg1;\ntest \"leg1_ok\" { assert v() == 7u64 }\n")
+    assert std.sys.Fs.write_str("${root}/leg1/examples/dup_main.ferro", "namespace ex;\npub fn main() -> u8 { 1u8 }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/leg1' && '${bin}' check . >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/leg1' && '${bin}' test . >/dev/null 2>&1") == 0i32
+
+    // 3. Legacy bare quoted `workspace.ferro` ignores quoted text in `//` comments and decoy providers/.
+    assert std.sys.Fs.write_str("${root}/leg2/workspace.ferro", "// Example \"providers\"\n\"src\"\n\"tests\"\n")
+    assert std.sys.Fs.write_str("${root}/leg2/src/lib.ferro", "namespace leg2;\npub fn ok() -> u64 { 9u64 }\n")
+    assert std.sys.Fs.write_str("${root}/leg2/tests/t.ferro", "namespace leg2;\ntest \"leg2_ok\" { assert ok() == 9u64 }\n")
+    assert std.sys.Fs.write_str("${root}/leg2/providers/bad.ferro", "namespace bad;\npub fn broken() -> u64 { nonexistent_sym }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/leg2' && '${bin}' check . >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/leg2' && '${bin}' test . >/dev/null 2>&1") == 0i32
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}

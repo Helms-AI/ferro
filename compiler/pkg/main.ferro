@@ -302,9 +302,9 @@ priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
     }
     let ctx: ResolveCtx = ResolveCtx {
         cache: cache,
-        offline: offline || frozen,
+        offline: offline,
         frozen: frozen,
-        read_only: dry_run || frozen,
+        read_only: dry_run || (offline && frozen),
         sticky_prior: is_fetch || (is_update && target_name.len() > 0u64),
         prior: eff_prior,
     }
