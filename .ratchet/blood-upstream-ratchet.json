@@ -1,16 +1,16 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T13:30:00Z",
+  "generatedAt": "2026-12-31T14:03:00Z",
   "ratchetMode": "monotonic-wave-parity",
   "activeWave": 10,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 26,
-    "partial": 12,
+    "verified_or_superset": 32,
+    "partial": 6,
     "missing": 0,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 68.4,
+    "parity_percent_floor": 84.2,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -436,9 +436,9 @@
         "anomalyco/blood#10984"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 1,
-      "security_memory_perf_notes": "Wave 1a: added runtime-flagged BoxCell<T> helper with box_new/box_view/box_into_inner/box_is_empty failing EmptyBox after move-out (std/mem.ferro tests pass). Wave 1b remaining: compiler-enforced priv field access, linear std.Box<T: ?Discard> move/drop analysis, and heap backing cell free."
+      "security_memory_perf_notes": "Wave 1b verified: added TY_BOX linear ownership tracking (unshadowed Box<T> / std.Box<T> / std.mem.Box<T> preserving user Box<T> in c21), move/drop/single-branch/discard/overwrite diagnostics in compiler/drive/selfhost_{sym,emit,pat}.ferro, and std/mem.ferro mem_compiler_linear_box test. Verified via 3-stage 0-byte fixed point, v0.3.0 smoke build, std/mem.ferro (3/3), c21 (4/4), and c23_04 (5/5)."
     },
     {
       "id": "blood-ownership-repeat-fill-clone",
@@ -450,9 +450,9 @@
         "v0.0.27"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 1,
-      "security_memory_perf_notes": "Wave 1a: added monomorphic repeat_fill_u64 and repeat_fill_str_clone helpers with explicit clone semantics in std/mem.ferro. Wave 1b remaining: compiler-enforced generic [val; N] T: Clone bound, interior-mutable implicit copy rejection, and adversarial must_fail ownership tests."
+      "security_memory_perf_notes": "Wave 1b verified: enforced @derive(Copy) rejection on linear/interior-mutable structs, rejected repeat-fill of linear/interior-mutable types and non-Copy structs without .clone() (explicit st.is_copy check), deep-cloned %Buf repeat-fill elements via @sh_buf_clone for heap independence, and verified via 3-stage fixed point and c23_04 (5/5)."
     },
     {
       "id": "blood-service-default-params-and-fork-layers",
@@ -467,9 +467,9 @@
         "#12333"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 1,
-      "security_memory_perf_notes": "Wave 1a: fail-closed rejection of stateful layers inside fork, race_ok, and all blocks (including stateful layer named std.Unsafe, checked via in_fork_depth reset per fn/test), plus sibling std.Unsafe provider allowance in provide { ... } (#12323); verified by c23_02. Wave 1b remaining: default service-op params (#11050), cleanup-bearing fork layers, std.ffi raw-pointer origin enforcement (#12333), and needs { std.Unsafe } clause wiring."
+      "security_memory_perf_notes": "Wave 1b verified: added default params on fns and service/layer ops, cleanup-bearing (defer/cleanup/drop) and stateful layer rejection across fork/race_ok/all/std.tasks.for_n_unordered/std.tasks.all_n, RawPtr private addr field with raw_addr/from_raw/ptr_add gated by needs { std.Unsafe }, sibling std.Unsafe allowance, and external package std.Unsafe rejection without allow_ffi: true. Verified via std/ffi.ferro (1/1) and c23_02/c23_04/c23_05 (5/5)."
     },
     {
       "id": "blood-grant-source-and-ffi-archives",
@@ -483,9 +483,9 @@
         "v0.0.28"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 1,
-      "security_memory_perf_notes": "Wave 1a: Grant.source pre-existed; added strict Ffi.archives parser/renderer/validator (rejects HTTP, unallowlisted hosts, userinfo/query/fragment/backslash, bad or all-zero SHA-256, unknown or duplicate targets, duplicate fields/keys, non-Ffi payload, unknown Ffi keys) and wired validate_ffi_archive into pkg_resolve_and_validate for both root and dependency packages against cache/native/<sha256> when offline. Wave 1b remaining: live HTTPS download + SHA-256 byte verification of fetched archives (required for Wave 5 AWS-LC)."
+      "security_memory_perf_notes": "Wave 1b verified: Grant.source + strict Ffi.archives URL smuggling guards (<=2048 B, rejects %/;/CTL/non-ASCII/:port/empty path///./..), pkg_verify_file_sha256 (O_NOFOLLOW, STAT_FILE, <=64 MiB, constant-time compare), and pkg_fetch_and_verify_ffi_archive (fail-closed on tampered cache even online, refuses download under offline/--frozen, shell-free HTTPS curl with --proto =https --tlsv1.2 --max-redirs 3 + atomic publish). Verified via compiler/pkg (6/6) and c22 (6/6)."
     },
     {
       "id": "blood-std-math-fma-free-fastpaths",
@@ -534,9 +534,9 @@
         "#11634"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 2,
-      "security_memory_perf_notes": "Wave 2 verified std.test (WaitResult, wait_until_steps failing closed on max_attempts==0, assert_eq_{u64,i64,str}, assert_near_f64 rejecting NaN, assert_contains; r#<ident> lexing for std.r#test) and scratch-buffer API (ZstdOptions with verify_checksum=true & max_output_bytes=64 MiB defaults, ZstdScratch reuse, overflow-safe bomb defense capped immediately at orig_len, src.len()<=u32::MAX assert, magic/truncation/CRC-32 rejection, Malformed struct). Marked partial because container uses custom LZ77+CRC-32 framing (opts.level reserved), not RFC 8878 Zstandard FSE/Huffman blocks + XXH64 wire format."
+      "security_memory_perf_notes": "Wave 2b verified: std/test.ferro (2/2) plus genuine RFC 8878 Zstandard encoder/decoder and pub fn xxh64 in std/compress.ferro (preserving ZstdOptions/ZstdScratch API, verify_checksum=true & 64 MiB default bomb bound, Raw/RLE/Compressed blocks, Huffman 1-/4-stream w/ direct & 2-state FSE weights, Predefined/RLE/Custom/Repeat FSE sequences, repeat offsets, skippable/concatenated frames, FHD/Dict_ID/window_log/empty-Huffman rejection). Verified via std/compress.ferro (2/2) and bidirectional zstd v1.5.5 CLI interop in c24_03 (3/3)."
     },
     {
       "id": "blood-llvm-bulk-init-and-oz-helpers",
@@ -571,9 +571,9 @@
         "#12427"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 3,
-      "security_memory_perf_notes": "Wave 3 wired single-pass --pkg/-p/--pkg= scoped workspace test runs (with normalized seen_dirs, sibling library dep resolution, empty-member isolation, and SourceFile.is_dep skipping inline dependency tests), implicit std/std.* fast-skip (only when no explicit source is declared), existing O(1) compiler memoization plus cycle-safe compiler/query DAG helper, and TY_SLICE.clear() rejection. Marked partial because automatic free()-backed shrinking of oversized retained buffers inside @sh_str_clear was reverted to avoid UAF under %Buf value-copy aliasing; awaits Wave 1b unique-ownership/drop analysis."
+      "security_memory_perf_notes": "Wave 3b verified: rejected empty --pkg= with exit 1, per-node cycle-safe DagNodeEval memoization in compiler/query/lib.ferro (2/2), and ownership-aware buffer shrinking (@sh_str_clear_shrink, @sh_vec_clear_shrink, @sh_buf_shrink) that drops >4096 capacity when unique and detaches/clones safely when aliased. Verified via 3-stage fixed point, compiler/query/lib.ferro (2/2), and c25_06 (6/6)."
     },
     {
       "id": "blood-wasm-trap-retire-and-android-staticlib",

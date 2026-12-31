@@ -187,7 +187,7 @@ priv fn cmd_add(argc: u64) -> u8 {
     if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
     let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
     if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
-    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: offline, read_only: dry_run && offline, sticky_prior: true, prior: prior }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: offline, frozen: false, read_only: dry_run && offline, sticky_prior: true, prior: prior }
     let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
     if !res.ok { return fail_msg("add", res.err, res.exit_code) }
     if !dry_run {
@@ -242,7 +242,7 @@ priv fn cmd_remove(argc: u64) -> u8 {
     let cache: str = pkg_cache_root(mut cerr)
     let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
     if cerr.len() > 0u64 { return fail_msg("remove", cerr, 1u8) }
-    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: true, read_only: dry_run, sticky_prior: true, prior: prior }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: true, frozen: false, read_only: dry_run, sticky_prior: true, prior: prior }
     let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
     if !dry_run {
         if !sys_write_atomic_str(loc.manifest_path, render_package_manifest(root), 420u32) {
@@ -302,8 +302,9 @@ priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
     }
     let ctx: ResolveCtx = ResolveCtx {
         cache: cache,
-        offline: offline,
-        read_only: dry_run || (offline && frozen),
+        offline: offline || frozen,
+        frozen: frozen,
+        read_only: dry_run || frozen,
         sticky_prior: is_fetch || (is_update && target_name.len() > 0u64),
         prior: eff_prior,
     }

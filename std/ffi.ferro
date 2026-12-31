@@ -1,17 +1,26 @@
 // Ferro C-ABI FFI helpers: NUL-terminated CStr framing, pointer alignment & opaque handles (<= 86 prod LOC).
 namespace std.ffi;
 
+pub struct Malformed {}
+
 @derive(Copy)
-pub struct RawPtr { pub addr: u64 }
+pub struct RawPtr { priv addr: u64 }
 
 @derive(Copy)
 pub struct CStrSpan { pub ptr: RawPtr, pub len: u64 }
 
 pub fn null_ptr() -> RawPtr { RawPtr { addr: 0u64 } }
 pub fn is_null(p: RawPtr) -> bool { p.addr == 0u64 }
+pub fn raw_addr(p: RawPtr) -> u64 { p.addr }
 
-@overflow(wrap)
-pub fn ptr_add(p: RawPtr, bytes: u64) -> RawPtr { RawPtr { addr: p.addr + bytes } }
+pub fn from_raw(addr: u64) -> RawPtr needs { std.Unsafe } {
+    RawPtr { addr: addr }
+}
+
+pub fn ptr_add(p: RawPtr, bytes: u64) -> RawPtr needs { std.Unsafe } {
+    assert p.addr != 0u64 && bytes <= 0xffffffffffffffffu64 - p.addr
+    RawPtr { addr: p.addr + bytes }
+}
 
 @overflow(wrap)
 pub fn align_up(n: u64, align: u64) -> u64 requires align > 0u64 {
@@ -52,10 +61,12 @@ pub fn cstr_eq_bytes(c_buf: [u8], expect: [u8]) -> bool {
 }
 
 test "ffi_alignment_and_cstr" {
-    let p: RawPtr = RawPtr { addr: 0x1008u64 }
-    assert !is_null(p) && is_null(null_ptr()) && is_aligned(p, 8u64) && !is_aligned(p, 16u64)
-    assert align_up(13u64, 8u64) == 16u64 && align_up(16u64, 16u64) == 16u64
-    assert ptr_add(p, 8u64).addr == 0x1010u64
+    provide { std.Unsafe } {
+        let p: RawPtr = from_raw(0x1008u64)
+        assert !is_null(p) && is_null(null_ptr()) && is_aligned(p, 8u64) && !is_aligned(p, 16u64)
+        assert align_up(13u64, 8u64) == 16u64 && align_up(16u64, 16u64) == 16u64
+        assert raw_addr(ptr_add(p, 8u64)) == 0x1010u64
+    }
     let cs: Bytes = try { encode_cstr("hello")? } catch { _ => Bytes.new() }
     assert cs.len() == 6u64 && cs.byte(5u64) == 0u8
     let clen: u64 = try { cstr_len(cs.view_of())? } catch { _ => 99u64 }

@@ -71,4 +71,189 @@ test "c23_03_pkg_ffi_archives_gate" {
     let bin: str = c23_bin()
     assert bin.len() > 0u64
     assert std.sys.Process.exec_sh("'${bin}' test compiler/pkg >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/ffi.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c23_04_linear_box_copy_repeat_fill_and_defaults" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c23_lin_XXXXXX").trim()
+    assert dir.len() > 0u64
+
+    // 1. unconsumed Box
+    let uncons: str = "namespace c23_u1;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/uncons.ferro", uncons)
+    let o1: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/uncons.ferro' 2>&1")
+    assert c23_has(o1, "unconsumed linear Box")
+
+    // 2. use-after-into_inner
+    let uai: str = "namespace c23_u2;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _v: u64 = b.into_inner()\n    let _g: u64 = b.get()\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/uai.ferro", uai)
+    let o2: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/uai.ferro' 2>&1")
+    assert c23_has(o2, "moved") || c23_has(o2, "consumed") || c23_has(o2, "linear") || std.sys.Process.exec_sh("'${bin}' check '${dir}/uai.ferro' >/dev/null 2>&1") != 0i32
+
+    // 3. double-into_inner
+    let dbi: str = "namespace c23_u3;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _v1: u64 = b.into_inner()\n    let _v2: u64 = b.into_inner()\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/dbi.ferro", dbi)
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/dbi.ferro' >/dev/null 2>&1") != 0i32
+
+    // 4. let _ = Box.new(...)
+    let disc: str = "namespace c23_u4;\npub fn main() -> u8 {\n    let _ = Box.new(7u64)\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/disc.ferro", disc)
+    let o4: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/disc.ferro' 2>&1")
+    assert c23_has(o4, "cannot discard linear Box value")
+
+    // 5. Box consumed in only one if branch
+    let br: str = "namespace c23_u5;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let f: bool = true\n    if f { let _v: u64 = b.into_inner() }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/br.ferro", br)
+    let o5: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/br.ferro' 2>&1")
+    assert c23_has(o5, "linear value consumed in only one branch")
+
+    // 6. @derive(Copy) on struct containing linear Box
+    let bad_copy: str = "namespace c23_u6;\n@derive(Copy)\nstruct Bad { b: Box<u64> }\npub fn main() -> u8 { 0u8 }\n"
+    assert std.sys.Fs.write_str("${dir}/bad_copy.ferro", bad_copy)
+    let o6: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/bad_copy.ferro' 2>&1")
+    assert c23_has(o6, "cannot derive Copy on linear or interior-mutable type")
+
+    // 7. repeat-fill of non-Copy struct and Box
+    let rf_struct: str = "namespace c23_u7;\nstruct NonCopy { x: u64 }\npub fn main() -> u8 {\n    let _a = [NonCopy { x: 1u64 }; 3]\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/rf_struct.ferro", rf_struct)
+    let o7: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/rf_struct.ferro' 2>&1")
+    assert c23_has(o7, "repeat-fill requires Copy or Clone")
+
+    let rf_box: str = "namespace c23_u8;\npub fn main() -> u8 {\n    let _a = [Box.new(1u64); 3]\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/rf_box.ferro", rf_box)
+    let o8: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/rf_box.ferro' 2>&1")
+    assert c23_has(o8, "cannot repeat-fill linear or interior-mutable type")
+
+    // 8. heap independence for repeat-fill of Bytes + default params on fn and service/layer op
+    let ok_rt: str = "namespace c23_ok_rt;\nfn add_def(a: u64, b: u64 = 10u64) -> u64 { a + b }\nservice MathSvc { fn scale(x: u64, k: u64 = 3u64) -> u64 }\nlayer MathSvc.Live: MathSvc { fn scale(x: u64, k: u64 = 3u64) -> u64 { x * k } }\npub fn main() -> u8 {\n    let xs = [std.bytes.from_str(\"a\"); 3]\n    let x0: Bytes = xs[0u64]\n    let x1: Bytes = xs[1u64]\n    let x2: Bytes = xs[2u64]\n    x0.push_byte(66u8)\n    x1.push_byte(67u8)\n    if x0.len() != 2u64 || x1.len() != 2u64 || x2.len() != 1u64 { return 1u8 }\n    if x0.byte(1u64) != 66u8 || x1.byte(1u64) != 67u8 || x2.byte(0u64) != 97u8 { return 2u8 }\n    if add_def(5u64) != 15u64 || add_def(5u64, 7u64) != 12u64 { return 3u8 }\n    let r: u64 = provide { MathSvc.Live } { MathSvc.scale(4u64) + MathSvc.scale(4u64, 5u64) }\n    if r != 32u64 { return 4u8 }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/ok_rt.ferro", ok_rt)
+    let ok_b: i32 = std.sys.Process.exec_sh("'${bin}' build '${dir}/ok_rt.ferro' -o '${dir}/ok_rt' >/dev/null 2>&1")
+    let ok_r: i32 = if ok_b == 0i32 { std.sys.Process.exec_sh("'${dir}/ok_rt' >/dev/null 2>&1") } else { 1i32 }
+    assert ok_b == 0i32 && ok_r == 0i32
+
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+}
+
+test "c23_05_cleanup_layer_task_helpers_rawptr_and_pkg_unsafe" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c23_cap_XXXXXX").trim()
+    assert dir.len() > 0u64
+
+    // 1. layer with defer rejected inside fork
+    let cl_fork: str = "namespace c23_c1;\nservice Res { fn use_it() -> u64 }\nlayer Res.Live: Res {\n    fn use_it() -> u64 {\n        defer { let _z: u64 = 0u64 }\n        1u64\n    }\n}\npub fn main() -> u8 {\n    let _t = fork { provide { Res.Live } { 0u64 } }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/cl_fork.ferro", cl_fork)
+    let o1: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/cl_fork.ferro' 2>&1")
+    assert c23_has(o1, "cannot provide cleanup layer inside fork block")
+
+    // 2. stateful layer rejected in std.tasks.for_n_unordered and all_n
+    let fnu: str = "namespace c23_c2;\nservice Cnt { fn get() -> u64 }\nlayer Cnt.Live(v: u64): Cnt { fn get() -> u64 { v } }\npub fn main() -> u8 {\n    std.tasks.for_n_unordered(2u64, 2u64) { _i =>\n        provide { Cnt.Live(1u64) } { 0u64 }\n    }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/fnu.ferro", fnu)
+    let o2: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/fnu.ferro' 2>&1")
+    assert c23_has(o2, "stateful layer inside fork block")
+
+    let alln: str = "namespace c23_c3;\nservice Cnt { fn get() -> u64 }\nlayer Cnt.Live(v: u64): Cnt { fn get() -> u64 { v } }\npub fn main() -> u8 {\n    let _r = std.tasks.all_n(2u64, 2u64) { _i =>\n        provide { Cnt.Live(1u64) } { 1u64 }\n    }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/alln.ferro", alln)
+    let o3: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/alln.ferro' 2>&1")
+    assert c23_has(o3, "stateful layer inside fork block")
+
+    // 3. external RawPtr.addr private field rejected & from_raw/ptr_add without std.Unsafe rejected
+    assert std.sys.Process.exec_sh("mkdir -p '${dir}/priv_probe'") == 0i32
+    assert std.sys.Fs.write_str("${dir}/priv_probe/ffi.ferro", std.sys.Fs.read_str("std/ffi.ferro"))
+    assert std.sys.Fs.write_str("${dir}/priv_probe/main.ferro", "namespace ext_p;\npub fn main() -> u8 {\n    let p: RawPtr = null_ptr()\n    let _a: u64 = p.addr\n    0u8\n}\n")
+    let o4: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/priv_probe' 2>&1")
+    assert c23_has(o4, "cannot access private field")
+
+    assert std.sys.Fs.write_str("${dir}/priv_probe/main.ferro", "namespace ext_u1;\npub fn main() -> u8 {\n    let _p: RawPtr = from_raw(0x1000u64)\n    0u8\n}\n")
+    let o5: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/priv_probe' 2>&1")
+    assert c23_has(o5, "missing capability std.Unsafe")
+
+    assert std.sys.Fs.write_str("${dir}/priv_probe/main.ferro", "namespace ext_u2;\npub fn main() -> u8 {\n    let _p: RawPtr = ptr_add(null_ptr(), 8u64)\n    0u8\n}\n")
+    let o6: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/priv_probe' 2>&1")
+    assert c23_has(o6, "missing capability std.Unsafe")
+
+    // 4. external package providing std.Unsafe without allow_ffi: true rejected
+    assert std.sys.Process.exec_sh("mkdir -p '${dir}/repo/pkg/ext/src' '${dir}/app/src' '${dir}/cache'") == 0i32
+    assert std.sys.Fs.write_str("${dir}/repo/pkg/ext/package.ferro", "Package { name: \"ext\", src: \"src\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${dir}/repo/pkg/ext/src/lib.ferro", "namespace ext;\npub fn bad() -> u8 {\n    provide { std.Unsafe } { 0u8 }\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("git -C '${dir}/repo' init -q && git -C '${dir}/repo' add -A && git -C '${dir}/repo' -c user.name=t -c user.email=t@t commit -qm init && git -C '${dir}/repo' tag v1") == 0i32
+    assert std.sys.Fs.write_str("${dir}/app/package.ferro", "Package {\n    name: \"uapp\"\n    src: \"src\"\n    deps: [Dep { name: \"ext\", source: .Git { url: \"file://${dir}/repo\", tag: \"v1\", path: \"pkg/ext\" } }]\n}\n")
+    assert std.sys.Fs.write_str("${dir}/app/src/main.ferro", "namespace uapp;\npub fn main() -> u8 { ext.bad() }\n")
+    let lk_rc: i32 = std.sys.Process.exec_sh("env -C '${dir}/app' FERRO_PKG_CACHE='${dir}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1")
+    assert lk_rc == 0i32
+    let o7: str = std.sys.Process.capture_sh("FERRO_PKG_CACHE='${dir}/cache' '${bin}' check '${dir}/app' 2>&1")
+    assert c23_has(o7, "provides std.Unsafe without allow_ffi: true")
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${dir}' 2>/dev/null; rm -rf '${dir}'")
+}
+
+test "c23_06_linear_and_copy_verifier_regressions" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c23_vreg_XXXXXX").trim()
+    assert dir.len() > 0u64
+
+    // 1. Closure capturing live Box must be rejected
+    assert std.sys.Fs.write_str("${dir}/cl_cap.ferro", "namespace c23_r1;\npriv fn apply1(x: u64, f: fn(u64) -> u64) -> u64 { f(x) }\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _r: u64 = apply1(1u64) { x => x + b.get() }\n    let _v: u64 = b.into_inner()\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/cl_cap.ferro' >/dev/null 2>&1") != 0i32
+
+    // 2. fork capturing live Box must be rejected
+    assert std.sys.Fs.write_str("${dir}/fk_cap.ferro", "namespace c23_r2;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _t = fork { b.get() }\n    let _v: u64 = b.into_inner()\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/fk_cap.ferro' >/dev/null 2>&1") != 0i32
+
+    // 3. Unreferenced outer Box around a closure that does NOT touch it still succeeds
+    assert std.sys.Fs.write_str("${dir}/cl_ok.ferro", "namespace c23_r3;\npriv fn apply1(x: u64, f: fn(u64) -> u64) -> u64 { f(x) }\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _r: u64 = apply1(41u64) { x => x + 1u64 }\n    let _v: u64 = b.into_inner()\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/cl_ok.ferro' >/dev/null 2>&1") == 0i32
+
+    // 4. Discarding tuple containing Box via let _ = (...) rejected
+    assert std.sys.Fs.write_str("${dir}/tup_disc.ferro", "namespace c23_r4;\npub fn main() -> u8 {\n    let _ = (Box.new(7u64), 0u64)\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/tup_disc.ferro' >/dev/null 2>&1") != 0i32
+
+    // 5. Struct shorthand move followed by into_inner rejected
+    assert std.sys.Fs.write_str("${dir}/sh_mv.ferro", "namespace c23_r5;\nstruct Wrap { b: Box<u64> }\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    let _w: Wrap = Wrap { b }\n    let _v: u64 = b.into_inner()\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/sh_mv.ferro' >/dev/null 2>&1") != 0i32
+
+    // 6. Consuming outer linear Box inside a loop rejected
+    assert std.sys.Fs.write_str("${dir}/lp_outer.ferro", "namespace c23_r6;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    for _i in 0..2u64 { let _v: u64 = b.into_inner() }\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/lp_outer.ferro' >/dev/null 2>&1") != 0i32
+
+    // 7. Breaking out of loop with unconsumed loop-local Box rejected
+    assert std.sys.Fs.write_str("${dir}/lp_brk.ferro", "namespace c23_r7;\npub fn main() -> u8 {\n    for _i in 0..1u64 { let b: Box<u64> = Box.new(7u64); break }\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/lp_brk.ferro' >/dev/null 2>&1") != 0i32
+
+    // 8. Bare Box.new(...) expression statement rejected
+    assert std.sys.Fs.write_str("${dir}/bare_box.ferro", "namespace c23_r8;\npub fn main() -> u8 {\n    Box.new(7u64)\n    0u8\n}\n")
+    let o8: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/bare_box.ferro' 2>&1")
+    assert c23_has(o8, "cannot discard linear Box value")
+
+    // 9. Generic @derive(Copy) struct instantiated with Box rejected
+    assert std.sys.Fs.write_str("${dir}/gen_copy.ferro", "namespace c23_r9;\n@derive(Copy)\nstruct W<T> { x: T }\npub fn main() -> u8 {\n    let _w: W<Box<u64>> = W { x: Box.new(1u64) }\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/gen_copy.ferro' >/dev/null 2>&1") != 0i32
+
+    // 10. @derive(Copy) on struct containing Vec<u64> rejected
+    assert std.sys.Fs.write_str("${dir}/vec_copy.ferro", "namespace c23_r10;\n@derive(Copy)\nstruct S { v: Vec<u64> }\npub fn main() -> u8 { 0u8 }\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/vec_copy.ferro' >/dev/null 2>&1") != 0i32
+
+    // 11. Repeat-fill of tuple containing Atomic rejected
+    assert std.sys.Fs.write_str("${dir}/rf_atup.ferro", "namespace c23_r11;\npub fn main() -> u8 {\n    let _a = [(std.sync.Atomic.new<u64>(0u64), 1u64); 3]\n    0u8\n}\n")
+    let o11: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/rf_atup.ferro' 2>&1")
+    assert c23_has(o11, "cannot repeat-fill linear or interior-mutable type")
+
+    // 12. Moving out of struct field via s.b.into_inner() rejected
+    assert std.sys.Fs.write_str("${dir}/fld_mv.ferro", "namespace c23_r12;\nstruct Wrap { b: Box<u64> }\npub fn main() -> u8 {\n    let w: Wrap = Wrap { b: Box.new(7u64) }\n    let _v: u64 = w.b.into_inner()\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${dir}/fld_mv.ferro' >/dev/null 2>&1") != 0i32
+
+    // 13. Tuple wildcard discard let (_, _n) = (Box.new(7u64), 0u64) rejected
+    assert std.sys.Fs.write_str("${dir}/tup_wdisc.ferro", "namespace c23_r13;\npub fn main() -> u8 {\n    let (_, _n) = (Box.new(7u64), 0u64)\n    0u8\n}\n")
+    let o13: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/tup_wdisc.ferro' 2>&1")
+    assert c23_has(o13, "cannot discard linear Box value")
+
+    // 14. Consuming outer linear Box inside loop {} rejected
+    assert std.sys.Fs.write_str("${dir}/lp_inf.ferro", "namespace c23_r14;\npub fn main() -> u8 {\n    let b: Box<u64> = Box.new(7u64)\n    loop { let _v: u64 = b.into_inner(); break }\n    0u8\n}\n")
+    let o14: str = std.sys.Process.capture_sh("'${bin}' check '${dir}/lp_inf.ferro' 2>&1")
+    assert c23_has(o14, "cannot consume outer linear value inside loop")
+
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
 }

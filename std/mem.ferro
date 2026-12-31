@@ -132,3 +132,12 @@ test "mem_linear_box_into_inner_and_repeat_fill" {
     let strs: Vec<str> = repeat_fill_str_clone("ferro", 3u64)
     assert strs.len() == 3u64 && strs[0u64] == "ferro" && strs[2u64] == "ferro"
 }
+
+test "mem_compiler_linear_box" {
+    let b1: Box<u64> = Box.new<u64>(77u64)
+    assert b1.get() == 77u64
+    let v: u64 = b1.into_inner()
+    assert v == 77u64
+    let b2: Box<u64> = Box.new<u64>(99u64)
+    b2.drop()
+}

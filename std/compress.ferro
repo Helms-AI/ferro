@@ -1,4 +1,4 @@
-// Ferro lossless compression & integrity checksums: IEEE CRC32, RFC 1950 Adler-32 & LZ77 codec (<= 8247 prod LOC).
+// Ferro lossless compression & integrity checksums: IEEE CRC32, Adler-32, XXH64, LZ77 & RFC 8878 Zstandard.
 namespace std.compress;
 
 pub struct Malformed {}
@@ -99,32 +99,139 @@ fn read_u32_le(src: [u8], off: u64) -> u32 {
         | (src[off + 3u64].to_u32() << 24u32)
 }
 
-fn lz_decompress_bounded(src: [u8], max_out: u64) -> Bytes fails { Malformed } {
-    let out: Bytes = Bytes.new()
-    let i: u64 = 0u64
-    let n: u64 = src.len()
-    while i < n {
-        let tag: u8 = src[i]
-        i = i + 1u64
-        if tag == 0u8 {
-            if i >= n || out.len() >= max_out { fail Malformed {} }
-            out.push_byte(src[i])
-            i = i + 1u64
-        } else if tag == 1u8 {
-            if i + 1u64 >= n { fail Malformed {} }
-            let dist: u64 = src[i].to_u64() + 1u64
-            let mlen: u64 = src[i + 1u64].to_u64() + 3u64
-            i = i + 2u64
-            if dist > out.len() || out.len() > max_out || mlen > max_out - out.len() { fail Malformed {} }
-            for _k in 0..mlen {
-                let b: u8 = out.byte(out.len() - dist)
-                out.push_byte(b)
-            }
-        } else {
-            fail Malformed {}
+// ============================================================================
+// XXH64 & Private Zstandard Helpers (zstd_ prefixed to avoid std/ collisions)
+// ============================================================================
+
+priv fn zstd_min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+priv fn zstd_mask_bits(n: u64) -> u64 {
+    if n == 0u64 { 0u64 }
+    else if n >= 64u64 { 0xffffffffffffffffu64 }
+    else { (1u64 << n) - 1u64 }
+}
+
+priv fn zstd_clz64(x0: u64) -> u64 {
+    if x0 == 0u64 { return 64u64 }
+    let x: u64 = x0
+    let n: u64 = 0u64
+    if (x >> 32u64) == 0u64 { n = n + 32u64; x = x << 32u64 }
+    if (x >> 48u64) == 0u64 { n = n + 16u64; x = x << 16u64 }
+    if (x >> 56u64) == 0u64 { n = n + 8u64; x = x << 8u64 }
+    if (x >> 60u64) == 0u64 { n = n + 4u64; x = x << 4u64 }
+    if (x >> 62u64) == 0u64 { n = n + 2u64; x = x << 2u64 }
+    if (x >> 63u64) == 0u64 { n = n + 1u64 }
+    n
+}
+
+priv fn zstd_log2(x: u64) -> u64 {
+    if x <= 1u64 { 0u64 } else { 63u64 - zstd_clz64(x) }
+}
+
+@overflow(wrap)
+priv fn zstd_rotl64(x: u64, r: u64) -> u64 {
+    if r == 0u64 { x } else { (x << r) | (x >> (64u64 - r)) }
+}
+
+priv fn zstd_read_u16_le(src: [u8], off: u64) -> u64 {
+    src[off].to_u64() | (src[off + 1u64].to_u64() << 8u64)
+}
+
+priv fn zstd_read_u32_le_u64(src: [u8], off: u64) -> u64 {
+    src[off].to_u64()
+        | (src[off + 1u64].to_u64() << 8u64)
+        | (src[off + 2u64].to_u64() << 16u64)
+        | (src[off + 3u64].to_u64() << 24u64)
+}
+
+priv fn zstd_read_u64_le(src: [u8], off: u64) -> u64 {
+    let v: u64 = 0u64
+    for b in 0..8u64 { v = v | (src[off + b].to_u64() << (b * 8u64)) }
+    v
+}
+
+priv fn zstd_push_u16_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+}
+
+priv fn zstd_push_u32_le_u64(mut out: Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    out.push_byte(((v >> 16u64) & 0xffu64).to_u8())
+    out.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+}
+
+priv fn zstd_push_u64_le(mut out: Bytes, v: u64) {
+    for b in 0..8u64 { out.push_byte(((v >> (b * 8u64)) & 0xffu64).to_u8()) }
+}
+
+@overflow(wrap)
+priv fn zstd_xxh64_round(acc: u64, input: u64) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p2: u64 = 0xC2B2AE3D27D4EB4Fu64
+    zstd_rotl64(acc + (input * p2), 31u64) * p1
+}
+
+@overflow(wrap)
+priv fn zstd_xxh64_merge(acc: u64, val: u64) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p4: u64 = 0x85EBCA77C2B2AE63u64
+    ((acc ^ zstd_xxh64_round(0u64, val)) * p1) + p4
+}
+
+@overflow(wrap)
+pub fn xxh64(data: [u8], seed: u64) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p2: u64 = 0xC2B2AE3D27D4EB4Fu64
+    let p3: u64 = 0x165667B19E3779F9u64
+    let p4: u64 = 0x85EBCA77C2B2AE63u64
+    let p5: u64 = 0x27D4EB2F165667C5u64
+    let n: u64 = data.len()
+    let p: u64 = 0u64
+    let h: u64 = 0u64
+    if n >= 32u64 {
+        let v1: u64 = seed + p1 + p2
+        let v2: u64 = seed + p2
+        let v3: u64 = seed
+        let v4: u64 = seed - p1
+        while p + 32u64 <= n {
+            v1 = zstd_xxh64_round(v1, zstd_read_u64_le(data, p))
+            v2 = zstd_xxh64_round(v2, zstd_read_u64_le(data, p + 8u64))
+            v3 = zstd_xxh64_round(v3, zstd_read_u64_le(data, p + 16u64))
+            v4 = zstd_xxh64_round(v4, zstd_read_u64_le(data, p + 24u64))
+            p = p + 32u64
         }
+        h = zstd_rotl64(v1, 1u64) + zstd_rotl64(v2, 7u64) + zstd_rotl64(v3, 12u64) + zstd_rotl64(v4, 18u64)
+        h = zstd_xxh64_merge(h, v1)
+        h = zstd_xxh64_merge(h, v2)
+        h = zstd_xxh64_merge(h, v3)
+        h = zstd_xxh64_merge(h, v4)
+    } else {
+        h = seed + p5
     }
-    out
+    h = h + n
+    while p + 8u64 <= n {
+        let k1: u64 = zstd_xxh64_round(0u64, zstd_read_u64_le(data, p))
+        h = (zstd_rotl64(h ^ k1, 27u64) * p1) + p4
+        p = p + 8u64
+    }
+    while p + 4u64 <= n {
+        let k2: u64 = zstd_read_u32_le_u64(data, p)
+        h = (zstd_rotl64(h ^ (k2 * p1), 23u64) * p2) + p3
+        p = p + 4u64
+    }
+    while p < n {
+        let k3: u64 = data[p].to_u64()
+        h = (zstd_rotl64(h ^ (k3 * p5), 11u64) * p1)
+        p = p + 1u64
+    }
+    h = h ^ (h >> 33u64)
+    h = h * p2
+    h = h ^ (h >> 29u64)
+    h = h * p3
+    h = h ^ (h >> 32u64)
+    h
 }
 
 @derive(Copy)
@@ -151,22 +258,1129 @@ pub fn zstd_scratch_reset(mut s: ZstdScratch) {
     s.work.clear()
 }
 
-// Custom LZ77 + CRC-32 framed container (not RFC 8878 Zstandard wire format; opts.level reserved).
-// Layout: magic(0x28,0xB5,0x2F,0xFD) | flags(1) | orig_len:u32le | lz payload | crc32:u32le.
+// ============================================================================
+// RFC 8878 Zstandard Bitstreams, Tables, Decoder & Encoder
+// ============================================================================
+
+priv struct ZstdFwd {
+    pos: u64,
+    bit_off: u64,
+}
+
+priv fn zstd_fwd_read(src: [u8], end: u64, mut f: ZstdFwd, n: u64) -> u64 fails { Malformed } {
+    if n == 0u64 { return 0u64 }
+    if n > 32u64 { fail Malformed {} }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if f.pos >= end { fail Malformed {} }
+        let bit: u64 = (src[f.pos].to_u64() >> f.bit_off) & 1u64
+        val = val | (bit << i)
+        f.bit_off = f.bit_off + 1u64
+        if f.bit_off == 8u64 {
+            f.bit_off = 0u64
+            f.pos = f.pos + 1u64
+        }
+        i = i + 1u64
+    }
+    val
+}
+
+priv fn zstd_fwd_align_pos(f: ZstdFwd) -> u64 {
+    if f.bit_off > 0u64 { f.pos + 1u64 } else { f.pos }
+}
+
+priv fn zstd_rev_init(src: [u8], start: u64, end: u64) -> u64 fails { Malformed } {
+    if start >= end { fail Malformed {} }
+    let last: u64 = src[end - 1u64].to_u64()
+    if last == 0u64 { fail Malformed {} }
+    let pad: u64 = zstd_clz64(last) - 55u64
+    let total: u64 = (end - start) * 8u64
+    if pad > total { fail Malformed {} }
+    total - pad
+}
+
+priv fn zstd_rev_read(src: [u8], start: u64, mut rem: u64, n: u64) -> u64 fails { Malformed } {
+    if n == 0u64 { return 0u64 }
+    if n > 32u64 || n > rem { fail Malformed {} }
+    let new_rem: u64 = rem - n
+    let lo_b: u64 = new_rem >> 3u64
+    let hi_b: u64 = (rem - 1u64) >> 3u64
+    let acc: u64 = 0u64
+    let bi: u64 = lo_b
+    while bi <= hi_b {
+        acc = acc | (src[start + bi].to_u64() << ((bi - lo_b) * 8u64))
+        bi = bi + 1u64
+    }
+    rem = new_rem
+    (acc >> (new_rem & 7u64)) & zstd_mask_bits(n)
+}
+
+priv fn zstd_rev_peek(src: [u8], start: u64, rem: u64, want: u64) -> u64 {
+    if rem == 0u64 || want == 0u64 { return 0u64 }
+    let take: u64 = zstd_min_u64(rem, want)
+    let new_rem: u64 = rem - take
+    let lo_b: u64 = new_rem >> 3u64
+    let hi_b: u64 = (rem - 1u64) >> 3u64
+    let acc: u64 = 0u64
+    let bi: u64 = lo_b
+    while bi <= hi_b {
+        acc = acc | (src[start + bi].to_u64() << ((bi - lo_b) * 8u64))
+        bi = bi + 1u64
+    }
+    let v: u64 = (acc >> (new_rem & 7u64)) & zstd_mask_bits(take)
+    v << (want - take)
+}
+
+priv struct ZstdBitWriter {
+    buf: Bytes,
+    acc: u64,
+    bits: u64,
+}
+
+priv fn zstd_bw_new(cap: u64) -> ZstdBitWriter {
+    ZstdBitWriter { buf: Bytes.with_capacity(cap), acc: 0u64, bits: 0u64 }
+}
+
+@overflow(wrap)
+priv fn zstd_bw_put(mut bw: ZstdBitWriter, val: u64, n: u64) {
+    if n == 0u64 { return }
+    let masked: u64 = val & zstd_mask_bits(n)
+    bw.acc = bw.acc | (masked << bw.bits)
+    bw.bits = bw.bits + n
+    while bw.bits >= 8u64 {
+        bw.buf.push_byte((bw.acc & 0xffu64).to_u8())
+        bw.acc = bw.acc >> 8u64
+        bw.bits = bw.bits - 8u64
+    }
+}
+
+priv fn zstd_bw_finish(mut bw: ZstdBitWriter) {
+    zstd_bw_put(mut bw, 1u64, 1u64)
+    if bw.bits > 0u64 {
+        bw.buf.push_byte((bw.acc & 0xffu64).to_u8())
+        bw.acc = 0u64
+        bw.bits = 0u64
+    }
+}
+
+priv fn zstd_vec_u64_zeros(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0u64) }
+    v
+}
+
+priv fn zstd_vec_i64_zeros(n: u64) -> Vec<i64> {
+    let v: Vec<i64> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0i64) }
+    v
+}
+
+priv fn zstd_ll_base(sym: u64) -> u64 {
+    if sym < 16u64 { return sym }
+    if sym == 16u64 { 16u64 } else if sym == 17u64 { 18u64 } else if sym == 18u64 { 20u64 }
+    else if sym == 19u64 { 22u64 } else if sym == 20u64 { 24u64 } else if sym == 21u64 { 28u64 }
+    else if sym == 22u64 { 32u64 } else if sym == 23u64 { 40u64 } else if sym == 24u64 { 48u64 }
+    else if sym == 25u64 { 64u64 } else if sym == 26u64 { 128u64 } else if sym == 27u64 { 256u64 }
+    else if sym == 28u64 { 512u64 } else if sym == 29u64 { 1024u64 } else if sym == 30u64 { 2048u64 }
+    else if sym == 31u64 { 4096u64 } else if sym == 32u64 { 8192u64 } else if sym == 33u64 { 16384u64 }
+    else if sym == 34u64 { 32768u64 } else { 65536u64 }
+}
+
+priv fn zstd_ll_bits(sym: u64) -> u64 {
+    if sym < 16u64 { 0u64 }
+    else if sym < 20u64 { 1u64 }
+    else if sym < 22u64 { 2u64 }
+    else if sym < 24u64 { 3u64 }
+    else if sym == 24u64 { 4u64 }
+    else { sym - 19u64 }
+}
+
+priv fn zstd_ll_code(len: u64) -> u64 {
+    if len < 16u64 { return len }
+    if len < 24u64 { return 16u64 + ((len - 16u64) >> 1u64) }
+    if len < 32u64 { return 20u64 + ((len - 24u64) >> 2u64) }
+    if len < 48u64 { return 22u64 + ((len - 32u64) >> 3u64) }
+    if len < 64u64 { return 24u64 }
+    zstd_min_u64(19u64 + zstd_log2(len), 35u64)
+}
+
+priv fn zstd_ml_base(sym: u64) -> u64 {
+    if sym < 32u64 { return sym + 3u64 }
+    if sym == 32u64 { 35u64 } else if sym == 33u64 { 37u64 } else if sym == 34u64 { 39u64 }
+    else if sym == 35u64 { 41u64 } else if sym == 36u64 { 43u64 } else if sym == 37u64 { 47u64 }
+    else if sym == 38u64 { 51u64 } else if sym == 39u64 { 59u64 } else if sym == 40u64 { 67u64 }
+    else if sym == 41u64 { 83u64 } else if sym == 42u64 { 99u64 } else if sym == 43u64 { 131u64 }
+    else if sym == 44u64 { 259u64 } else if sym == 45u64 { 515u64 } else if sym == 46u64 { 1027u64 }
+    else if sym == 47u64 { 2051u64 } else if sym == 48u64 { 4099u64 } else if sym == 49u64 { 8195u64 }
+    else if sym == 50u64 { 16387u64 } else if sym == 51u64 { 32771u64 } else { 65539u64 }
+}
+
+priv fn zstd_ml_bits(sym: u64) -> u64 {
+    if sym < 32u64 { 0u64 }
+    else if sym < 36u64 { 1u64 }
+    else if sym < 38u64 { 2u64 }
+    else if sym < 40u64 { 3u64 }
+    else if sym < 42u64 { 4u64 }
+    else if sym == 42u64 { 5u64 }
+    else { sym - 36u64 }
+}
+
+priv fn zstd_ml_code(len: u64) -> u64 {
+    if len < 35u64 { return len - 3u64 }
+    if len < 43u64 { return 32u64 + ((len - 35u64) >> 1u64) }
+    if len < 51u64 { return 36u64 + ((len - 43u64) >> 2u64) }
+    if len < 67u64 { return 38u64 + ((len - 51u64) >> 3u64) }
+    if len < 99u64 { return 40u64 + ((len - 67u64) >> 4u64) }
+    if len < 131u64 { return 42u64 }
+    zstd_min_u64(36u64 + zstd_log2(len - 3u64), 52u64)
+}
+
+priv fn zstd_predef_counts(kind: u64) -> Vec<i64> {
+    let c: Vec<i64> = Vec.with_capacity(64u64)
+    if kind == 0u64 {
+        // RFC 8878 §3.1.1.3.2.2 LL (acc=6, 36 symbols, sum=64)
+        c.push(4i64); c.push(3i64)
+        for _ in 0..11u64 { c.push(2i64) }
+        for _ in 0..3u64 { c.push(1i64) }
+        for _ in 0..9u64 { c.push(2i64) }
+        c.push(3i64); c.push(2i64)
+        for _ in 0..5u64 { c.push(1i64) }
+        for _ in 0..4u64 { c.push(-1i64) }
+    } else if kind == 1u64 {
+        // OF (acc=5, 29 symbols, sum=32)
+        for _ in 0..6u64 { c.push(1i64) }
+        for _ in 0..3u64 { c.push(2i64) }
+        for _ in 0..15u64 { c.push(1i64) }
+        for _ in 0..5u64 { c.push(-1i64) }
+    } else {
+        // ML (acc=6, 53 symbols, sum=64)
+        c.push(1i64); c.push(4i64); c.push(3i64)
+        for _ in 0..6u64 { c.push(2i64) }
+        for _ in 0..37u64 { c.push(1i64) }
+        for _ in 0..7u64 { c.push(-1i64) }
+    }
+    c
+}
+
+// Row layout: sym (bits 0..7) | nb (bits 8..15) | base (bits 16..31)
+priv fn zstd_fse_build_decode(counts: [i64], acc: u64, max_acc: u64, mut tbl: Vec<u64>) fails { Malformed } {
+    if acc < 5u64 || acc > max_acc || counts.len() > 64u64 { fail Malformed {} }
+    let size: u64 = 1u64 << acc
+    if size > 512u64 { fail Malformed {} }
+    let syms: Vec<u64> = zstd_vec_u64_zeros(size)
+    let next: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    let sum: u64 = 0u64
+    let active: u64 = 0u64
+    let clen: u64 = counts.len()
+    for s in 0..clen {
+        let c: i64 = counts[s]
+        if c < -1i64 || c > size.to_i64() { fail Malformed {} }
+        if c != 0i64 { active = active + 1u64 }
+        sum = sum + (if c == -1i64 { 1u64 } else { c.to_u64() })
+    }
+    if sum != size || active < 2u64 { fail Malformed {} }
+    let high: u64 = size
+    for s in 0..clen {
+        let c: i64 = counts[s]
+        if c == -1i64 {
+            high = high - 1u64
+            syms[high] = s
+            next[s] = 1u64
+        } else {
+            next[s] = c.to_u64()
+        }
+    }
+    let step: u64 = (size >> 1u64) + (size >> 3u64) + 3u64
+    let mask: u64 = size - 1u64
+    let pos: u64 = 0u64
+    for s in 0..clen {
+        let c: i64 = counts[s]
+        if c > 0i64 {
+            let cu: u64 = c.to_u64()
+            for _k in 0..cu {
+                syms[pos] = s
+                pos = (pos + step) & mask
+                while pos >= high { pos = (pos + step) & mask }
+            }
+        }
+    }
+    if pos != 0u64 { fail Malformed {} }
+    for i in 0..size {
+        let sym: u64 = syms[i]
+        let n: u64 = next[sym]
+        next[sym] = n + 1u64
+        let bits: u64 = acc - zstd_log2(n)
+        let base: u64 = (n << bits) - size
+        tbl[i] = sym | (bits << 8u64) | (base << 16u64)
+    }
+}
+
+priv struct ZstdFseHdr {
+    acc: u64,
+    count_len: u64,
+    next_pos: u64,
+}
+
+priv fn zstd_fse_read_counts(src: [u8], start: u64, end: u64, max_sym: u64, max_acc: u64, mut counts: Vec<i64>) -> ZstdFseHdr fails { Malformed } {
+    if max_sym > 63u64 { fail Malformed {} }
+    let fr: ZstdFwd = ZstdFwd { pos: start, bit_off: 0u64 }
+    let acc: u64 = zstd_fwd_read(src, end, mut fr, 4u64)? + 5u64
+    if acc > max_acc { fail Malformed {} }
+    let remaining: u64 = (1u64 << acc) + 1u64
+    let len: u64 = 0u64
+    while remaining > 1u64 {
+        if len > max_sym { fail Malformed {} }
+        let n: u64 = 64u64 - zstd_clz64(remaining)
+        let nm1: u64 = n - 1u64
+        let cutoff: u64 = (1u64 << n) - 1u64 - remaining
+        let v0: u64 = zstd_fwd_read(src, end, mut fr, nm1)?
+        let value: u64 = if v0 >= cutoff {
+            let extra: u64 = zstd_fwd_read(src, end, mut fr, 1u64)?
+            let v1: u64 = v0 + (extra << nm1)
+            if extra == 1u64 { v1 - cutoff } else { v1 }
+        } else {
+            v0
+        }
+        let count: i64 = value.to_i64() - 1i64
+        let used: u64 = if count == -1i64 { 1u64 } else { count.to_u64() }
+        if used >= remaining { fail Malformed {} }
+        remaining = remaining - used
+        counts[len] = count
+        len = len + 1u64
+        if count == 0i64 {
+            let rep: u64 = 3u64
+            while rep == 3u64 {
+                rep = zstd_fwd_read(src, end, mut fr, 2u64)?
+                if len + rep > max_sym + 1u64 { fail Malformed {} }
+                len = len + rep
+            }
+        }
+    }
+    ZstdFseHdr { acc: acc, count_len: len, next_pos: zstd_fwd_align_pos(fr) }
+}
+
+priv struct ZstdFseEnc {
+    size: u64,
+    log: u64,
+    first: Vec<u64>,
+    count: Vec<u64>,
+    delta_nb: Vec<u64>,
+    delta_find: Vec<u64>,
+    occ: Vec<u64>,
+}
+
+@overflow(wrap)
+priv fn zstd_fse_build_enc(dec_tbl: [u64], acc: u64) -> ZstdFseEnc {
+    let size: u64 = 1u64 << acc
+    let first: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    let count: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    let delta_nb: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    let delta_find: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    let occ: Vec<u64> = zstd_vec_u64_zeros(size)
+    for i in 0..size {
+        let s: u64 = dec_tbl[i] & 63u64
+        count[s] = count[s] + 1u64
+    }
+    let at: u64 = 0u64
+    let cur: Vec<u64> = zstd_vec_u64_zeros(64u64)
+    for s in 0..64u64 {
+        first[s] = at
+        cur[s] = at
+        at = at + count[s]
+    }
+    for i in 0..size {
+        let s: u64 = dec_tbl[i] & 63u64
+        let dst: u64 = cur[s]
+        occ[dst] = size + i
+        cur[s] = dst + 1u64
+    }
+    for s in 0..64u64 {
+        let c: u64 = count[s]
+        if c > 0u64 {
+            let max_bits: u64 = acc - zstd_log2(c)
+            delta_nb[s] = if max_bits == 0u64 { 0u64 } else { (max_bits << 16u64) - (c << max_bits) }
+            delta_find[s] = (first[s] + 512u64 - c) & 511u64
+        }
+    }
+    ZstdFseEnc { size: size, log: acc, first: first, count: count, delta_nb: delta_nb, delta_find: delta_find, occ: occ }
+}
+
+priv fn zstd_fse_enc_head(enc: ZstdFseEnc, sym: u64) -> u64 {
+    enc.occ[enc.first[sym & 63u64]]
+}
+
+@overflow(wrap)
+priv fn zstd_fse_enc_step(enc: ZstdFseEnc, sym: u64, target: u64, mut bw: ZstdBitWriter) -> u64 {
+    let s: u64 = sym & 63u64
+    let nb: u64 = (target + enc.delta_nb[s]) >> 16u64
+    let bits_val: u64 = target & zstd_mask_bits(nb)
+    let next_st: u64 = enc.occ[((target >> nb) + enc.delta_find[s]) & 511u64]
+    zstd_bw_put(mut bw, bits_val, nb)
+    next_st
+}
+
+priv struct ZstdDecState {
+    huff_rows: Vec<u64>,
+    huff_log: u64,
+    has_huff: bool,
+    ll_tbl: Vec<u64>,
+    ll_log: u64,
+    ll_mode: u64,
+    of_tbl: Vec<u64>,
+    of_log: u64,
+    of_mode: u64,
+    ml_tbl: Vec<u64>,
+    ml_log: u64,
+    ml_mode: u64,
+    r0: u64,
+    r1: u64,
+    r2: u64,
+    lits: Vec<u8>,
+}
+
+priv fn zstd_dec_state_new() -> ZstdDecState {
+    ZstdDecState {
+        huff_rows: zstd_vec_u64_zeros(2048u64),
+        huff_log: 0u64,
+        has_huff: false,
+        ll_tbl: zstd_vec_u64_zeros(512u64),
+        ll_log: 0u64,
+        ll_mode: 255u64,
+        of_tbl: zstd_vec_u64_zeros(256u64),
+        of_log: 0u64,
+        of_mode: 255u64,
+        ml_tbl: zstd_vec_u64_zeros(512u64),
+        ml_log: 0u64,
+        ml_mode: 255u64,
+        r0: 1u64,
+        r1: 4u64,
+        r2: 8u64,
+        lits: Vec.new(),
+    }
+}
+
+priv fn zstd_dec_state_reset(mut st: ZstdDecState) {
+    st.huff_log = 0u64
+    st.has_huff = false
+    st.ll_log = 0u64
+    st.ll_mode = 255u64
+    st.of_log = 0u64
+    st.of_mode = 255u64
+    st.ml_log = 0u64
+    st.ml_mode = 255u64
+    st.r0 = 1u64
+    st.r1 = 4u64
+    st.r2 = 8u64
+    st.lits.clear()
+}
+
+priv fn zstd_huff_read_table(src: [u8], pos0: u64, end: u64, mut st: ZstdDecState) -> u64 fails { Malformed } {
+    if pos0 >= end { fail Malformed {} }
+    let hb: u64 = src[pos0].to_u64()
+    let at: u64 = pos0 + 1u64
+    let weights: Vec<u64> = zstd_vec_u64_zeros(256u64)
+    let wcount: Vec<u64> = zstd_vec_u64_zeros(16u64)
+    let w_len: u64 = 0u64
+    if hb >= 128u64 {
+        let count: u64 = hb - 127u64
+        let nbytes: u64 = (count + 1u64) >> 1u64
+        if nbytes > end - at { fail Malformed {} }
+        for i in 0..nbytes {
+            let b: u64 = src[at + i].to_u64()
+            let hi: u64 = b >> 4u64
+            if hi > 11u64 { fail Malformed {} }
+            weights[w_len] = hi
+            wcount[hi] = wcount[hi] + 1u64
+            w_len = w_len + 1u64
+            if w_len < count {
+                let lo: u64 = b & 15u64
+                if lo > 11u64 { fail Malformed {} }
+                weights[w_len] = lo
+                wcount[lo] = wcount[lo] + 1u64
+                w_len = w_len + 1u64
+            }
+        }
+        at = at + nbytes
+    } else {
+        if hb == 0u64 || hb > end - at { fail Malformed {} }
+        let hend: u64 = at + hb
+        let fcounts: Vec<i64> = zstd_vec_i64_zeros(12u64)
+        let fh: ZstdFseHdr = zstd_fse_read_counts(src, at, hend, 11u64, 6u64, mut fcounts)?
+        if fh.acc < 5u64 || fh.acc > 6u64 || fh.count_len > 12u64 { fail Malformed {} }
+        let fsize: u64 = 1u64 << fh.acc
+        let ftbl: Vec<u64> = zstd_vec_u64_zeros(fsize)
+        let sub_counts: Vec<i64> = Vec.with_capacity(fh.count_len)
+        for i in 0..fh.count_len { sub_counts.push(fcounts[i]) }
+        zstd_fse_build_decode(sub_counts.view_of(), fh.acc, 6u64, mut ftbl)?
+        let sstart: u64 = fh.next_pos
+        let rem: u64 = zstd_rev_init(src, sstart, hend)?
+        let first: u64 = zstd_rev_read(src, sstart, mut rem, fh.acc)?
+        let second: u64 = zstd_rev_read(src, sstart, mut rem, fh.acc)?
+        let done: bool = false
+        while !done {
+            if w_len >= 255u64 { fail Malformed {} }
+            let e1: u64 = ftbl[first]
+            let w1: u64 = e1 & 0xffu64
+            if w1 > 11u64 { fail Malformed {} }
+            weights[w_len] = w1
+            wcount[w1] = wcount[w1] + 1u64
+            w_len = w_len + 1u64
+            let nb: u64 = (e1 >> 8u64) & 0xffu64
+            if nb > rem {
+                if w_len >= 255u64 { fail Malformed {} }
+                let w2: u64 = ftbl[second] & 0xffu64
+                if w2 > 11u64 { fail Malformed {} }
+                weights[w_len] = w2
+                wcount[w2] = wcount[w2] + 1u64
+                w_len = w_len + 1u64
+                done = true
+            } else {
+                let extra: u64 = zstd_rev_read(src, sstart, mut rem, nb)?
+                let next_st: u64 = ((e1 >> 16u64) & 0xffffu64) + extra
+                if next_st >= fsize { fail Malformed {} }
+                first = second
+                second = next_st
+            }
+        }
+        at = hend
+    }
+    let total: u64 = 0u64
+    for w in 1..12u64 {
+        total = total + (wcount[w] << (w - 1u64))
+    }
+    if total == 0u64 { fail Malformed {} }
+    let depth: u64 = zstd_log2(total) + 1u64
+    if depth > 11u64 { fail Malformed {} }
+    let left: u64 = (1u64 << depth) - total
+    if left == 0u64 || (left & (left - 1u64)) != 0u64 { fail Malformed {} }
+    let last_w: u64 = zstd_log2(left) + 1u64
+    if w_len >= 256u64 || last_w > 11u64 { fail Malformed {} }
+    weights[w_len] = last_w
+    wcount[last_w] = wcount[last_w] + 1u64
+    w_len = w_len + 1u64
+    let wc1: u64 = wcount[1u64]
+    if wc1 < 2u64 || (wc1 & 1u64) != 0u64 { fail Malformed {} }
+    let off: Vec<u64> = zstd_vec_u64_zeros(16u64)
+    let cur_off: u64 = 0u64
+    for w in 1..(depth + 1u64) {
+        off[w] = cur_off
+        cur_off = cur_off + wcount[w]
+    }
+    let sorted: Vec<u64> = zstd_vec_u64_zeros(256u64)
+    for sym in 0..w_len {
+        let w: u64 = weights[sym]
+        if w > 0u64 {
+            let d: u64 = off[w]
+            sorted[d] = sym
+            off[w] = d + 1u64
+        }
+    }
+    let scale: u64 = 11u64 - depth
+    let dp1: u64 = depth + 1u64
+    let pos: u64 = 0u64
+    let s_idx: u64 = 0u64
+    for w in 1..(depth + 1u64) {
+        let wc: u64 = wcount[w]
+        let fill: u64 = 1u64 << (w - 1u64 + scale)
+        let nb: u64 = dp1 - w
+        for _j in 0..wc {
+            let ent: u64 = nb | (sorted[s_idx] << 8u64)
+            s_idx = s_idx + 1u64
+            for _k in 0..fill {
+                st.huff_rows[pos] = ent
+                pos = pos + 1u64
+            }
+        }
+    }
+    if pos != 2048u64 { fail Malformed {} }
+    st.huff_log = depth
+    st.has_huff = true
+    at
+}
+
+priv fn zstd_huff_decode_1stream(src: [u8], start: u64, end: u64, count: u64, rows: [u64], mut dst: Vec<u8>) fails { Malformed } {
+    let rem: u64 = zstd_rev_init(src, start, end)?
+    if count == 0u64 {
+        if rem != 0u64 { fail Malformed {} }
+        return
+    }
+    for _i in 0..count {
+        let k: u64 = zstd_rev_peek(src, start, rem, 11u64)
+        let e: u64 = rows[k]
+        let nb: u64 = e & 0xffu64
+        if nb == 0u64 || nb > rem { fail Malformed {} }
+        rem = rem - nb
+        dst.push(((e >> 8u64) & 0xffu64).to_u8())
+    }
+    if rem != 0u64 { fail Malformed {} }
+}
+
+priv fn zstd_decode_literals(src: [u8], start: u64, end: u64, block_limit: u64, mut st: ZstdDecState) -> u64 fails { Malformed } {
+    if start >= end { fail Malformed {} }
+    let b0: u64 = src[start].to_u64()
+    let ltype: u64 = b0 & 3u64
+    let sfmt: u64 = (b0 >> 2u64) & 3u64
+    st.lits.clear()
+    if ltype < 2u64 {
+        let at: u64 = start + 1u64
+        let regen: u64 = b0 >> 3u64
+        if sfmt == 1u64 {
+            if at >= end { fail Malformed {} }
+            regen = (b0 >> 4u64) | (src[at].to_u64() << 4u64)
+            at = at + 1u64
+        } else if sfmt == 3u64 {
+            if at + 2u64 > end { fail Malformed {} }
+            regen = (b0 >> 4u64) | (zstd_read_u16_le(src, at) << 4u64)
+            at = at + 2u64
+        }
+        if regen > block_limit { fail Malformed {} }
+        if ltype == 0u64 {
+            if regen > end - at { fail Malformed {} }
+            for i in 0..regen { st.lits.push(src[at + i]) }
+            return at + regen
+        } else {
+            if at >= end { fail Malformed {} }
+            let fill: u8 = src[at]
+            for _i in 0..regen { st.lits.push(fill) }
+            return at + 1u64
+        }
+    }
+    let width: u64 = if sfmt < 2u64 { 10u64 } else if sfmt == 2u64 { 14u64 } else { 18u64 }
+    let hdr_len: u64 = if sfmt < 2u64 { 3u64 } else if sfmt == 2u64 { 4u64 } else { 5u64 }
+    if start + hdr_len > end { fail Malformed {} }
+    let hdr: u64 = 0u64
+    for i in 0..hdr_len { hdr = hdr | (src[start + i].to_u64() << (i * 8u64)) }
+    let mask: u64 = zstd_mask_bits(width)
+    let regen: u64 = (hdr >> 4u64) & mask
+    let comp_sz: u64 = (hdr >> (4u64 + width)) & mask
+    if regen == 0u64 || regen > block_limit { fail Malformed {} }
+    let at: u64 = start + hdr_len
+    if comp_sz > end - at { fail Malformed {} }
+    let lit_end: u64 = at + comp_sz
+    if ltype == 2u64 {
+        at = zstd_huff_read_table(src, at, lit_end, mut st)?
+    } else if !st.has_huff || st.huff_log == 0u64 || st.huff_log > 11u64 {
+        fail Malformed {}
+    }
+    if sfmt == 0u64 {
+        if at >= lit_end { fail Malformed {} }
+        zstd_huff_decode_1stream(src, at, lit_end, regen, st.huff_rows.view_of(), mut st.lits)?
+    } else {
+        if regen < 6u64 || lit_end - at < 6u64 { fail Malformed {} }
+        let n1: u64 = zstd_read_u16_le(src, at)
+        let n2: u64 = zstd_read_u16_le(src, at + 2u64)
+        let n3: u64 = zstd_read_u16_le(src, at + 4u64)
+        at = at + 6u64
+        let rem_s: u64 = lit_end - at
+        if n1 == 0u64 || n2 == 0u64 || n3 == 0u64 || n1 + n2 + n3 >= rem_s { fail Malformed {} }
+        let each: u64 = (regen + 3u64) / 4u64
+        let last_n: u64 = regen - (each * 3u64)
+        let o2: u64 = at + n1
+        let o3: u64 = o2 + n2
+        let o4: u64 = o3 + n3
+        let rows: [u64] = st.huff_rows.view_of()
+        zstd_huff_decode_1stream(src, at, o2, each, rows, mut st.lits)?
+        zstd_huff_decode_1stream(src, o2, o3, each, rows, mut st.lits)?
+        zstd_huff_decode_1stream(src, o3, o4, each, rows, mut st.lits)?
+        zstd_huff_decode_1stream(src, o4, lit_end, last_n, rows, mut st.lits)?
+    }
+    lit_end
+}
+
+priv fn zstd_load_seq_table(
+    src: [u8], pos0: u64, end: u64, mode: u64, kind: u64,
+    mut tbl: Vec<u64>, mut log_out: u64, mut mode_out: u64,
+) -> u64 fails { Malformed } {
+    let max_sym: u64 = if kind == 0u64 { 35u64 } else if kind == 1u64 { 31u64 } else { 52u64 }
+    let max_acc: u64 = if kind == 1u64 { 8u64 } else { 9u64 }
+    if mode == 0u64 {
+        let p_acc: u64 = if kind == 1u64 { 5u64 } else { 6u64 }
+        if mode_out != 0u64 {
+            let pcounts: Vec<i64> = zstd_predef_counts(kind)
+            zstd_fse_build_decode(pcounts.view_of(), p_acc, max_acc, mut tbl)?
+        }
+        log_out = p_acc
+        mode_out = 0u64
+        return pos0
+    } else if mode == 1u64 {
+        if pos0 >= end { fail Malformed {} }
+        let sym: u64 = src[pos0].to_u64()
+        if sym > max_sym { fail Malformed {} }
+        tbl[0u64] = sym
+        log_out = 0u64
+        mode_out = 1u64
+        return pos0 + 1u64
+    } else if mode == 2u64 {
+        let counts: Vec<i64> = zstd_vec_i64_zeros(64u64)
+        let fh: ZstdFseHdr = zstd_fse_read_counts(src, pos0, end, max_sym, max_acc, mut counts)?
+        let sub_counts: Vec<i64> = Vec.with_capacity(fh.count_len)
+        for i in 0..fh.count_len { sub_counts.push(counts[i]) }
+        zstd_fse_build_decode(sub_counts.view_of(), fh.acc, max_acc, mut tbl)?
+        log_out = fh.acc
+        mode_out = 2u64
+        return fh.next_pos
+    } else {
+        if mode_out == 255u64 { fail Malformed {} }
+        return pos0
+    }
+}
+
+priv fn zstd_decode_compressed_block(
+    src: [u8], start: u64, end: u64,
+    block_limit: u64, frame_start: u64, window: u64, max_out: u64,
+    mut st: ZstdDecState, mut out: Bytes,
+) fails { Malformed } {
+    if start >= end { fail Malformed {} }
+    let blk_start_out: u64 = out.len()
+    let at: u64 = zstd_decode_literals(src, start, end, block_limit, mut st)?
+    if at >= end { fail Malformed {} }
+    let b0: u64 = src[at].to_u64()
+    at = at + 1u64
+    let seq_count: u64 = b0
+    if b0 >= 128u64 && b0 < 255u64 {
+        if at >= end { fail Malformed {} }
+        seq_count = ((b0 - 128u64) << 8u64) + src[at].to_u64()
+        at = at + 1u64
+    } else if b0 == 255u64 {
+        if at + 2u64 > end { fail Malformed {} }
+        seq_count = zstd_read_u16_le(src, at) + 0x7f00u64
+        at = at + 2u64
+    }
+    let lit_cursor: u64 = 0u64
+    let lit_len: u64 = st.lits.len()
+    if seq_count == 0u64 {
+        if at != end { fail Malformed {} }
+    } else {
+        if at >= end { fail Malformed {} }
+        let modes: u64 = src[at].to_u64()
+        at = at + 1u64
+        if (modes & 3u64) != 0u64 { fail Malformed {} }
+        at = zstd_load_seq_table(src, at, end, modes >> 6u64, 0u64, mut st.ll_tbl, mut st.ll_log, mut st.ll_mode)?
+        at = zstd_load_seq_table(src, at, end, (modes >> 4u64) & 3u64, 1u64, mut st.of_tbl, mut st.of_log, mut st.of_mode)?
+        at = zstd_load_seq_table(src, at, end, (modes >> 2u64) & 3u64, 2u64, mut st.ml_tbl, mut st.ml_log, mut st.ml_mode)?
+        let rem: u64 = zstd_rev_init(src, at, end)?
+        let ls: u64 = zstd_rev_read(src, at, mut rem, st.ll_log)?
+        let os: u64 = zstd_rev_read(src, at, mut rem, st.of_log)?
+        let ms: u64 = zstd_rev_read(src, at, mut rem, st.ml_log)?
+        for si in 0..seq_count {
+            let le: u64 = st.ll_tbl[ls]
+            let oe: u64 = st.of_tbl[os]
+            let me: u64 = st.ml_tbl[ms]
+            let l_sym: u64 = le & 0xffu64
+            let o_sym: u64 = oe & 0xffu64
+            let m_sym: u64 = me & 0xffu64
+            if l_sym > 35u64 || o_sym > 31u64 || m_sym > 52u64 { fail Malformed {} }
+            let o_extra: u64 = zstd_rev_read(src, at, mut rem, o_sym)?
+            let m_extra: u64 = zstd_rev_read(src, at, mut rem, zstd_ml_bits(m_sym))?
+            let l_extra: u64 = zstd_rev_read(src, at, mut rem, zstd_ll_bits(l_sym))?
+            let off_val: u64 = (1u64 << o_sym) + o_extra
+            let ml: u64 = zstd_ml_base(m_sym) + m_extra
+            let ll: u64 = zstd_ll_base(l_sym) + l_extra
+            if ll > lit_len - lit_cursor { fail Malformed {} }
+            if out.len() - blk_start_out > block_limit || ll + ml > block_limit - (out.len() - blk_start_out) {
+                fail Malformed {}
+            }
+            if out.len() > max_out || ll + ml > max_out - out.len() { fail Malformed {} }
+            let dist: u64 = 0u64
+            if off_val > 3u64 {
+                dist = off_val - 3u64
+                st.r2 = st.r1
+                st.r1 = st.r0
+                st.r0 = dist
+            } else {
+                let code: u64 = off_val + (if ll == 0u64 { 1u64 } else { 0u64 })
+                if code == 1u64 {
+                    dist = st.r0
+                } else if code == 2u64 {
+                    dist = st.r1
+                    st.r1 = st.r0
+                    st.r0 = dist
+                } else if code == 3u64 {
+                    dist = st.r2
+                    st.r2 = st.r1
+                    st.r1 = st.r0
+                    st.r0 = dist
+                } else {
+                    if st.r0 <= 1u64 { fail Malformed {} }
+                    dist = st.r0 - 1u64
+                    st.r2 = st.r1
+                    st.r1 = st.r0
+                    st.r0 = dist
+                }
+            }
+            for _k in 0..ll {
+                out.push_byte(st.lits[lit_cursor])
+                lit_cursor = lit_cursor + 1u64
+            }
+            let frame_pos: u64 = out.len() - frame_start
+            if dist == 0u64 || dist > frame_pos || dist > window { fail Malformed {} }
+            for _k in 0..ml {
+                let b: u8 = out.byte(out.len() - dist)
+                out.push_byte(b)
+            }
+            if si + 1u64 < seq_count {
+                let l_nb: u64 = (le >> 8u64) & 0xffu64
+                let m_nb: u64 = (me >> 8u64) & 0xffu64
+                let o_nb: u64 = (oe >> 8u64) & 0xffu64
+                ls = ((le >> 16u64) & 0xffffu64) + zstd_rev_read(src, at, mut rem, l_nb)?
+                ms = ((me >> 16u64) & 0xffffu64) + zstd_rev_read(src, at, mut rem, m_nb)?
+                os = ((oe >> 16u64) & 0xffffu64) + zstd_rev_read(src, at, mut rem, o_nb)?
+            }
+        }
+        if rem != 0u64 { fail Malformed {} }
+    }
+    let tail_lits: u64 = lit_len - lit_cursor
+    if tail_lits > block_limit - (out.len() - blk_start_out) { fail Malformed {} }
+    if out.len() > max_out || tail_lits > max_out - out.len() { fail Malformed {} }
+    while lit_cursor < lit_len {
+        out.push_byte(st.lits[lit_cursor])
+        lit_cursor = lit_cursor + 1u64
+    }
+}
+
+priv fn zstd_decode_frame(src: [u8], pos0: u64, opts: ZstdOptions, mut st: ZstdDecState, mut out: Bytes) -> u64 fails { Malformed } {
+    let n: u64 = src.len()
+    let pos: u64 = pos0
+    if pos >= n { fail Malformed {} }
+    let fhd: u64 = src[pos].to_u64()
+    pos = pos + 1u64
+    if (fhd & 0x08u64) != 0u64 { fail Malformed {} }
+    let fcs_flag: u64 = (fhd >> 6u64) & 3u64
+    let single_seg: bool = (fhd & 0x20u64) != 0u64
+    let has_cksum: bool = (fhd & 0x04u64) != 0u64
+    let dict_flag: u64 = fhd & 3u64
+    let window: u64 = 0u64
+    if !single_seg {
+        if pos >= n { fail Malformed {} }
+        let wd: u64 = src[pos].to_u64()
+        pos = pos + 1u64
+        let wlog: u64 = 10u64 + (wd >> 3u64)
+        if wlog > 31u64 { fail Malformed {} }
+        let wbase: u64 = 1u64 << wlog
+        window = wbase + ((wbase >> 3u64) * (wd & 7u64))
+        if window > 2147483648u64 { fail Malformed {} }
+    }
+    let dict_bytes: u64 = if dict_flag == 3u64 { 4u64 } else { dict_flag }
+    if dict_bytes > n - pos { fail Malformed {} }
+    let dict_id: u64 = 0u64
+    for i in 0..dict_bytes { dict_id = dict_id | (src[pos + i].to_u64() << (i * 8u64)) }
+    if dict_id != 0u64 { fail Malformed {} }
+    pos = pos + dict_bytes
+    let has_fcs: bool = single_seg || fcs_flag != 0u64
+    let fcs_val: u64 = 0u64
+    if has_fcs {
+        if fcs_flag == 0u64 {
+            if 1u64 > n - pos { fail Malformed {} }
+            fcs_val = src[pos].to_u64()
+            pos = pos + 1u64
+        } else if fcs_flag == 1u64 {
+            if 2u64 > n - pos { fail Malformed {} }
+            fcs_val = zstd_read_u16_le(src, pos) + 256u64
+            pos = pos + 2u64
+        } else if fcs_flag == 2u64 {
+            if 4u64 > n - pos { fail Malformed {} }
+            fcs_val = zstd_read_u32_le_u64(src, pos)
+            pos = pos + 4u64
+        } else {
+            if 8u64 > n - pos { fail Malformed {} }
+            fcs_val = zstd_read_u64_le(src, pos)
+            pos = pos + 8u64
+        }
+        if out.len() > opts.max_output_bytes || fcs_val > opts.max_output_bytes - out.len() {
+            fail Malformed {}
+        }
+    }
+    if single_seg { window = fcs_val }
+    let block_limit: u64 = zstd_min_u64(window, 131072u64)
+    let frame_start: u64 = out.len()
+    zstd_dec_state_reset(mut st)
+    let last_blk: bool = false
+    while !last_blk {
+        if 3u64 > n - pos { fail Malformed {} }
+        let bh: u64 = src[pos].to_u64() | (src[pos + 1u64].to_u64() << 8u64) | (src[pos + 2u64].to_u64() << 16u64)
+        pos = pos + 3u64
+        last_blk = (bh & 1u64) != 0u64
+        let btype: u64 = (bh >> 1u64) & 3u64
+        let bsize: u64 = bh >> 3u64
+        if bsize > block_limit || btype == 3u64 { fail Malformed {} }
+        if btype == 0u64 {
+            if bsize > n - pos { fail Malformed {} }
+            if out.len() > opts.max_output_bytes || bsize > opts.max_output_bytes - out.len() { fail Malformed {} }
+            for i in 0..bsize { out.push_byte(src[pos + i]) }
+            pos = pos + bsize
+        } else if btype == 1u64 {
+            if 1u64 > n - pos { fail Malformed {} }
+            if out.len() > opts.max_output_bytes || bsize > opts.max_output_bytes - out.len() { fail Malformed {} }
+            let fill: u8 = src[pos]
+            pos = pos + 1u64
+            for _i in 0..bsize { out.push_byte(fill) }
+        } else {
+            if bsize == 0u64 || bsize > n - pos { fail Malformed {} }
+            let bend: u64 = pos + bsize
+            zstd_decode_compressed_block(src, pos, bend, block_limit, frame_start, window, opts.max_output_bytes, mut st, mut out)?
+            pos = bend
+        }
+        if has_fcs && out.len() - frame_start > fcs_val { fail Malformed {} }
+    }
+    if has_fcs && out.len() - frame_start != fcs_val { fail Malformed {} }
+    if has_cksum {
+        if 4u64 > n - pos { fail Malformed {} }
+        let want: u64 = zstd_read_u32_le_u64(src, pos)
+        pos = pos + 4u64
+        if opts.verify_checksum {
+            let fbytes: Bytes = Bytes.with_capacity(out.len() - frame_start)
+            for i in frame_start..out.len() { fbytes.push_byte(out.byte(i)) }
+            if (xxh64(fbytes.view_of(), 0u64) & 0xffffffffu64) != want { fail Malformed {} }
+        }
+    }
+    pos
+}
+
+priv fn zstd_push_lit_hdr(mut out: Bytes, kind: u64, size: u64) {
+    if size < 32u64 {
+        out.push_byte(((size << 3u64) | kind).to_u8())
+    } else if size < 4096u64 {
+        let h: u64 = (size << 4u64) | 0x04u64 | kind
+        out.push_byte((h & 0xffu64).to_u8())
+        out.push_byte(((h >> 8u64) & 0xffu64).to_u8())
+    } else {
+        let h: u64 = (size << 4u64) | 0x0cu64 | kind
+        out.push_byte((h & 0xffu64).to_u8())
+        out.push_byte(((h >> 8u64) & 0xffu64).to_u8())
+        out.push_byte(((h >> 16u64) & 0xffu64).to_u8())
+    }
+}
+
+priv fn zstd_try_compress_block(
+    src: [u8], off: u64, chunk: u64,
+    enc_ll: ZstdFseEnc, enc_of: ZstdFseEnc, enc_ml: ZstdFseEnc,
+    mut htab: Vec<i64>,
+    mut r0: u64, mut r1: u64, mut r2: u64,
+    mut out_blk: Bytes,
+) -> bool {
+    out_blk.clear()
+    let end: u64 = off + chunk
+    let lits: Bytes = Bytes.with_capacity(chunk)
+    let seq_ll: Vec<u64> = Vec.new()
+    let seq_ml: Vec<u64> = Vec.new()
+    let seq_ov: Vec<u64> = Vec.new()
+    let tr0: u64 = r0
+    let tr1: u64 = r1
+    let tr2: u64 = r2
+    let p: u64 = off
+    let anchor: u64 = off
+    let hmask: u64 = htab.len() - 1u64
+    let hprime: u64 = 0x9e3779b1u64
+    while p + 4u64 <= end {
+        let w: u64 = zstd_read_u32_le_u64(src, p)
+        let h: u64 = ((w * hprime) >> 20u64) & hmask
+        let cand: i64 = htab[h]
+        htab[h] = p.to_i64()
+        let best_ml: u64 = 0u64
+        let best_dist: u64 = 0u64
+        let ll_cur: u64 = p - anchor
+        // Check repeat offsets first for better compression density.
+        if ll_cur > 0u64 {
+            if tr0 <= p && tr0 <= 131072u64 {
+                let rp: u64 = p - tr0
+                let rm: u64 = 0u64
+                while p + rm < end && src[rp + rm] == src[p + rm] { rm = rm + 1u64 }
+                if rm >= 3u64 { best_ml = rm; best_dist = tr0 }
+            }
+        }
+        if best_ml < 3u64 && cand >= 0i64 {
+            let cp: u64 = cand.to_u64()
+            let dist: u64 = p - cp
+            if dist > 0u64 && dist <= 131072u64 && zstd_read_u32_le_u64(src, cp) == w {
+                let m: u64 = 4u64
+                while p + m < end && src[cp + m] == src[p + m] { m = m + 1u64 }
+                best_ml = m
+                best_dist = dist
+            }
+        }
+        if best_ml >= 3u64 {
+            let ll: u64 = p - anchor
+            let ov: u64 = 0u64
+            if ll > 0u64 && best_dist == tr0 {
+                ov = 1u64
+            } else if ll > 0u64 && best_dist == tr1 {
+                ov = 2u64; tr1 = tr0; tr0 = best_dist
+            } else if ll > 0u64 && best_dist == tr2 {
+                ov = 3u64; tr2 = tr1; tr1 = tr0; tr0 = best_dist
+            } else if ll == 0u64 && best_dist == tr1 {
+                ov = 1u64; tr1 = tr0; tr0 = best_dist
+            } else if ll == 0u64 && best_dist == tr2 {
+                ov = 2u64; tr2 = tr1; tr1 = tr0; tr0 = best_dist
+            } else {
+                ov = best_dist + 3u64
+                tr2 = tr1; tr1 = tr0; tr0 = best_dist
+            }
+            for k in anchor..p { lits.push_byte(src[k]) }
+            seq_ll.push(ll)
+            seq_ml.push(best_ml)
+            seq_ov.push(ov)
+            p = p + best_ml
+            anchor = p
+            if p + 4u64 <= end {
+                let hw: u64 = zstd_read_u32_le_u64(src, p - 2u64)
+                htab[((hw * hprime) >> 20u64) & hmask] = (p - 2u64).to_i64()
+            }
+        } else {
+            p = p + 1u64
+        }
+    }
+    let nseq: u64 = seq_ll.len()
+    if nseq == 0u64 { return false }
+    for k in anchor..end { lits.push_byte(src[k]) }
+    // Literals section (RLE when uniform >= 4, else Raw)
+    let ln: u64 = lits.len()
+    let lit_rle: bool = ln >= 4u64
+    if lit_rle {
+        let lb0: u8 = lits.byte(0u64)
+        for i in 1..ln {
+            if lits.byte(i) != lb0 { lit_rle = false; break }
+        }
+    }
+    if lit_rle {
+        zstd_push_lit_hdr(mut out_blk, 1u64, ln)
+        out_blk.push_byte(lits.byte(0u64))
+    } else {
+        zstd_push_lit_hdr(mut out_blk, 0u64, ln)
+        for i in 0..ln { out_blk.push_byte(lits.byte(i)) }
+    }
+    // Sequence count + Modes = 0x00 (all Predefined FSE tables)
+    if nseq < 128u64 {
+        out_blk.push_byte(nseq.to_u8())
+    } else if nseq < 32512u64 {
+        out_blk.push_byte(((nseq >> 8u64) + 128u64).to_u8())
+        out_blk.push_byte((nseq & 0xffu64).to_u8())
+    } else {
+        out_blk.push_byte(255u8)
+        let adj: u64 = nseq - 0x7f00u64
+        out_blk.push_byte((adj & 0xffu64).to_u8())
+        out_blk.push_byte(((adj >> 8u64) & 0xffu64).to_u8())
+    }
+    out_blk.push_byte(0u8)
+    // Encode sequence bitstream in exact reverse order of RFC 8878 decoder.
+    let bw: ZstdBitWriter = zstd_bw_new(nseq * 4u64 + 16u64)
+    let last: u64 = nseq - 1u64
+    let lc0: u64 = zstd_ll_code(seq_ll[last])
+    let oc0: u64 = zstd_log2(seq_ov[last])
+    let mc0: u64 = zstd_ml_code(seq_ml[last])
+    let st_ll: u64 = zstd_fse_enc_head(enc_ll, lc0)
+    let st_of: u64 = zstd_fse_enc_head(enc_of, oc0)
+    let st_ml: u64 = zstd_fse_enc_head(enc_ml, mc0)
+    zstd_bw_put(mut bw, seq_ll[last] - zstd_ll_base(lc0), zstd_ll_bits(lc0))
+    zstd_bw_put(mut bw, seq_ml[last] - zstd_ml_base(mc0), zstd_ml_bits(mc0))
+    zstd_bw_put(mut bw, seq_ov[last] - (1u64 << oc0), oc0)
+    let idx: u64 = last
+    while idx > 0u64 {
+        idx = idx - 1u64
+        let lc: u64 = zstd_ll_code(seq_ll[idx])
+        let oc: u64 = zstd_log2(seq_ov[idx])
+        let mc: u64 = zstd_ml_code(seq_ml[idx])
+        st_of = zstd_fse_enc_step(enc_of, oc, st_of, mut bw)
+        st_ml = zstd_fse_enc_step(enc_ml, mc, st_ml, mut bw)
+        st_ll = zstd_fse_enc_step(enc_ll, lc, st_ll, mut bw)
+        zstd_bw_put(mut bw, seq_ll[idx] - zstd_ll_base(lc), zstd_ll_bits(lc))
+        zstd_bw_put(mut bw, seq_ml[idx] - zstd_ml_base(mc), zstd_ml_bits(mc))
+        zstd_bw_put(mut bw, seq_ov[idx] - (1u64 << oc), oc)
+    }
+    zstd_bw_put(mut bw, st_ml - enc_ml.size, enc_ml.log)
+    zstd_bw_put(mut bw, st_of - enc_of.size, enc_of.log)
+    zstd_bw_put(mut bw, st_ll - enc_ll.size, enc_ll.log)
+    zstd_bw_finish(mut bw)
+    for i in 0..bw.buf.len() { out_blk.push_byte(bw.buf.byte(i)) }
+    if out_blk.len() < chunk {
+        r0 = tr0; r1 = tr1; r2 = tr2
+        true
+    } else {
+        false
+    }
+}
+
 pub fn zstd_compress_with_scratch(src: [u8], opts: ZstdOptions, mut scratch: ZstdScratch) -> Bytes {
-    assert src.len() <= 0xffffffffu64
     scratch.work.clear()
     scratch.stats_ops = scratch.stats_ops + 1u64
-    let _lvl: u8 = opts.level
-    let payload: Bytes = lz_compress(src)
+    let n: u64 = src.len()
+    let cksum_bit: u64 = if opts.verify_checksum { 0x04u64 } else { 0u64 }
     scratch.work.push_byte(0x28u8)
     scratch.work.push_byte(0xb5u8)
     scratch.work.push_byte(0x2fu8)
     scratch.work.push_byte(0xfdu8)
-    scratch.work.push_byte(1u8)
-    push_u32_le(mut scratch.work, src.len().to_u32())
-    for i in 0..payload.len() { scratch.work.push_byte(payload.byte(i)) }
-    push_u32_le(mut scratch.work, crc32(src))
+    if n < 256u64 {
+        scratch.work.push_byte((0x20u64 | cksum_bit).to_u8())
+        scratch.work.push_byte(n.to_u8())
+    } else if n < 65792u64 {
+        scratch.work.push_byte((0x60u64 | cksum_bit).to_u8())
+        zstd_push_u16_le(mut scratch.work, n - 256u64)
+    } else if n <= 0xffffffffu64 {
+        scratch.work.push_byte((0xa0u64 | cksum_bit).to_u8())
+        zstd_push_u32_le_u64(mut scratch.work, n)
+    } else {
+        scratch.work.push_byte((0xe0u64 | cksum_bit).to_u8())
+        zstd_push_u64_le(mut scratch.work, n)
+    }
+    if n == 0u64 {
+        scratch.work.push_byte(0x01u8)
+        scratch.work.push_byte(0x00u8)
+        scratch.work.push_byte(0x00u8)
+    } else {
+        let dec_ll: Vec<u64> = zstd_vec_u64_zeros(64u64)
+        let dec_of: Vec<u64> = zstd_vec_u64_zeros(32u64)
+        let dec_ml: Vec<u64> = zstd_vec_u64_zeros(64u64)
+        let _ok1: bool = try { zstd_fse_build_decode(zstd_predef_counts(0u64).view_of(), 6u64, 9u64, mut dec_ll)?; true } catch { _ => false }
+        let _ok2: bool = try { zstd_fse_build_decode(zstd_predef_counts(1u64).view_of(), 5u64, 8u64, mut dec_of)?; true } catch { _ => false }
+        let _ok3: bool = try { zstd_fse_build_decode(zstd_predef_counts(2u64).view_of(), 6u64, 9u64, mut dec_ml)?; true } catch { _ => false }
+        let enc_ll: ZstdFseEnc = zstd_fse_build_enc(dec_ll.view_of(), 6u64)
+        let enc_of: ZstdFseEnc = zstd_fse_build_enc(dec_of.view_of(), 5u64)
+        let enc_ml: ZstdFseEnc = zstd_fse_build_enc(dec_ml.view_of(), 6u64)
+        let htab: Vec<i64> = Vec.with_capacity(4096u64)
+        for _ in 0..4096u64 { htab.push(-1i64) }
+        let comp_blk: Bytes = Bytes.new()
+        let r0: u64 = 1u64
+        let r1: u64 = 4u64
+        let r2: u64 = 8u64
+        let off: u64 = 0u64
+        while off < n {
+            let chunk: u64 = zstd_min_u64(n - off, 131072u64)
+            let is_last: u64 = if off + chunk == n { 1u64 } else { 0u64 }
+            let uniform: bool = chunk >= 4u64
+            let b0: u8 = src[off]
+            if uniform {
+                let k: u64 = 1u64
+                while k < chunk {
+                    if src[off + k] != b0 { uniform = false; break }
+                    k = k + 1u64
+                }
+            }
+            if uniform {
+                let bh: u64 = is_last | (1u64 << 1u64) | (chunk << 3u64)
+                scratch.work.push_byte((bh & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 8u64) & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 16u64) & 0xffu64).to_u8())
+                scratch.work.push_byte(b0)
+            } else if opts.level >= 1u8 && chunk >= 16u64 && zstd_try_compress_block(src, off, chunk, enc_ll, enc_of, enc_ml, mut htab, mut r0, mut r1, mut r2, mut comp_blk) {
+                let csz: u64 = comp_blk.len()
+                let bh: u64 = is_last | (2u64 << 1u64) | (csz << 3u64)
+                scratch.work.push_byte((bh & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 8u64) & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 16u64) & 0xffu64).to_u8())
+                for i in 0..csz { scratch.work.push_byte(comp_blk.byte(i)) }
+            } else {
+                let bh: u64 = is_last | (chunk << 3u64)
+                scratch.work.push_byte((bh & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 8u64) & 0xffu64).to_u8())
+                scratch.work.push_byte(((bh >> 16u64) & 0xffu64).to_u8())
+                for i in 0..chunk { scratch.work.push_byte(src[off + i]) }
+            }
+            off = off + chunk
+        }
+    }
+    if opts.verify_checksum {
+        zstd_push_u32_le_u64(mut scratch.work, xxh64(src, 0u64) & 0xffffffffu64)
+    }
     let out: Bytes = Bytes.with_capacity(scratch.work.len())
     for i in 0..scratch.work.len() { out.push_byte(scratch.work.byte(i)) }
     out
@@ -175,19 +1389,28 @@ pub fn zstd_compress_with_scratch(src: [u8], opts: ZstdOptions, mut scratch: Zst
 pub fn zstd_decompress_with_scratch(frame: [u8], opts: ZstdOptions, mut scratch: ZstdScratch) -> Bytes fails { Malformed } {
     scratch.work.clear()
     scratch.stats_ops = scratch.stats_ops + 1u64
-    if frame.len() < 13u64 { fail Malformed {} }
-    if frame[0u64] != 0x28u8 || frame[1u64] != 0xb5u8 || frame[2u64] != 0x2fu8 || frame[3u64] != 0xfdu8 {
-        fail Malformed {}
+    let n: u64 = frame.len()
+    if n == 0u64 { fail Malformed {} }
+    let st: ZstdDecState = zstd_dec_state_new()
+    let pos: u64 = 0u64
+    while pos < n {
+        if 4u64 > n - pos { fail Malformed {} }
+        let magic: u64 = zstd_read_u32_le_u64(frame, pos)
+        pos = pos + 4u64
+        if magic >= 0x184d2a50u64 && magic <= 0x184d2a5fu64 {
+            if 4u64 > n - pos { fail Malformed {} }
+            let skip: u64 = zstd_read_u32_le_u64(frame, pos)
+            pos = pos + 4u64
+            if skip > n - pos { fail Malformed {} }
+            pos = pos + skip
+        } else if magic == 0xfd2fb528u64 {
+            pos = zstd_decode_frame(frame, pos, opts, mut st, mut scratch.work)?
+        } else {
+            fail Malformed {}
+        }
     }
-    if frame[4u64] != 1u8 { fail Malformed {} }
-    let orig_len: u64 = read_u32_le(frame, 5u64).to_u64()
-    if orig_len > opts.max_output_bytes { fail Malformed {} }
-    let pay_end: u64 = frame.len() - 4u64
-    let expected_crc: u32 = read_u32_le(frame, pay_end)
-    for i in 9..pay_end { scratch.work.push_byte(frame[i]) }
-    let out: Bytes = try { lz_decompress_bounded(scratch.work.view_of(), orig_len)? } catch { _ => fail Malformed {} }
-    if out.len() != orig_len { fail Malformed {} }
-    if opts.verify_checksum && crc32(out.view_of()) != expected_crc { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity(scratch.work.len())
+    for i in 0..scratch.work.len() { out.push_byte(scratch.work.byte(i)) }
     out
 }
 
@@ -196,6 +1419,11 @@ test "compress_crc32_adler32_and_lz_roundtrip" {
     assert crc32(digits.view_of()) == 0xcbf43926u32
     let wiki: Bytes = std.bytes.from_str("Wikipedia")
     assert adler32(wiki.view_of()) == 0x11e60398u32
+    let empty: Bytes = Bytes.new()
+    assert xxh64(empty.view_of(), 0u64) == 0xef46db3751d8e999u64
+    assert (xxh64(digits.view_of(), 0u64) & 0xffffffffu64) == 0x40e6ae83u64
+    let okb: Bytes = std.bytes.from_str("ok")
+    assert (xxh64(okb.view_of(), 0u64) & 0xffffffffu64) == 0x16145cf9u64
     let text: Bytes = std.bytes.from_str("ferro_fast_ferro_fast_ferro_fast_123456789_ferro_fast_ferro_fast")
     let comp: Bytes = lz_compress(text.view_of())
     let decomp: Bytes = try { lz_decompress(comp.view_of())? } catch { _ => Bytes.new() }
@@ -206,25 +1434,23 @@ test "compress_zstd_scratch_checksum_and_bounds" {
     let opts: ZstdOptions = zstd_options_default()
     assert opts.verify_checksum && opts.max_output_bytes == 67108864u64
     let sc: ZstdScratch = zstd_scratch_new(256u64)
-    let src: Bytes = std.bytes.from_str("zstd_scratch_zstd_scratch_zstd_scratch_ok")
+    let src: Bytes = std.bytes.from_str("zstd_scratch_zstd_scratch_zstd_scratch_zstd_scratch_ok")
     let frame: Bytes = zstd_compress_with_scratch(src.view_of(), opts, mut sc)
     let dec: Bytes = try { zstd_decompress_with_scratch(frame.view_of(), opts, mut sc)? } catch { _ => Bytes.new() }
     assert sc.stats_ops == 2u64 && std.bytes.eq(src.view_of(), dec.view_of())
-    // Flip 1 bit in trailing CRC-32: default verify_checksum=true MUST fail closed; explicit false skips checksum only.
-    let bad: Bytes = Bytes.new()
-    for i in 0..frame.len() { bad.push_byte(frame.byte(i)) }
-    let last_i: u64 = bad.len() - 1u64
-    let orig_last: u8 = bad.byte(last_i)
+    assert frame.len() < src.len()
+    // Flip 1 bit in trailing XXH64 low32: default verify_checksum=true MUST fail closed; explicit false skips checksum only.
+    let last_i: u64 = frame.len() - 1u64
     let bad2: Bytes = Bytes.new()
-    for i in 0..last_i { bad2.push_byte(bad.byte(i)) }
-    bad2.push_byte(orig_last ^ 1u8)
+    for i in 0..last_i { bad2.push_byte(frame.byte(i)) }
+    bad2.push_byte(frame.byte(last_i) ^ 1u8)
     let rejected: bool = false
     let _r1: Bytes = try { zstd_decompress_with_scratch(bad2.view_of(), opts, mut sc)? } catch { _ => { rejected = true; Bytes.new() } }
     assert rejected
     let skip_opts: ZstdOptions = ZstdOptions { level: 3u8, verify_checksum: false, max_output_bytes: 1024u64 }
     let accepted: Bytes = try { zstd_decompress_with_scratch(bad2.view_of(), skip_opts, mut sc)? } catch { _ => Bytes.new() }
     assert std.bytes.eq(src.view_of(), accepted.view_of())
-    // Bomb bound: max_output_bytes smaller than orig_len MUST fail closed even with verify_checksum=false.
+    // Bomb bound: max_output_bytes smaller than content size MUST fail closed even with verify_checksum=false.
     let tiny_opts: ZstdOptions = ZstdOptions { level: 3u8, verify_checksum: false, max_output_bytes: 8u64 }
     let bomb_rej: bool = false
     let _r2: Bytes = try { zstd_decompress_with_scratch(frame.view_of(), tiny_opts, mut sc)? } catch { _ => { bomb_rej = true; Bytes.new() } }
@@ -238,14 +1464,16 @@ test "compress_zstd_scratch_checksum_and_bounds" {
     let trunc_rej: bool = false
     let _r4: Bytes = try { zstd_decompress_with_scratch(trunc.view_of(), skip_opts, mut sc)? } catch { _ => { trunc_rej = true; Bytes.new() } }
     assert trunc_rej
-    // Crafted bomb payload: header claims orig_len=4, but LZ match emits 50 bytes -> lz_decompress_bounded MUST reject.
+    // Crafted RFC 8878 bomb: header claims fcs=4, single RLE block emits 50 bytes -> MUST reject.
     let fake_bomb: Bytes = Bytes.new()
     fake_bomb.push_byte(0x28u8); fake_bomb.push_byte(0xb5u8); fake_bomb.push_byte(0x2fu8); fake_bomb.push_byte(0xfdu8)
-    fake_bomb.push_byte(1u8)
-    push_u32_le(mut fake_bomb, 4u32)
-    fake_bomb.push_byte(0u8); fake_bomb.push_byte(65u8)
-    fake_bomb.push_byte(1u8); fake_bomb.push_byte(0u8); fake_bomb.push_byte(47u8)
-    push_u32_le(mut fake_bomb, 0u32)
+    fake_bomb.push_byte(0x20u8)
+    fake_bomb.push_byte(4u8)
+    let rle_bh: u64 = 1u64 | (1u64 << 1u64) | (50u64 << 3u64)
+    fake_bomb.push_byte((rle_bh & 0xffu64).to_u8())
+    fake_bomb.push_byte(((rle_bh >> 8u64) & 0xffu64).to_u8())
+    fake_bomb.push_byte(((rle_bh >> 16u64) & 0xffu64).to_u8())
+    fake_bomb.push_byte(65u8)
     let fake_rej: bool = false
     let _r5: Bytes = try { zstd_decompress_with_scratch(fake_bomb.view_of(), ZstdOptions { level: 3u8, verify_checksum: false, max_output_bytes: 16u64 }, mut sc)? } catch { _ => { fake_rej = true; Bytes.new() } }
     assert fake_rej
