@@ -1415,6 +1415,14 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             return Val { reg: r, ty: TY_U64, elem: TY_VOID }
         }
     }
+    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "u64") {
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "popcount") && args.len() >= 1u64 {
+            let xv: Val = emit_coerce(mut c, args[0u64], TY_U64)
+            let r: u32 = fresh_reg(mut c)
+            emit_v_eq(mut c, r.to_u64(), "call i64 @llvm.ctpop.i64(i64 %v"); c.fn_body.push_u64(xv.reg.to_u64()); c.fn_body.push(")\n")
+            return Val { reg: r, ty: TY_U64, elem: TY_VOID }
+        }
+    }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "f64") {
         if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "from_bits") {
             let bv: Val = emit_coerce(mut c, args[0u64], TY_U64)
@@ -4279,7 +4287,7 @@ pub fn emit_expr(mut c: Compiler, min_bp: u8) -> Val {
                 emit_v_eq(mut c, r.to_u64(), "")
                 if op == TK_EQEQ || op == TK_BANGEQ || op == TK_LT || op == TK_LTEQ || op == TK_GT || op == TK_GTEQ {
                     let fpred: str = if op == TK_EQEQ { "oeq" }
-                        else if op == TK_BANGEQ { "one" }
+                        else if op == TK_BANGEQ { "une" }
                         else if op == TK_LT { "olt" }
                         else if op == TK_LTEQ { "ole" }
                         else if op == TK_GT { "ogt" }

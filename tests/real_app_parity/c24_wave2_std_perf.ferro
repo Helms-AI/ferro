@@ -1,0 +1,69 @@
+// Wave 2 parity & cross-target hygiene tests: std/ math, core, bits, simd, test, compress
+// plus Linux ELF symbol check ensuring zero macOS/Darwin symbol bleed.
+namespace c24;
+
+priv fn c24_has(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c24_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c24_01_wave2_std_suites" {
+    let bin: str = c24_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test std/math.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/core.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/bits.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/simd.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/test.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/compress.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c24_02_linux_elf_no_darwin_symbol_bleed" {
+    let bin: str = c24_bin()
+    assert bin.len() > 0u64
+    let uname: str = std.sys.Process.capture_sh("uname -s")
+    if !c24_has(uname, "Linux") { return }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c24_probe_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c24_probe;\npub fn main() -> u8 {\n    let y: f64 = expm1(709.5) + tanh(0.5) + sinh(710.47586)\n    let c: u32 = crc32c_raw_u64(0xffffffffu32, popcount(42u64))\n    let v: U32x4 = u32x4_compress(U32x4 { v0: 1u32, v1: 2u32, v2: 3u32, v3: 4u32 }, boolx4_from_bitmask(5u8))\n    let sc: ZstdScratch = zstd_scratch_new(16u64)\n    let f: Bytes = zstd_compress_with_scratch(std.bytes.from_str(\"ok\").view_of(), zstd_options_default(), mut sc)\n    if y > 0.0 && c != 0u32 && v.v1 == 3u32 && f.len() >= 13u64 { 0u8 } else { 1u8 }\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/math.ferro", std.sys.Fs.read_str("std/math.ferro"))
+    let w2: bool = std.sys.Fs.write_str("${dir}/bits.ferro", std.sys.Fs.read_str("std/bits.ferro"))
+    let w3: bool = std.sys.Fs.write_str("${dir}/simd.ferro", std.sys.Fs.read_str("std/simd.ferro"))
+    let w4: bool = std.sys.Fs.write_str("${dir}/compress.ferro", std.sys.Fs.read_str("std/compress.ferro"))
+    let w5: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let rc: i32 = if w1 && w2 && w3 && w4 && w5 { std.sys.Process.exec_sh("'${bin}' build '${dir}' -o '${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let nm_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v nm >/dev/null 2>&1 && nm -u '${dir}/probe' >'${dir}/syms.txt' 2>/dev/null") } else { 1i32 }
+    let syms: str = if nm_rc == 0i32 { std.sys.Fs.read_str("${dir}/syms.txt") } else { "" }
+    let run_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("'${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w1 && w2 && w3 && w4 && w5 && rc == 0i32 && nm_rc == 0i32 && syms.len() > 0u64 && run_rc == 0i32
+    assert !c24_has(syms, "_objc_")
+    assert !c24_has(syms, "NSString")
+    assert !c24_has(syms, "_dyld_")
+    assert !c24_has(syms, "___error")
+    assert !c24_has(syms, "kqueue")
+    assert !c24_has(syms, "kevent")
+    assert !c24_has(syms, "clock_gettime_nsec_np")
+    assert !c24_has(syms, "CC_SHA256")
+}
