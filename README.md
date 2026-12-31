@@ -6,21 +6,21 @@
 
 ## Quick Start
 
-### Install from Release (`v0.4.2`)
+### Install from Release (`v0.5.0`)
 
 Download the prebuilt archive (`ferro` + `ferro-pkg`) for your platform from [GitHub Releases](https://github.com/Helms-AI/ferro/releases/latest):
 
 ```sh
 # macOS (Apple Silicon)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.2/ferro-v0.4.2-macos-arm64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.0/ferro-v0.5.0-macos-arm64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (x86_64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.2/ferro-v0.4.2-linux-x86_64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.0/ferro-v0.5.0-linux-x86_64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (ARM64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.2/ferro-v0.4.2-linux-aarch64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.0/ferro-v0.5.0-linux-aarch64.tar.gz | tar -xz
 ./ferro --version
 ```
 
@@ -60,8 +60,9 @@ ferro check --offline --frozen path/to/app
 cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 ```
 
-## Highlights (`v0.4.2`)
+## Highlights (`v0.5.0`)
 
+- **100.0% Blood upstream functional parity (`38/38` across Waves 0–5):** Ownership/safety & `Ffi.archives` SHA-256 verification, `std` math/bits/SIMD/test/compress + IEEE-754 fixes, LLVM bulk init/`-Oz`/`--pkg`/WASM trap retire/`android-arm64`, hardened `bsqlite`/`parquet`/`grpc`/`regex`/`xz`, and crypto/TLS/Argon2id/X25519/Ed25519/OTel/MCP/SigV4/font/BibTeX/EPUB.
 - **Zero-registry GitHub package system & compile-time capabilities:** Pure-Ferro `ferro-pkg` helper (`compiler/pkg/`, `202 KB`) supporting `package.ferro`, `workspace.ferro`, `package.lock` (`schema_version: 1`), dotted package names, BLAKE3 tree hashes, shell-free HTTPS-only POSIX Git transport, MVS/monorepo sibling resolution, closed 10-capability bitmask + `allow_ffi` + root `Grant` gating, and offline `--offline`/`--frozen` compiler verification.
 - **Full zero-vtable monomorphized generics & O(1) compiler overhaul:** Generic structs, enums, traits, `impl` blocks, and methods with `where` clauses, turbofish, and unified `MonoEntry` table; intrusive FNV-1a lookup buckets, CoW LLVM type helpers, and `check_only` IR skip (`check_drive` `-72.3%` wall / `-92.7%` insns; `self_build` `-33.3%` wall / `-92.1%` insns).
 

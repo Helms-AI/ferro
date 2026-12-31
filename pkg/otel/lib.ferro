@@ -11,7 +11,7 @@ pub const SAMPLER_PARENT_ALWAYS_ON: u8 = 4u8
 pub const SAMPLER_PARENT_ALWAYS_OFF: u8 = 5u8
 pub const SAMPLER_PARENT_RATIO: u8 = 6u8
 
-pub fn otlp_user_agent_base() -> str { "ferro-otel/0.4.2" }
+pub fn otlp_user_agent_base() -> str { "ferro-otel/0.5.0" }
 
 @derive(Copy)
 pub struct SpanContext {
@@ -203,9 +203,9 @@ test "otel_w3c_traceparent_and_spans" {
 }
 
 test "otel_user_agent_sampler_env_and_redaction" {
-    assert otlp_user_agent("") == "ferro-otel/0.4.2"
-    assert otlp_user_agent("svc\r\nInject: 1") == "ferro-otel/0.4.2 (svcInject: 1)"
-    assert otlp_user_agent("svc\\)") == "ferro-otel/0.4.2 (svc)"
+    assert otlp_user_agent("") == "ferro-otel/0.5.0"
+    assert otlp_user_agent("svc\r\nInject: 1") == "ferro-otel/0.5.0 (svcInject: 1)"
+    assert otlp_user_agent("svc\\)") == "ferro-otel/0.5.0 (svc)"
     let s_def: Sampler = try { sampler_from_env_values("", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
     assert s_def.kind == SAMPLER_PARENT_ALWAYS_ON && sampler_should_sample(s_def, false, false, 0u64) && !sampler_should_sample(s_def, true, false, 0u64)
     let s_pao: Sampler = try { sampler_from_env_values("PARENTBASED_ALWAYS_ON", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
