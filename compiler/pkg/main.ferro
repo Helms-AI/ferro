@@ -1,0 +1,413 @@
+// `ferro-pkg` — Dedicated pure-Ferro package manager helper binary dispatched by `ferro pkg`.
+// Commands: add, remove, update, lock, fetch, why, info.
+namespace ferro.pkg;
+
+priv fn print_help() {
+    std.sys.Stdio.write_out("ferro-pkg 0.4.2 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
+    std.sys.Stdio.write_out("Usage: ferro pkg <command> [options]\n\n")
+    std.sys.Stdio.write_out("Commands:\n")
+    std.sys.Stdio.write_out("  add <spec> [--name N] [--test] [--path SUBDIR] [--tag T|--branch B|--rev R] [--hash H] [--caps C] [--allow-ffi] [--allow-callback ID] [--dry-run] [--offline] [--frozen]\n")
+    std.sys.Stdio.write_out("  remove <name> [--test] [--dry-run] [--frozen]\n")
+    std.sys.Stdio.write_out("  update [name] [--dry-run] [--offline] [--frozen]\n")
+    std.sys.Stdio.write_out("  lock [--offline] [--frozen]\n")
+    std.sys.Stdio.write_out("  fetch [--offline] [--frozen]\n")
+    std.sys.Stdio.write_out("  why <name>\n")
+    std.sys.Stdio.write_out("  info <name>\n")
+}
+
+priv fn fail_msg(cmd: str, msg: str, code: u8) -> u8 {
+    std.sys.Stdio.write_err("ferro pkg ${cmd}: ${msg}\n")
+    code
+}
+
+priv fn parse_caps_csv(csv: str, mut ok: bool) -> u32 {
+    let mask: u32 = 0u32
+    let trimmed: str = p_trim(csv)
+    if trimmed.len() == 0u64 { return 0u32 }
+    let parts: Vec<str> = p_split(trimmed, 44u8)
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let w: str = p_trim(parts[i])
+        if p_starts_with(w, ".") { w = p_sub(w, 1u64, w.len()) }
+        let bit: u32 = cap_from_word(w)
+        if bit == 0u32 { ok = false; return 0u32 }
+        mask = mask | bit
+        i = i + 1u64
+    }
+    mask
+}
+
+priv fn read_opt_lock(lock_path: str, mut err: str) -> (bool, str, PackageLock) {
+    if !std.sys.Fs.exists(lock_path) {
+        return (false, "", lock_empty())
+    }
+    let ok: bool = false
+    let txt: str = sys_read_file_str_strict(lock_path, mut ok)
+    if !ok { err = "cannot read ${lock_path}"; return (true, "", lock_empty()) }
+    let lr: ParseLockResult = parse_package_lock(txt)
+    if !lr.ok { err = "${lock_path}: ${lr.err}"; return (true, txt, lock_empty()) }
+    (true, txt, lr.lock)
+}
+
+priv fn read_root_pkg(loc: TargetLoc, allow_ws_root: bool, mut err: str) -> PackageManifest {
+    if loc.manifest_path.len() == 0u64 {
+        if allow_ws_root && loc.has_ws {
+            return synthesize_workspace_root_pkg(loc.ws_root, mut err)
+        }
+        err = "no package.ferro found in ${loc.ws_root}"
+        return pkg_manifest_empty()
+    }
+    let ok: bool = false
+    let txt: str = sys_read_file_str_strict(loc.manifest_path, mut ok)
+    if !ok { err = "cannot read ${loc.manifest_path}"; return pkg_manifest_empty() }
+    let pr: ParsePkgResult = parse_package_manifest(txt)
+    if !pr.ok { err = "${loc.manifest_path}: ${pr.err}"; return pkg_manifest_empty() }
+    pr.pkg
+}
+
+priv fn cmd_add(argc: u64) -> u8 {
+    let spec: str = ""
+    let name_ov: str = ""
+    let test_only: bool = false
+    let subpath: str = ""
+    let tag: str = ""
+    let branch: str = ""
+    let rev: str = ""
+    let hash: str = ""
+    let caps_mask: u32 = 0u32
+    let allow_ffi: bool = false
+    let cbs: Vec<str> = Vec.new<str>()
+    let dry_run: bool = false
+    let offline: bool = false
+    let frozen: bool = false
+    let i: u64 = 2u64
+    while i < argc {
+        let a: str = std.sys.Env.raw_arg(i)
+        if a == "--test" { test_only = true; i = i + 1u64 }
+        else if a == "--allow-ffi" { allow_ffi = true; i = i + 1u64 }
+        else if a == "--dry-run" { dry_run = true; i = i + 1u64 }
+        else if a == "--offline" { offline = true; i = i + 1u64 }
+        else if a == "--frozen" { frozen = true; i = i + 1u64 }
+        else if a == "--name" && i + 1u64 < argc { name_ov = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--path" && i + 1u64 < argc { subpath = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--tag" && i + 1u64 < argc { tag = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--branch" && i + 1u64 < argc { branch = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--rev" && i + 1u64 < argc { rev = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--hash" && i + 1u64 < argc { hash = std.sys.Env.raw_arg(i + 1u64); i = i + 2u64 }
+        else if a == "--allow-callback" && i + 1u64 < argc { cbs.push(std.sys.Env.raw_arg(i + 1u64)); i = i + 2u64 }
+        else if a == "--caps" && i + 1u64 < argc {
+            let cok: bool = true
+            caps_mask = caps_mask | parse_caps_csv(std.sys.Env.raw_arg(i + 1u64), mut cok)
+            if !cok { return fail_msg("add", "invalid --caps value", 1u8) }
+            i = i + 2u64
+        } else if p_starts_with(a, "--caps=") {
+            let cok: bool = true
+            caps_mask = caps_mask | parse_caps_csv(p_sub(a, 7u64, a.len()), mut cok)
+            if !cok { return fail_msg("add", "invalid --caps value", 1u8) }
+            i = i + 1u64
+        } else if spec.len() == 0u64 {
+            spec = a; i = i + 1u64
+        } else {
+            return fail_msg("add", "unexpected argument '${a}'", 1u8)
+        }
+    }
+    if frozen { return fail_msg("add", "cannot run `ferro pkg add` with --frozen", 1u8) }
+    if spec.len() == 0u64 { return fail_msg("add", "missing package spec", 1u8) }
+    if subpath.len() > 0u64 && !pkg_git_path_confined(subpath) {
+        return fail_msg("add", "unsafe --path subdirectory '${subpath}'", 1u8)
+    }
+    if hash.len() > 0u64 && !pkg_pin_hash_ok(hash) {
+        return fail_msg("add", "invalid --hash (expected blake3:<64 lowercase hex>)", 1u8)
+    }
+    let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
+    if !loc.ok { return fail_msg("add", loc.err, 1u8) }
+    let rerr: str = ""
+    let root: PackageManifest = read_root_pkg(loc, false, mut rerr)
+    if rerr.len() > 0u64 { return fail_msg("add", rerr, 1u8) }
+    let dep: DepSpec = dep_empty("")
+    dep.caps_mask = caps_mask
+    dep.allow_ffi = allow_ffi
+    dep.allow_callbacks = p_sort_dedup_strs(cbs)
+    if p_starts_with(spec, "github:") {
+        let gn: GitHubNorm = pkg_normalize_github_git_source(spec, rev, tag, branch)
+        if !gn.ok { return fail_msg("add", gn.err, 1u8) }
+        if gn.rev.len() == 0u64 && gn.tag.len() == 0u64 && gn.branch.len() == 0u64 {
+            return fail_msg("add", "GitHub dependency requires @ref, --tag, --branch, or --rev", 1u8)
+        }
+        dep.src_kind = SRC_GIT
+        dep.url = gn.url
+        dep.rev = gn.rev
+        dep.tag = gn.tag
+        dep.branch = gn.branch
+        dep.hash = hash
+        dep.path = subpath
+        dep.name = if name_ov.len() > 0u64 { name_ov } else if subpath.len() > 0u64 { p_path_basename(subpath) } else { gn.repo }
+    } else if p_starts_with(spec, "https://") || p_starts_with(spec, "file://") || (spec.byte(0u64) == 47u8 && std.sys.Fs.is_dir(p_path_join(spec, ".git"))) {
+        if rev.len() == 0u64 && tag.len() == 0u64 && branch.len() == 0u64 {
+            return fail_msg("add", "Git dependency requires --tag, --branch, or --rev", 1u8)
+        }
+        dep.src_kind = SRC_GIT
+        dep.url = spec
+        dep.rev = rev
+        dep.tag = tag
+        dep.branch = branch
+        dep.hash = hash
+        dep.path = subpath
+        dep.name = if name_ov.len() > 0u64 { name_ov } else if subpath.len() > 0u64 { p_path_basename(subpath) } else { p_path_basename(spec) }
+    } else if p_starts_with(spec, "./") || p_starts_with(spec, "../") || spec.byte(0u64) == 47u8 {
+        dep.src_kind = SRC_PATH
+        dep.path = spec
+        let pm: str = p_path_join(if spec.byte(0u64) == 47u8 { spec } else { p_path_join(loc.pkg_dir, spec) }, "package.ferro")
+        let inferred: str = p_path_basename(spec)
+        if std.sys.Fs.exists(pm) {
+            let pr: ParsePkgResult = parse_package_manifest(std.sys.Fs.read_str(pm))
+            if pr.ok { inferred = pr.pkg.name }
+        }
+        dep.name = if name_ov.len() > 0u64 { name_ov } else { inferred }
+    } else {
+        let at: u64 = p_find_byte(spec, 0u64, 64u8)
+        if at < spec.len() { return fail_msg("add", ".Ferro official packages pin the toolchain release tag (refusing @ref)", 1u8) }
+        dep.src_kind = SRC_FERRO
+        dep.name = if name_ov.len() > 0u64 { name_ov } else { spec }
+    }
+    let nf: str = pkg_name_fault(dep.name)
+    if nf.len() > 0u64 { return fail_msg("add", "invalid package name '${dep.name}': ${nf}", 1u8) }
+    let _ = manifest_upsert_dep(mut root, dep, test_only)
+    if dep.src_kind == SRC_PATH {
+        if !dry_run {
+            if !sys_write_atomic_str(loc.manifest_path, render_package_manifest(root), 420u32) {
+                return fail_msg("add", "failed writing ${loc.manifest_path}", 1u8)
+            }
+        }
+        std.sys.Stdio.write_out("${if dry_run { "would add" } else { "added" }} ${dep.name}\n")
+        return 0u8
+    }
+    let cerr: str = ""
+    let cache: str = pkg_cache_root(mut cerr)
+    if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
+    let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
+    if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: offline, read_only: dry_run && offline, sticky_prior: true, prior: prior }
+    let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
+    if !res.ok { return fail_msg("add", res.err, res.exit_code) }
+    if !dry_run {
+        if !sys_write_atomic_str(loc.manifest_path, render_package_manifest(root), 420u32) {
+            return fail_msg("add", "failed writing ${loc.manifest_path}", 1u8)
+        }
+        if !sys_write_atomic_str(loc.lock_path, render_package_lock(res.lock), 420u32) {
+            return fail_msg("add", "failed writing ${loc.lock_path}", 1u8)
+        }
+    }
+    std.sys.Stdio.write_out("${if dry_run { "would add" } else { "added" }} ${dep.name} (${res.lock.deps.len()} locked)\n")
+    0u8
+}
+
+priv fn cmd_remove(argc: u64) -> u8 {
+    let name: str = ""
+    let test_only: bool = false
+    let dry_run: bool = false
+    let frozen: bool = false
+    let i: u64 = 2u64
+    while i < argc {
+        let a: str = std.sys.Env.raw_arg(i)
+        if a == "--test" { test_only = true }
+        else if a == "--dry-run" { dry_run = true }
+        else if a == "--frozen" { frozen = true }
+        else if name.len() == 0u64 { name = a }
+        i = i + 1u64
+    }
+    if frozen { return fail_msg("remove", "cannot run `ferro pkg remove` with --frozen", 1u8) }
+    if name.len() == 0u64 { return fail_msg("remove", "missing package name", 1u8) }
+    let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
+    if !loc.ok { return fail_msg("remove", loc.err, 1u8) }
+    let rerr: str = ""
+    let root: PackageManifest = read_root_pkg(loc, false, mut rerr)
+    if rerr.len() > 0u64 { return fail_msg("remove", rerr, 1u8) }
+    if !manifest_remove_dep(mut root, name, test_only) {
+        return fail_msg("remove", "dependency '${name}' not found in ${loc.manifest_path}", 1u8)
+    }
+    let pruned: u64 = 0u64
+    root.grants = grants_prune_for_dep(root.grants, name, mut pruned)
+    let ws_file: str = p_path_join(loc.ws_root, "workspace.ferro")
+    let ws_next: str = ""
+    if std.sys.Fs.exists(ws_file) {
+        let wsr: ParseWsResult = parse_workspace_manifest(std.sys.Fs.read_str(ws_file))
+        if wsr.ok {
+            let wp: u64 = 0u64
+            wsr.ws.grants = grants_prune_for_dep(wsr.ws.grants, name, mut wp)
+            if wp > 0u64 { pruned = pruned + wp; ws_next = render_workspace_manifest(wsr.ws) }
+        }
+    }
+    let cerr: str = ""
+    let cache: str = pkg_cache_root(mut cerr)
+    let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
+    if cerr.len() > 0u64 { return fail_msg("remove", cerr, 1u8) }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: true, read_only: dry_run, sticky_prior: true, prior: prior }
+    let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
+    if !dry_run {
+        if !sys_write_atomic_str(loc.manifest_path, render_package_manifest(root), 420u32) {
+            return fail_msg("remove", "failed writing ${loc.manifest_path}", 1u8)
+        }
+        if ws_next.len() > 0u64 { let _ = sys_write_atomic_str(ws_file, ws_next, 420u32) }
+        if res.ok && std.sys.Fs.exists(loc.lock_path) {
+            let _ = sys_write_atomic_str(loc.lock_path, render_package_lock(res.lock), 420u32)
+        }
+    }
+    std.sys.Stdio.write_out("${if dry_run { "would remove" } else { "removed" }} ${name} (pruned ${pruned} grant(s))\n")
+    0u8
+}
+
+priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
+    let cmd_name: str = if is_update { "update" } else if is_fetch { "fetch" } else { "lock" }
+    let offline: bool = false
+    let frozen: bool = false
+    let dry_run: bool = false
+    let target_name: str = ""
+    let i: u64 = 2u64
+    while i < argc {
+        let a: str = std.sys.Env.raw_arg(i)
+        if a == "--offline" { offline = true }
+        else if a == "--frozen" { frozen = true }
+        else if a == "--dry-run" { dry_run = true }
+        else if is_update && target_name.len() == 0u64 { target_name = a }
+        i = i + 1u64
+    }
+    if frozen && (is_update || !is_fetch) {
+        return fail_msg(cmd_name, "cannot run `ferro pkg ${cmd_name}` with --frozen", 1u8)
+    }
+    let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
+    if !loc.ok { return fail_msg(cmd_name, loc.err, 1u8) }
+    let rerr: str = ""
+    let root: PackageManifest = read_root_pkg(loc, true, mut rerr)
+    if rerr.len() > 0u64 { return fail_msg(cmd_name, rerr, 1u8) }
+    let cerr: str = ""
+    let cache: str = pkg_cache_root(mut cerr)
+    if cerr.len() > 0u64 { return fail_msg(cmd_name, cerr, 1u8) }
+    let (had_lock, prior_txt, prior) = read_opt_lock(loc.lock_path, mut cerr)
+    if cerr.len() > 0u64 { return fail_msg(cmd_name, cerr, 1u8) }
+    if frozen && !had_lock {
+        return fail_msg(cmd_name, "package.lock is missing (--frozen requires an existing lockfile)", 1u8)
+    }
+    let eff_prior: PackageLock = prior
+    if is_update && target_name.len() > 0u64 {
+        let keep: Vec<LockedDep> = Vec.new<LockedDep>()
+        let pi: u64 = 0u64
+        while pi < prior.deps.len() {
+            if !(prior.deps[pi].name == target_name) { keep.push(prior.deps[pi]) }
+            pi = pi + 1u64
+        }
+        eff_prior = PackageLock { schema_version: 1u64, root_digest: prior.root_digest, deps: keep }
+    } else if is_update {
+        eff_prior = lock_empty()
+    }
+    let ctx: ResolveCtx = ResolveCtx {
+        cache: cache,
+        offline: offline,
+        read_only: dry_run || (offline && frozen),
+        sticky_prior: is_fetch || (is_update && target_name.len() > 0u64),
+        prior: eff_prior,
+    }
+    if is_fetch && had_lock {
+        let verr: str = pkg_verify_locked_entries(ctx, root, prior)
+        if verr.len() > 0u64 { return fail_msg(cmd_name, verr, 1u8) }
+    }
+    let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
+    if !res.ok { return fail_msg(cmd_name, res.err, res.exit_code) }
+    let next_txt: str = render_package_lock(res.lock)
+    if frozen && !(next_txt == prior_txt) {
+        return fail_msg(cmd_name, "package.lock is out of date (--frozen refused to rewrite it)", 1u8)
+    }
+    if is_fetch && had_lock && !(next_txt == prior_txt) {
+        let mdesc: str = if loc.manifest_path.len() == 0u64 { "workspace manifests" } else { "package.ferro" }
+        return fail_msg(cmd_name, "package.lock is out of date with ${mdesc}; run `ferro pkg lock`", 1u8)
+    }
+    if !dry_run && !frozen && (!is_fetch || !had_lock) {
+        if !sys_write_atomic_str(loc.lock_path, next_txt, 420u32) {
+            return fail_msg(cmd_name, "failed writing ${loc.lock_path}", 1u8)
+        }
+    }
+    std.sys.Stdio.write_out("${cmd_name}: ${res.lock.deps.len()} package(s) verified\n")
+    0u8
+}
+
+priv fn cmd_why(argc: u64) -> u8 {
+    if argc < 3u64 { return fail_msg("why", "missing package name", 1u8) }
+    let name: str = std.sys.Env.raw_arg(2u64)
+    let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
+    if !loc.ok { return fail_msg("why", loc.err, 1u8) }
+    let rerr: str = ""
+    let root: PackageManifest = read_root_pkg(loc, true, mut rerr)
+    if rerr.len() > 0u64 { return fail_msg("why", rerr, 1u8) }
+    let (_, _, lock) = read_opt_lock(loc.lock_path, mut rerr)
+    if rerr.len() > 0u64 { return fail_msg("why", rerr, 1u8) }
+    let paths: Vec<str> = pkg_find_why_paths(lock, root, name)
+    if paths.len() == 0u64 {
+        return fail_msg("why", "package '${name}' is not in the dependency graph", 1u8)
+    }
+    let i: u64 = 0u64
+    while i < paths.len() {
+        std.sys.Stdio.write_out("${paths[i]}\n")
+        i = i + 1u64
+    }
+    0u8
+}
+
+priv fn cmd_info(argc: u64) -> u8 {
+    if argc < 3u64 { return fail_msg("info", "missing package name", 1u8) }
+    let name: str = std.sys.Env.raw_arg(2u64)
+    let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
+    if !loc.ok { return fail_msg("info", loc.err, 1u8) }
+    let err: str = ""
+    let (had_lock, _, lock) = read_opt_lock(loc.lock_path, mut err)
+    if err.len() > 0u64 { return fail_msg("info", err, 1u8) }
+    if had_lock {
+        let i: u64 = 0u64
+        while i < lock.deps.len() {
+            let d: LockedDep = lock.deps[i]
+            if d.name == name {
+                std.sys.Stdio.write_out("name: ${d.name}\n")
+                if d.version.len() > 0u64 { std.sys.Stdio.write_out("version: ${d.version}\n") }
+                if d.url.len() > 0u64 { std.sys.Stdio.write_out("url: ${d.url}\n") }
+                if d.path.len() > 0u64 { std.sys.Stdio.write_out("path: ${d.path}\n") }
+                if d.commit.len() > 0u64 { std.sys.Stdio.write_out("commit: ${d.commit}\n") }
+                std.sys.Stdio.write_out("hash: ${d.hash}\n")
+                std.sys.Stdio.write_out("caps: ${cap_mask_to_bracket(d.caps_mask)}\n")
+                if d.allow_ffi { std.sys.Stdio.write_out("allow_ffi: true\n") }
+                if d.deps.len() > 0u64 { std.sys.Stdio.write_out("deps: ${p_join(d.deps, ", ")}\n") }
+                return 0u8
+            }
+            i = i + 1u64
+        }
+    }
+    let members: Vec<LocalMember> = load_workspace_members(loc.ws_root)
+    let mi: u64 = 0u64
+    while mi < members.len() {
+        let m: LocalMember = members[mi]
+        if m.name == name {
+            std.sys.Stdio.write_out("name: ${m.name} (workspace)\n")
+            std.sys.Stdio.write_out("path: ${m.rel_dir}\n")
+            if m.manifest.version.len() > 0u64 { std.sys.Stdio.write_out("version: ${m.manifest.version}\n") }
+            if m.manifest.has_caps { std.sys.Stdio.write_out("caps: ${cap_mask_to_bracket(m.manifest.caps_mask)}\n") }
+            return 0u8
+        }
+        mi = mi + 1u64
+    }
+    fail_msg("info", "package '${name}' not found in package.lock or workspace", 1u8)
+}
+
+pub fn main() -> u8 {
+    let _ = umask(63u32)
+    let argc: u64 = std.sys.Env.raw_argc()
+    if argc < 2u64 { print_help(); return 0u8 }
+    let cmd: str = std.sys.Env.raw_arg(1u64)
+    if cmd == "--help" || cmd == "-h" || cmd == "help" { print_help(); return 0u8 }
+    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.4.2\n"); return 0u8 }
+    if cmd == "add" { return cmd_add(argc) }
+    if cmd == "remove" { return cmd_remove(argc) }
+    if cmd == "update" { return cmd_lock_or_fetch(false, true, argc) }
+    if cmd == "lock" { return cmd_lock_or_fetch(false, false, argc) }
+    if cmd == "fetch" { return cmd_lock_or_fetch(true, false, argc) }
+    if cmd == "why" { return cmd_why(argc) }
+    if cmd == "info" { return cmd_info(argc) }
+    fail_msg(cmd, "unknown subcommand '${cmd}'", 1u8)
+}

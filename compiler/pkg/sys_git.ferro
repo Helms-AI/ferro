@@ -1,0 +1,1363 @@
+// Hardened POSIX libc & shell-free Git mirror/export runtime for `ferro-pkg`.
+// Zero C wrapper files, zero shell interpolation: uses direct extern libc FFI (`open`, `flock`,
+// `lstat`, `fstat`, `fchmod`, `pipe`, `fork`, `dup2`, `execve`, `waitpid`) with isolated env,
+// HTTPS-only transport, zero hooks/submodules/symlinks, and real BLAKE3 tree sealing.
+namespace ferro.pkg;
+
+@link_name("open")
+extern fn libc_open(path: Ptr, flags: i32, mode: u32) -> i32
+extern fn close(fd: i32) -> i32
+extern fn read(fd: i32, buf: Ptr, n: u64) -> i64
+extern fn write(fd: i32, buf: Ptr, n: u64) -> i64
+extern fn lseek(fd: i32, off: i64, whence: i32) -> i64
+extern fn flock(fd: i32, op: i32) -> i32
+extern fn fchmod(fd: i32, mode: u32) -> i32
+extern fn chmod(path: Ptr, mode: u32) -> i32
+extern fn umask(mask: u32) -> u32
+extern fn rename(oldp: Ptr, newp: Ptr) -> i32
+extern fn unlink(path: Ptr) -> i32
+extern fn rmdir(path: Ptr) -> i32
+extern fn mkdir(path: Ptr, mode: u32) -> i32
+extern fn lstat(path: Ptr, buf: Ptr) -> i32
+extern fn fstat(fd: i32, buf: Ptr) -> i32
+extern fn realpath(path: Ptr, resolved: Ptr) -> Ptr
+extern fn mkdtemp(tmpl: Ptr) -> Ptr
+extern fn fork() -> i32
+extern fn dup2(oldfd: i32, newfd: i32) -> i32
+extern fn execve(path: Ptr, argv: Ptr, envp: Ptr) -> i32
+extern fn waitpid(pid: i32, status: Ptr, opts: i32) -> i32
+extern fn _exit(code: i32)
+extern fn strdup(s: Ptr) -> Ptr
+extern fn free(p: Ptr)
+extern fn calloc(cnt: u64, sz: u64) -> Ptr
+extern fn memcpy(dst: Ptr, src: Ptr, n: u64) -> Ptr
+extern fn chdir(path: Ptr) -> i32
+extern fn getpid() -> i32
+extern fn symlink(target: Ptr, linkpath: Ptr) -> i32
+
+pub fn is_linux_host() -> bool {
+    std.sys.Fs.exists("/proc/self/stat")
+}
+
+pub fn is_linux_x64_host() -> bool {
+    is_linux_host() && (std.sys.Fs.exists("/lib64/ld-linux-x86-64.so.2") || std.sys.Fs.exists("/lib/x86_64-linux-gnu/libc.so.6"))
+}
+
+pub fn flag_o_rdonly() -> i32 { 0i32 }
+pub fn flag_o_wronly() -> i32 { 1i32 }
+pub fn flag_o_rdwr() -> i32 { 2i32 }
+pub fn flag_o_creat() -> i32 { if is_linux_host() { 64i32 } else { 512i32 } }
+pub fn flag_o_excl() -> i32 { if is_linux_host() { 128i32 } else { 2048i32 } }
+pub fn flag_o_nonblock() -> i32 { if is_linux_host() { 2048i32 } else { 4i32 } }
+pub fn flag_o_nofollow() -> i32 {
+    if is_linux_x64_host() { return 131072i32 }
+    if is_linux_host() { return 65536i32 }
+    256i32
+}
+
+pub const FLOCK_SH: i32 = 1i32
+pub const FLOCK_EX: i32 = 2i32
+pub const FLOCK_NB: i32 = 4i32
+pub const FLOCK_UN: i32 = 8i32
+
+pub const STAT_UNKNOWN: u8 = 0u8
+pub const STAT_FILE: u8 = 1u8
+pub const STAT_DIR: u8 = 2u8
+pub const STAT_SYMLINK: u8 = 3u8
+pub const STAT_OTHER: u8 = 4u8
+
+pub struct StatInfo {
+    pub exists: bool,
+    pub kind: u8,
+    pub mode: u32,
+}
+
+priv fn alloc_zero_bytes(n: u64) -> Bytes {
+    let b: Bytes = Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n { b.push_byte(0u8); i = i + 1u64 }
+    b
+}
+
+priv fn stat_mode_from_buf(buf: Bytes) -> u32 {
+    if is_linux_x64_host() {
+        return buf.byte(24u64).to_u32()
+            | (buf.byte(25u64).to_u32() << 8u32)
+            | (buf.byte(26u64).to_u32() << 16u32)
+            | (buf.byte(27u64).to_u32() << 24u32)
+    }
+    if is_linux_host() {
+        return buf.byte(16u64).to_u32()
+            | (buf.byte(17u64).to_u32() << 8u32)
+            | (buf.byte(18u64).to_u32() << 16u32)
+            | (buf.byte(19u64).to_u32() << 24u32)
+    }
+    // macOS arm64 struct stat: st_mode is uint16_t at offset 4.
+    buf.byte(4u64).to_u32() | (buf.byte(5u64).to_u32() << 8u32)
+}
+
+priv fn stat_kind_from_mode(mode: u32) -> u8 {
+    let ft: u32 = mode & 61440u32
+    if ft == 32768u32 { return STAT_FILE }
+    if ft == 16384u32 { return STAT_DIR }
+    if ft == 40960u32 { return STAT_SYMLINK }
+    STAT_OTHER
+}
+
+pub fn sys_lstat(path: str) -> StatInfo {
+    let buf: Bytes = alloc_zero_bytes(256u64)
+    let rc: i32 = lstat(path.as_cstr(), buf.as_cstr())
+    if rc != 0i32 { return StatInfo { exists: false, kind: STAT_UNKNOWN, mode: 0u32 } }
+    let mode: u32 = stat_mode_from_buf(buf)
+    StatInfo { exists: true, kind: stat_kind_from_mode(mode), mode: mode & 4095u32 }
+}
+
+pub fn sys_fstat(fd: i32) -> StatInfo {
+    let buf: Bytes = alloc_zero_bytes(256u64)
+    let rc: i32 = fstat(fd, buf.as_cstr())
+    if rc != 0i32 { return StatInfo { exists: false, kind: STAT_UNKNOWN, mode: 0u32 } }
+    let mode: u32 = stat_mode_from_buf(buf)
+    StatInfo { exists: true, kind: stat_kind_from_mode(mode), mode: mode & 4095u32 }
+}
+
+pub fn sys_realpath(path: str) -> str {
+    let out: Bytes = alloc_zero_bytes(4096u64)
+    let p: Ptr = realpath(path.as_cstr(), out.as_cstr())
+    if p.is_null() { return "" }
+    Ptr.to_str(p)
+}
+
+pub fn sys_mkdir_all(path: str, mode: u32) -> bool {
+    if path.len() == 0u64 { return false }
+    let cur: str = ""
+    let i: u64 = 0u64
+    if path.byte(0u64) == 47u8 { cur.push("/"); i = 1u64 }
+    let n: u64 = path.len()
+    while i <= n {
+        let j: u64 = p_find_byte(path, i, 47u8)
+        let seg: str = p_sub(path, i, j)
+        if seg.len() > 0u64 {
+            cur = p_path_join(cur, seg)
+            let st: StatInfo = sys_lstat(cur)
+            if !st.exists {
+                let rc: i32 = mkdir(cur.as_cstr(), mode)
+                if rc != 0i32 {
+                    let st2: StatInfo = sys_lstat(cur)
+                    if !st2.exists || st2.kind != STAT_DIR { return false }
+                }
+            }
+        }
+        if j >= n { break }
+        i = j + 1u64
+    }
+    true
+}
+
+pub fn sys_mkdtemp(parent: str, prefix: str) -> str {
+    let tmpl: str = p_path_join(parent, "${prefix}-XXXXXX")
+    let buf: Bytes = std.bytes.from_str(tmpl)
+    buf.push_byte(0u8)
+    let p: Ptr = mkdtemp(buf.as_cstr())
+    if p.is_null() { return "" }
+    Ptr.to_str(p)
+}
+
+pub fn sys_remove_tree(path: str) {
+    if path.len() == 0u64 { return }
+    let st: StatInfo = sys_lstat(path)
+    if !st.exists { return }
+    if st.kind == STAT_DIR {
+        let _ = chmod(path.as_cstr(), 448u32)
+        let listing: str = std.sys.Fs.list_dir(path)
+        let entries: Vec<str> = p_split(listing, 10u8)
+        let i: u64 = 0u64
+        while i < entries.len() {
+            let name: str = entries[i]
+            if name.len() > 0u64 {
+                sys_remove_tree(p_path_join(path, name))
+            }
+            i = i + 1u64
+        }
+        let _ = rmdir(path.as_cstr())
+    } else {
+        let _ = unlink(path.as_cstr())
+    }
+}
+
+pub fn sys_write_file_bytes(path: str, data: [u8], mode: u32) -> bool {
+    let _ = unlink(path.as_cstr())
+    let fl: i32 = flag_o_wronly() | flag_o_creat() | flag_o_excl() | flag_o_nofollow()
+    let fd: i32 = libc_open(path.as_cstr(), fl, mode)
+    if fd < 0i32 { return false }
+    let _ = fchmod(fd, mode)
+    let ok: bool = true
+    let off: u64 = 0u64
+    let n: u64 = data.len()
+    let chunk: Bytes = Bytes.with_capacity(65536u64)
+    while off < n {
+        let take: u64 = if n - off < 65536u64 { n - off } else { 65536u64 }
+        let buf: Bytes = Bytes.with_capacity(take)
+        let k: u64 = 0u64
+        while k < take { buf.push_byte(data[off + k]); k = k + 1u64 }
+        let w: i64 = write(fd, buf.as_cstr(), take)
+        if w <= 0i64 { ok = false; break }
+        off = off + w.to_u64()
+    }
+    let _ = chunk
+    if close(fd) != 0i32 { ok = false }
+    ok
+}
+
+pub fn sys_write_atomic_str(path: str, content: str, mode: u32) -> bool {
+    let parent: str = p_path_parent(path)
+    if parent.len() == 0u64 { parent = "." }
+    let tmp: str = "${parent}/.tmp-${getpid()}-${std.perf.now_ns()}"
+    let bs: Bytes = std.bytes.from_str(content)
+    if !sys_write_file_bytes(tmp, bs.view_of(), mode) {
+        let _ = unlink(tmp.as_cstr())
+        return false
+    }
+    if rename(tmp.as_cstr(), path.as_cstr()) != 0i32 {
+        let _ = unlink(tmp.as_cstr())
+        return false
+    }
+    true
+}
+
+pub fn sys_read_all_fd(fd: i32, max_bytes: u64) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(4096u64)
+    let tmp: Bytes = alloc_zero_bytes(16384u64)
+    loop {
+        let got: i64 = read(fd, tmp.as_cstr(), 16384u64)
+        if got <= 0i64 { break }
+        let g: u64 = got.to_u64()
+        if out.len() + g > max_bytes { break }
+        let i: u64 = 0u64
+        while i < g { out.push_byte(tmp.byte(i)); i = i + 1u64 }
+    }
+    out
+}
+
+pub fn sys_read_file_bytes(path: str, max_bytes: u64) -> Bytes {
+    let fd: i32 = libc_open(path.as_cstr(), flag_o_rdonly() | flag_o_nofollow(), 0u32)
+    if fd < 0i32 { return Bytes.new() }
+    let st: StatInfo = sys_fstat(fd)
+    if !st.exists || st.kind != STAT_FILE {
+        let _ = close(fd)
+        return Bytes.new()
+    }
+    let out: Bytes = sys_read_all_fd(fd, max_bytes)
+    let _ = close(fd)
+    out
+}
+
+pub fn sys_read_file_str_strict(path: str, mut ok: bool) -> str {
+    let fd: i32 = libc_open(path.as_cstr(), flag_o_rdonly() | flag_o_nofollow(), 0u32)
+    if fd < 0i32 { ok = false; return "" }
+    let st: StatInfo = sys_fstat(fd)
+    if !st.exists || st.kind != STAT_FILE {
+        let _ = close(fd)
+        ok = false
+        return ""
+    }
+    let bs: Bytes = sys_read_all_fd(fd, 16777216u64)
+    let _ = close(fd)
+    ok = true
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < bs.len() { out.push_byte(bs.byte(i)); i = i + 1u64 }
+    out
+}
+
+pub fn sys_make_temp_anon_fd() -> i32 {
+    let base: str = std.sys.Env.var("TMPDIR")
+    if base.len() == 0u64 { base = "/tmp" }
+    let p: str = p_path_join(base, ".ferro-pkg-${getpid()}-${std.perf.now_ns()}")
+    let fl: i32 = flag_o_rdwr() | flag_o_creat() | flag_o_excl() | flag_o_nofollow()
+    let fd: i32 = libc_open(p.as_cstr(), fl, 384u32)
+    if fd < 0i32 { return -1i32 }
+    let _ = fchmod(fd, 384u32)
+    let _ = unlink(p.as_cstr())
+    fd
+}
+
+priv fn push_ptr_le(mut buf: Bytes, v: u64) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        buf.push_byte(((v >> (i * 8u64)) & 0xffu64).to_u8())
+        i = i + 1u64
+    }
+}
+
+priv fn build_c_str_array(items: Vec<str>, mut owned: Vec<Ptr>) -> Bytes {
+    let arr: Bytes = Bytes.with_capacity((items.len() + 1u64) * 8u64)
+    let i: u64 = 0u64
+    while i < items.len() {
+        let dup: Ptr = strdup(items[i].as_cstr())
+        owned.push(dup)
+        push_ptr_le(mut arr, dup.to_u64())
+        i = i + 1u64
+    }
+    push_ptr_le(mut arr, 0u64)
+    arr
+}
+
+priv fn free_ptr_vec(ptrs: Vec<Ptr>) {
+    let i: u64 = 0u64
+    while i < ptrs.len() {
+        if !ptrs[i].is_null() { free(ptrs[i]) }
+        i = i + 1u64
+    }
+}
+
+pub struct ExecResult {
+    pub ok: bool,
+    pub exit_code: i32,
+    pub stdout_bytes: Bytes,
+    pub stderr_str: str,
+}
+
+// Shell-free subprocess runner using unlinked anonymous temp fds (zero deadlock, zero shell).
+pub fn sys_exec_raw(exe: str, args: Vec<str>, env: Vec<str>, stdin_bytes: [u8], cwd: str) -> ExecResult {
+    let _ = umask(63u32)
+    let in_fd: i32 = sys_make_temp_anon_fd()
+    let out_fd: i32 = sys_make_temp_anon_fd()
+    let err_fd: i32 = sys_make_temp_anon_fd()
+    if in_fd < 0i32 || out_fd < 0i32 || err_fd < 0i32 {
+        if in_fd >= 0i32 { let _ = close(in_fd) }
+        if out_fd >= 0i32 { let _ = close(out_fd) }
+        if err_fd >= 0i32 { let _ = close(err_fd) }
+        return ExecResult { ok: false, exit_code: -1i32, stdout_bytes: Bytes.new(), stderr_str: "failed creating temp stdio fds" }
+    }
+    if stdin_bytes.len() > 0u64 {
+        let off: u64 = 0u64
+        while off < stdin_bytes.len() {
+            let take: u64 = if stdin_bytes.len() - off < 65536u64 { stdin_bytes.len() - off } else { 65536u64 }
+            let buf: Bytes = Bytes.with_capacity(take)
+            let k: u64 = 0u64
+            while k < take { buf.push_byte(stdin_bytes[off + k]); k = k + 1u64 }
+            let w: i64 = write(in_fd, buf.as_cstr(), take)
+            if w <= 0i64 { break }
+            off = off + w.to_u64()
+        }
+        let _ = lseek(in_fd, 0i64, 0i32)
+    }
+    let full_args: Vec<str> = Vec.new<str>()
+    full_args.push(exe)
+    let ai: u64 = 0u64
+    while ai < args.len() { full_args.push(args[ai]); ai = ai + 1u64 }
+    let owned: Vec<Ptr> = Vec.new<Ptr>()
+    let argv_buf: Bytes = build_c_str_array(full_args, mut owned)
+    let envp_buf: Bytes = build_c_str_array(env, mut owned)
+    let pid: i32 = fork()
+    if pid < 0i32 {
+        free_ptr_vec(owned)
+        let _ = close(in_fd); let _ = close(out_fd); let _ = close(err_fd)
+        return ExecResult { ok: false, exit_code: -1i32, stdout_bytes: Bytes.new(), stderr_str: "fork failed" }
+    }
+    if pid == 0i32 {
+        let _ = dup2(in_fd, 0i32)
+        let _ = dup2(out_fd, 1i32)
+        let _ = dup2(err_fd, 2i32)
+        let _ = close(in_fd); let _ = close(out_fd); let _ = close(err_fd)
+        if cwd.len() > 0u64 {
+            if chdir(cwd.as_cstr()) != 0i32 { _exit(126i32) }
+        }
+        let _ = execve(exe.as_cstr(), argv_buf.as_cstr(), envp_buf.as_cstr())
+        _exit(127i32)
+    }
+    free_ptr_vec(owned)
+    let _ = close(in_fd)
+    let status_buf: Bytes = alloc_zero_bytes(8u64)
+    let _ = waitpid(pid, status_buf.as_cstr(), 0i32)
+    let raw_st: i32 = status_buf.byte(0u64).to_i32() | (status_buf.byte(1u64).to_i32() << 8i32)
+    let sig: i32 = raw_st & 127i32
+    let code: i32 = if sig != 0i32 { 128i32 + sig } else { (raw_st >> 8i32) & 255i32 }
+    let _ = lseek(out_fd, 0i64, 0i32)
+    let _ = lseek(err_fd, 0i64, 0i32)
+    let out_b: Bytes = sys_read_all_fd(out_fd, 268435456u64)
+    let err_b: Bytes = sys_read_all_fd(err_fd, 1048576u64)
+    let _ = close(out_fd)
+    let _ = close(err_fd)
+    let err_s: str = ""
+    let ei: u64 = 0u64
+    while ei < err_b.len() { err_s.push_byte(err_b.byte(ei)); ei = ei + 1u64 }
+    ExecResult { ok: code == 0i32, exit_code: code, stdout_bytes: out_b, stderr_str: err_s }
+}
+
+pub fn bytes_to_str_raw(b: Bytes) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < b.len() { out.push_byte(b.byte(i)); i = i + 1u64 }
+    out
+}
+
+// ── Git executable lookup & hardened isolated environment ────────────────────────────────────
+pub fn pkg_git_exe(mut err: str) -> str {
+    let ov: str = p_trim(std.sys.Env.var("FERRO_GIT"))
+    if ov.len() > 0u64 {
+        if ov.byte(0u64) != 47u8 { err = "FERRO_GIT must be an absolute path"; return "" }
+        let st: StatInfo = sys_lstat(ov)
+        if !st.exists || st.kind == STAT_DIR { err = "FERRO_GIT is not an executable file: ${ov}"; return "" }
+        return ov
+    }
+    let defs: Vec<str> = Vec.new<str>()
+    defs.push("/usr/bin/git")
+    defs.push("/opt/homebrew/bin/git")
+    defs.push("/usr/local/bin/git")
+    let i: u64 = 0u64
+    while i < defs.len() {
+        let st: StatInfo = sys_lstat(defs[i])
+        if st.exists && st.kind != STAT_DIR { return defs[i] }
+        i = i + 1u64
+    }
+    let path_env: str = std.sys.Env.var("PATH")
+    let dirs: Vec<str> = p_split(path_env, 58u8)
+    let di: u64 = 0u64
+    while di < dirs.len() {
+        let d: str = dirs[di]
+        if d.len() > 0u64 && d.byte(0u64) == 47u8 {
+            let cand: str = p_path_join(d, "git")
+            let st: StatInfo = sys_lstat(cand)
+            if st.exists && st.kind != STAT_DIR { return cand }
+        }
+        di = di + 1u64
+    }
+    err = "git executable not found (set FERRO_GIT to an absolute path)"
+    ""
+}
+
+priv fn push_env_if_set(mut env: Vec<str>, key: str) {
+    let v: str = std.sys.Env.var(key)
+    if v.len() > 0u64 { env.push("${key}=${v}") }
+}
+
+pub fn pkg_git_isolated_env() -> Vec<str> {
+    let env: Vec<str> = Vec.new<str>()
+    push_env_if_set(mut env, "PATH")
+    push_env_if_set(mut env, "HOME")
+    push_env_if_set(mut env, "USER")
+    push_env_if_set(mut env, "LOGNAME")
+    push_env_if_set(mut env, "TMPDIR")
+    push_env_if_set(mut env, "XDG_CONFIG_HOME")
+    push_env_if_set(mut env, "XDG_DATA_HOME")
+    push_env_if_set(mut env, "GH_TOKEN")
+    push_env_if_set(mut env, "GITHUB_TOKEN")
+    push_env_if_set(mut env, "GH_CONFIG_DIR")
+    push_env_if_set(mut env, "HTTPS_PROXY")
+    push_env_if_set(mut env, "https_proxy")
+    push_env_if_set(mut env, "HTTP_PROXY")
+    push_env_if_set(mut env, "http_proxy")
+    push_env_if_set(mut env, "NO_PROXY")
+    push_env_if_set(mut env, "no_proxy")
+    push_env_if_set(mut env, "SSL_CERT_FILE")
+    push_env_if_set(mut env, "SSL_CERT_DIR")
+    push_env_if_set(mut env, "GIT_SSL_CAINFO")
+    push_env_if_set(mut env, "GIT_SSL_CAPATH")
+    push_env_if_set(mut env, "LANG")
+    push_env_if_set(mut env, "LC_ALL")
+    env.push("GIT_CONFIG_NOSYSTEM=1")
+    env.push("GIT_CONFIG_GLOBAL=/dev/null")
+    env.push("GIT_TERMINAL_PROMPT=0")
+    env.push("GIT_NO_LAZY_FETCH=1")
+    env.push("GIT_NO_REPLACE_OBJECTS=1")
+    env
+}
+
+pub const PROTO_NONE: u8 = 0u8
+pub const PROTO_HTTPS: u8 = 1u8
+pub const PROTO_FILE: u8 = 2u8
+
+pub fn pkg_git_hardened_args(extra: Vec<str>, proto: u8) -> Vec<str> {
+    let a: Vec<str> = Vec.new<str>()
+    a.push("-c"); a.push("core.hooksPath=/dev/null")
+    a.push("-c"); a.push("core.attributesFile=/dev/null")
+    a.push("-c"); a.push("core.fsmonitor=false")
+    a.push("-c"); a.push("core.symlinks=false")
+    a.push("-c"); a.push("core.autocrlf=false")
+    a.push("-c"); a.push("core.eol=lf")
+    a.push("-c"); a.push("core.sshCommand=false")
+    a.push("-c"); a.push("submodule.recurse=false")
+    a.push("-c"); a.push("credential.interactive=never")
+    a.push("-c"); a.push("credential.helper=")
+    a.push("-c"); a.push("clone.defaultRemoteName=origin")
+    a.push("-c"); a.push("init.templateDir=")
+    a.push("-c"); a.push("gc.auto=0")
+    a.push("-c"); a.push("filter.lfs.clean=")
+    a.push("-c"); a.push("filter.lfs.smudge=")
+    a.push("-c"); a.push("filter.lfs.process=")
+    a.push("-c"); a.push("filter.lfs.required=false")
+    a.push("-c"); a.push("http.followRedirects=false")
+    a.push("-c"); a.push("protocol.allow=never")
+    a.push("-c"); a.push(if proto == PROTO_HTTPS { "protocol.https.allow=always" } else { "protocol.https.allow=never" })
+    a.push("-c"); a.push("protocol.http.allow=never")
+    a.push("-c"); a.push(if proto == PROTO_FILE { "protocol.file.allow=always" } else { "protocol.file.allow=never" })
+    a.push("-c"); a.push("protocol.ssh.allow=never")
+    a.push("-c"); a.push("protocol.git.allow=never")
+    a.push("-c"); a.push("protocol.ext.allow=never")
+    let i: u64 = 0u64
+    while i < extra.len() { a.push(extra[i]); i = i + 1u64 }
+    a
+}
+
+pub fn pkg_cache_git_raw(args: Vec<str>, proto: u8, stdin_bytes: [u8], mut err: str) -> ExecResult {
+    let exe: str = pkg_git_exe(mut err)
+    if exe.len() == 0u64 {
+        return ExecResult { ok: false, exit_code: -1i32, stdout_bytes: Bytes.new(), stderr_str: err }
+    }
+    let hargs: Vec<str> = pkg_git_hardened_args(args, proto)
+    let env: Vec<str> = pkg_git_isolated_env()
+    let res: ExecResult = sys_exec_raw(exe, hargs, env, stdin_bytes, "")
+    if !res.ok { err = "${exe}: ${p_trim(res.stderr_str)}" }
+    res
+}
+
+pub fn pkg_cache_git(args: Vec<str>, proto: u8, mut err: str) -> str {
+    let empty: Bytes = Bytes.new()
+    let res: ExecResult = pkg_cache_git_raw(args, proto, empty.view_of(), mut err)
+    if !res.ok { return "" }
+    p_trim(bytes_to_str_raw(res.stdout_bytes))
+}
+
+// ── Cache directories, flock mirror locks & receipts ─────────────────────────────────────────
+pub fn pkg_allow_local() -> bool { std.sys.Env.var("FERRO_PKG_ALLOW_LOCAL") == "1" }
+
+pub fn pkg_official_repo_url() -> str {
+    let ov: str = p_trim(std.sys.Env.var("FERRO_PKG_OFFICIAL_REPO"))
+    if ov.len() > 0u64 { return ov }
+    official_repo_url()
+}
+
+pub fn pkg_fetch_url(url: str) -> str {
+    if pkg_is_official_url(url) { return pkg_official_repo_url() }
+    url
+}
+
+pub fn pkg_cache_root(mut err: str) -> str {
+    let ov: str = p_trim(std.sys.Env.var("FERRO_PKG_CACHE"))
+    if ov.len() > 0u64 {
+        if ov.byte(0u64) != 47u8 {
+            err = "FERRO_PKG_CACHE must be an absolute path"
+            return ""
+        }
+        return p_trim_trailing_seps(ov)
+    }
+    let xdg: str = p_trim(std.sys.Env.var("XDG_CACHE_HOME"))
+    if xdg.len() > 0u64 && xdg.byte(0u64) == 47u8 {
+        return p_path_join(p_trim_trailing_seps(xdg), "ferro/v1/pkgs")
+    }
+    let home: str = p_trim(std.sys.Env.var("HOME"))
+    if home.len() > 0u64 && home.byte(0u64) == 47u8 {
+        return p_path_join(p_trim_trailing_seps(home), ".cache/ferro/v1/pkgs")
+    }
+    err = "cannot locate package cache (set FERRO_PKG_CACHE or HOME)"
+    ""
+}
+
+pub fn pkg_git_cache_dir(cache: str) -> str { p_path_join(cache, "git") }
+pub fn pkg_git_mirror_key(url: str) -> str { blake3_derive_hex("ferro.pkg.git-mirror.v1", url) }
+pub fn pkg_git_mirror_dir(cache: str, url: str) -> str { p_path_join(pkg_git_cache_dir(cache), "${pkg_git_mirror_key(url)}.git") }
+pub fn pkg_git_mirror_lock(cache: str, url: str) -> str { p_path_join(pkg_git_cache_dir(cache), "${pkg_git_mirror_key(url)}.lock") }
+
+pub fn pkg_lock_acquire(lock_path: str, mode: i32, create: bool, mut err: str) -> i32 {
+    let ro_fd: i32 = libc_open(lock_path.as_cstr(), flag_o_rdonly() | flag_o_nonblock() | flag_o_nofollow(), 0u32)
+    let fd: i32 = ro_fd
+    if fd < 0i32 {
+        if !create { return -1i32 }
+        let fl: i32 = flag_o_rdwr() | flag_o_creat() | flag_o_nofollow()
+        fd = libc_open(lock_path.as_cstr(), fl, 384u32)
+        if fd < 0i32 { err = "cannot open Git mirror lock: ${lock_path}"; return -1i32 }
+        let _ = fchmod(fd, 384u32)
+    }
+    let st: StatInfo = sys_fstat(fd)
+    if !st.exists || st.kind != STAT_FILE {
+        let _ = close(fd)
+        err = "Git mirror lock is not a regular file: ${lock_path}"
+        return -1i32
+    }
+    if flock(fd, mode) != 0i32 {
+        let _ = close(fd)
+        err = "cannot lock Git mirror: ${lock_path}"
+        return -1i32
+    }
+    fd
+}
+
+pub fn pkg_lock_release(fd: i32) {
+    if fd >= 0i32 {
+        let _ = flock(fd, FLOCK_UN)
+        let _ = close(fd)
+    }
+}
+
+pub fn pkg_git_mirror_ready(mirror: str, mut err: str) -> bool {
+    let clean: str = p_trim_trailing_seps(mirror)
+    let st: StatInfo = sys_lstat(clean)
+    if !st.exists { return false }
+    if st.kind == STAT_SYMLINK { err = "refusing symlinked Git mirror: ${clean}"; return false }
+    if st.kind != STAT_DIR { err = "Git mirror path is not a directory: ${clean}"; return false }
+    let head: str = p_path_join(clean, "HEAD")
+    let hst: StatInfo = sys_lstat(head)
+    if !hst.exists || hst.kind == STAT_SYMLINK || hst.kind != STAT_FILE {
+        err = "Git mirror directory is incomplete or unsafe: ${clean}"
+        return false
+    }
+    true
+}
+
+pub fn pkg_git_url_proto(url: str, allow_local: bool, mut err: str) -> u8 {
+    if !pkg_arg_ok(url) { err = "unsafe or missing Git URL"; return 255u8 }
+    let local_ok: bool = allow_local || pkg_allow_local()
+    if !pkg_url_ok(url, local_ok) { err = "unsafe or disallowed Git URL: ${url}"; return 255u8 }
+    if local_ok && pkg_local_target(url) { PROTO_FILE } else { PROTO_HTTPS }
+}
+
+pub fn pkg_git_ensure_root(cache: str, create: bool, mut err: str) -> bool {
+    let git_root: str = pkg_git_cache_dir(cache)
+    if !create {
+        let st: StatInfo = sys_lstat(git_root)
+        if st.exists && st.kind == STAT_SYMLINK { err = "refusing symlinked Git cache directory: ${git_root}"; return false }
+        if st.exists && st.kind != STAT_DIR { err = "Git cache path is not a directory: ${git_root}"; return false }
+        return true
+    }
+    if !sys_mkdir_all(git_root, 448u32) {
+        err = "cannot create Git cache directory: ${git_root}"
+        return false
+    }
+    let st: StatInfo = sys_lstat(git_root)
+    if !st.exists || st.kind == STAT_SYMLINK || st.kind != STAT_DIR {
+        err = "refusing unsafe Git cache directory: ${git_root}"
+        return false
+    }
+    true
+}
+
+pub fn pkg_git_ensure_mirror(cache: str, url: str, offline: bool, read_only: bool, allow_local: bool, mut err: str) -> str {
+    let proto: u8 = pkg_git_url_proto(url, allow_local, mut err)
+    if proto == 255u8 { return "" }
+    let mirror: str = pkg_git_mirror_dir(cache, url)
+    if offline {
+        if !pkg_git_ensure_root(cache, false, mut err) { return "" }
+        let lerr: str = ""
+        let lfd: i32 = pkg_lock_acquire(pkg_git_mirror_lock(cache, url), FLOCK_SH, !read_only, mut lerr)
+        if lerr.len() > 0u64 { err = lerr; return "" }
+        let ready: bool = pkg_git_mirror_ready(mirror, mut err)
+        pkg_lock_release(lfd)
+        if err.len() > 0u64 { return "" }
+        if !ready { err = "Git mirror unavailable offline for ${url}"; return "" }
+        return mirror
+    }
+    if read_only { err = "cannot clone Git mirror in read-only mode"; return "" }
+    if !pkg_git_ensure_root(cache, true, mut err) { return "" }
+    let lfd: i32 = pkg_lock_acquire(pkg_git_mirror_lock(cache, url), FLOCK_EX, true, mut err)
+    if lfd < 0i32 { return "" }
+    let ready: bool = pkg_git_mirror_ready(mirror, mut err)
+    if err.len() > 0u64 { pkg_lock_release(lfd); return "" }
+    if ready { pkg_lock_release(lfd); return mirror }
+    let git_root: str = pkg_git_cache_dir(cache)
+    let tmp: str = sys_mkdtemp(git_root, "mirror")
+    if tmp.len() == 0u64 {
+        pkg_lock_release(lfd)
+        err = "cannot create Git mirror staging directory"
+        return ""
+    }
+    let staged: str = p_path_join(tmp, "repo.git")
+    let empty: Bytes = Bytes.new()
+    let cargs: Vec<str> = Vec.new<str>()
+    cargs.push("clone"); cargs.push("--bare"); cargs.push("--no-hardlinks"); cargs.push("--no-local")
+    cargs.push("--filter=blob:none"); cargs.push("--"); cargs.push(url); cargs.push(staged)
+    let e1: str = ""
+    let r1: ExecResult = pkg_cache_git_raw(cargs, proto, empty.view_of(), mut e1)
+    if !r1.ok {
+        sys_remove_tree(staged)
+        let fargs: Vec<str> = Vec.new<str>()
+        fargs.push("clone"); fargs.push("--bare"); fargs.push("--no-hardlinks"); fargs.push("--no-local")
+        fargs.push("--"); fargs.push(url); fargs.push(staged)
+        let e2: str = ""
+        let r2: ExecResult = pkg_cache_git_raw(fargs, proto, empty.view_of(), mut e2)
+        if !r2.ok {
+            sys_remove_tree(tmp)
+            pkg_lock_release(lfd)
+            err = "failed to clone ${url}: ${e2}"
+            return ""
+        }
+    }
+    if rename(staged.as_cstr(), mirror.as_cstr()) != 0i32 {
+        sys_remove_tree(tmp)
+        pkg_lock_release(lfd)
+        err = "cannot publish Git mirror: ${mirror}"
+        return ""
+    }
+    sys_remove_tree(tmp)
+    pkg_lock_release(lfd)
+    mirror
+}
+
+pub fn pkg_git_local_commit(mirror: str, spec: str) -> str {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("--git-dir"); args.push(mirror)
+    args.push("rev-parse"); args.push("--verify"); args.push("--quiet"); args.push("--end-of-options")
+    args.push("${spec}^{commit}")
+    let e: str = ""
+    let out: str = pkg_cache_git(args, PROTO_NONE, mut e)
+    if pkg_commit_sha_ok(out) { out } else { "" }
+}
+
+pub fn pkg_git_parse_ls_remote(output: str, want_ref: str) -> str {
+    let best_rank: u64 = 99u64
+    let best_sha: str = ""
+    let want_peeled: str = "${want_ref}^{}"
+    let tag_ref: str = "refs/tags/${want_ref}"
+    let tag_peeled: str = "refs/tags/${want_ref}^{}"
+    let head_ref: str = "refs/heads/${want_ref}"
+    let is_head: bool = want_ref == "HEAD"
+    let is_full: bool = p_starts_with(want_ref, "refs/")
+    let lines: Vec<str> = p_split(output, 10u8)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line: str = p_trim(lines[i])
+        let tab: u64 = p_find_byte(line, 0u64, 9u8)
+        if tab < line.len() {
+            let sha: str = p_sub(line, 0u64, tab)
+            let name: str = p_sub(line, tab + 1u64, line.len())
+            if pkg_commit_sha_ok(sha) {
+                let rank: u64 = 99u64
+                if is_head { if name == "HEAD" { rank = 1u64 } }
+                else if is_full {
+                    if name == want_peeled { rank = 1u64 }
+                    else if name == want_ref { rank = 2u64 }
+                } else {
+                    if name == tag_peeled { rank = 1u64 }
+                    else if name == tag_ref { rank = 2u64 }
+                    else if name == head_ref { rank = 3u64 }
+                    else if name == want_peeled { rank = 4u64 }
+                    else if name == want_ref { rank = 5u64 }
+                }
+                if rank < best_rank { best_rank = rank; best_sha = sha }
+            }
+        }
+        i = i + 1u64
+    }
+    best_sha
+}
+
+pub fn pkg_git_parse_ls_remote_ref(output: str, want_ref: str) -> str {
+    let best_rank: u64 = 99u64
+    let best_ref: str = ""
+    let want_peeled: str = "${want_ref}^{}"
+    let tag_ref: str = "refs/tags/${want_ref}"
+    let tag_peeled: str = "refs/tags/${want_ref}^{}"
+    let head_ref: str = "refs/heads/${want_ref}"
+    let is_head: bool = want_ref == "HEAD"
+    let is_full: bool = p_starts_with(want_ref, "refs/")
+    let lines: Vec<str> = p_split(output, 10u8)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line: str = p_trim(lines[i])
+        let tab: u64 = p_find_byte(line, 0u64, 9u8)
+        if tab < line.len() {
+            let sha: str = p_sub(line, 0u64, tab)
+            let name: str = p_sub(line, tab + 1u64, line.len())
+            if pkg_commit_sha_ok(sha) {
+                let rank: u64 = 99u64
+                let rref: str = ""
+                if is_head { if name == "HEAD" { rank = 1u64; rref = "HEAD" } }
+                else if is_full {
+                    if name == want_peeled { rank = 1u64; rref = want_ref }
+                    else if name == want_ref { rank = 2u64; rref = want_ref }
+                } else {
+                    if name == tag_peeled { rank = 1u64; rref = tag_ref }
+                    else if name == tag_ref { rank = 2u64; rref = tag_ref }
+                    else if name == head_ref { rank = 3u64; rref = head_ref }
+                    else if name == want_peeled { rank = 4u64; rref = want_ref }
+                    else if name == want_ref { rank = 5u64; rref = want_ref }
+                }
+                if rank < best_rank { best_rank = rank; best_ref = rref }
+            }
+        }
+        i = i + 1u64
+    }
+    best_ref
+}
+
+priv fn pkg_git_verify_origin(mirror: str, url: str, mut err: str) -> bool {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("--git-dir"); args.push(mirror)
+    args.push("config"); args.push("--get"); args.push("--"); args.push("remote.origin.url")
+    let orig: str = pkg_cache_git(args, PROTO_NONE, mut err)
+    if err.len() > 0u64 { return false }
+    if !(orig == url) { err = "Git mirror origin mismatch for ${mirror}"; return false }
+    true
+}
+
+priv fn pkg_git_update_cached_ref(mirror: str, fetch_ref: str, sha: str) {
+    if fetch_ref == "HEAD" || p_starts_with(fetch_ref, "refs/heads/") || p_starts_with(fetch_ref, "refs/tags/") {
+        let cur: str = pkg_git_local_commit(mirror, fetch_ref)
+        if cur == sha { return }
+        let args: Vec<str> = Vec.new<str>()
+        args.push("--git-dir"); args.push(mirror)
+        args.push("update-ref"); args.push("--no-deref"); args.push(fetch_ref); args.push(sha)
+        let e: str = ""
+        let _ = pkg_cache_git(args, PROTO_NONE, mut e)
+    }
+}
+
+pub fn pkg_git_resolve_rev(cache: str, url: str, rev: str, offline: bool, read_only: bool, allow_local: bool, mut err: str) -> str {
+    let proto: u8 = pkg_git_url_proto(url, allow_local, mut err)
+    if proto == 255u8 { return "" }
+    if !pkg_git_ref_name_ok(rev) { err = "unsafe or invalid Git revision: ${rev}"; return "" }
+    let mirror: str = pkg_git_mirror_dir(cache, url)
+    if offline {
+        if !pkg_git_ensure_root(cache, false, mut err) { return "" }
+        let lerr: str = ""
+        let lfd: i32 = pkg_lock_acquire(pkg_git_mirror_lock(cache, url), FLOCK_SH, !read_only, mut lerr)
+        if lerr.len() > 0u64 { err = lerr; return "" }
+        let ready: bool = pkg_git_mirror_ready(mirror, mut err)
+        if !ready {
+            pkg_lock_release(lfd)
+            if err.len() == 0u64 { err = "Git revision '${rev}' for ${url} is unavailable offline" }
+            return ""
+        }
+        let sha: str = ""
+        if pkg_commit_sha_ok(rev) {
+            let s: str = pkg_git_local_commit(mirror, rev)
+            if s == rev { sha = s }
+        } else if rev == "HEAD" || p_starts_with(rev, "refs/") {
+            sha = pkg_git_local_commit(mirror, rev)
+        } else {
+            sha = pkg_git_local_commit(mirror, "refs/tags/${rev}")
+            if sha.len() == 0u64 { sha = pkg_git_local_commit(mirror, "refs/heads/${rev}") }
+            if sha.len() == 0u64 { sha = pkg_git_local_commit(mirror, rev) }
+        }
+        pkg_lock_release(lfd)
+        if sha.len() == 0u64 { err = "Git revision '${rev}' for ${url} is unavailable offline" }
+        return sha
+    }
+    let m: str = pkg_git_ensure_mirror(cache, url, false, read_only, allow_local, mut err)
+    if m.len() == 0u64 { return "" }
+    let lfd: i32 = pkg_lock_acquire(pkg_git_mirror_lock(cache, url), FLOCK_EX, true, mut err)
+    if lfd < 0i32 { return "" }
+    if !pkg_git_verify_origin(m, url, mut err) { pkg_lock_release(lfd); return "" }
+    if pkg_commit_sha_ok(rev) {
+        let local_s: str = pkg_git_local_commit(m, rev)
+        if local_s == rev { pkg_lock_release(lfd); return local_s }
+        let fargs: Vec<str> = Vec.new<str>()
+        fargs.push("--git-dir"); fargs.push(m)
+        fargs.push("fetch"); fargs.push("--no-tags"); fargs.push("--refmap="); fargs.push("--"); fargs.push("origin"); fargs.push(rev)
+        let _ = pkg_cache_git(fargs, proto, mut err)
+        if err.len() > 0u64 { pkg_lock_release(lfd); return "" }
+        let got: str = pkg_git_local_commit(m, "FETCH_HEAD")
+        pkg_lock_release(lfd)
+        if got == rev { return got }
+        err = "Git commit '${rev}' not found in ${url}"
+        return ""
+    }
+    let ls_args: Vec<str> = Vec.new<str>()
+    ls_args.push("--git-dir"); ls_args.push(m); ls_args.push("ls-remote"); ls_args.push("--"); ls_args.push(url)
+    if rev == "HEAD" {
+        ls_args.push("HEAD")
+    } else if p_starts_with(rev, "refs/") {
+        ls_args.push(rev); ls_args.push("${rev}^{}")
+    } else {
+        ls_args.push(rev); ls_args.push("${rev}^{}")
+        ls_args.push("refs/tags/${rev}"); ls_args.push("refs/tags/${rev}^{}")
+        ls_args.push("refs/heads/${rev}")
+    }
+    let ls_out: str = pkg_cache_git(ls_args, proto, mut err)
+    if err.len() > 0u64 { pkg_lock_release(lfd); return "" }
+    let r_sha: str = pkg_git_parse_ls_remote(ls_out, rev)
+    let r_ref: str = pkg_git_parse_ls_remote_ref(ls_out, rev)
+    if r_sha.len() == 0u64 {
+        pkg_lock_release(lfd)
+        err = "Git revision '${rev}' not found in ${url}"
+        return ""
+    }
+    let cached_s: str = pkg_git_local_commit(m, r_sha)
+    if cached_s == r_sha {
+        pkg_git_update_cached_ref(m, r_ref, r_sha)
+        pkg_lock_release(lfd)
+        return r_sha
+    }
+    let fargs: Vec<str> = Vec.new<str>()
+    fargs.push("--git-dir"); fargs.push(m)
+    fargs.push("fetch"); fargs.push("--no-tags"); fargs.push("--refmap="); fargs.push("--"); fargs.push("origin"); fargs.push(r_ref)
+    let _ = pkg_cache_git(fargs, proto, mut err)
+    if err.len() > 0u64 { pkg_lock_release(lfd); return "" }
+    let got: str = pkg_git_local_commit(m, "FETCH_HEAD")
+    if got == r_sha {
+        pkg_git_update_cached_ref(m, r_ref, r_sha)
+        pkg_lock_release(lfd)
+        return r_sha
+    }
+    pkg_lock_release(lfd)
+    err = "Git revision '${rev}' moved during fetch in ${url}"
+    ""
+}
+
+// ── Tree export, safety validation, promisor blob prefetch & BLAKE3 sealing ──────────────────
+pub const PKG_TREE_MAX_ENTRIES: u64 = 65536u64
+pub const PKG_TREE_MAX_BYTES: u64 = 268435456u64
+pub const PKG_TREE_MAX_DEPTH: u64 = 64u64
+pub const PKG_TREE_MAX_PATH: u64 = 4096u64
+
+pub struct TreeFileEntry {
+    pub rel: str,
+    pub mode: str,
+    pub oid: str,
+}
+
+priv fn pkg_tree_rel_ok(rel: str, mut err: str) -> bool {
+    if rel.len() == 0u64 || rel.len() > PKG_TREE_MAX_PATH {
+        err = "Git tree path invalid length: ${rel}"
+        return false
+    }
+    if rel.byte(0u64) == 47u8 || p_contains(rel, "\\") || p_path_is_drive_prefix(rel) {
+        err = "refusing unsafe path in Git tree: ${rel}"
+        return false
+    }
+    let i: u64 = 0u64
+    while i < rel.len() {
+        if rel.byte(i) == 0u8 { err = "refusing NUL byte in Git tree path"; return false }
+        i = i + 1u64
+    }
+    let segs: Vec<str> = p_split(rel, 47u8)
+    if segs.len() > PKG_TREE_MAX_DEPTH {
+        err = "Git tree path exceeds maximum depth: ${rel}"
+        return false
+    }
+    let si: u64 = 0u64
+    while si < segs.len() {
+        let seg: str = segs[si]
+        if seg.len() == 0u64 || seg == "." || seg == ".." || p_eq_ci(seg, ".git") || p_eq_ci(seg, "git~1") {
+            err = "refusing unsafe segment in Git tree: ${rel}"
+            return false
+        }
+        if seg.byte(seg.len() - 1u64) == 46u8 || seg.byte(seg.len() - 1u64) == 32u8 {
+            err = "refusing trailing dot/space in Git tree: ${rel}"
+            return false
+        }
+        si = si + 1u64
+    }
+    true
+}
+
+priv fn pkg_parse_ls_tree_z(raw: Bytes, mut err: str) -> Vec<TreeFileEntry> {
+    let out: Vec<TreeFileEntry> = Vec.new<TreeFileEntry>()
+    let seen_files: Vec<str> = Vec.new<str>()
+    let seen_dirs: Vec<str> = Vec.new<str>()
+    let pos: u64 = 0u64
+    let n: u64 = raw.len()
+    while pos < n {
+        let end: u64 = pos
+        while end < n && raw.byte(end) != 0u8 { end = end + 1u64 }
+        if end > pos {
+            let rec: str = ""
+            let ri: u64 = pos
+            while ri < end { rec.push_byte(raw.byte(ri)); ri = ri + 1u64 }
+            let tab: u64 = p_find_byte(rec, 0u64, 9u8)
+            if tab >= rec.len() { err = "malformed Git ls-tree record"; return out }
+            let meta: str = p_sub(rec, 0u64, tab)
+            let rel: str = p_sub(rec, tab + 1u64, rec.len())
+            let parts: Vec<str> = p_split(meta, 32u8)
+            if parts.len() != 3u64 { err = "malformed Git ls-tree metadata"; return out }
+            let mode: str = parts[0u64]
+            let kind: str = parts[1u64]
+            let oid: str = parts[2u64]
+            if mode == "120000" { err = "refusing symlink in Git tree: ${rel}"; return out }
+            if mode == "160000" { err = "refusing submodule in Git tree: ${rel}"; return out }
+            if !(mode == "100644") && !(mode == "100755") { err = "refusing unsupported file mode ${mode} in Git tree: ${rel}"; return out }
+            if !(kind == "blob") || !pkg_commit_sha_ok(oid) { err = "malformed Git tree entry: ${rel}"; return out }
+            if !pkg_tree_rel_ok(rel, mut err) { return out }
+            let low: str = p_ascii_lower(rel)
+            if p_vec_contains(seen_files, low) { err = "refusing duplicate or case-colliding path: ${rel}"; return out }
+            if p_vec_contains(seen_dirs, low) { err = "refusing file/directory collision: ${rel}"; return out }
+            let sc: u64 = 0u64
+            while sc < low.len() {
+                let sl: u64 = p_find_byte(low, sc, 47u8)
+                if sl >= low.len() { break }
+                let pref: str = p_sub(low, 0u64, sl)
+                if p_vec_contains(seen_files, pref) { err = "refusing file/directory collision: ${rel}"; return out }
+                if !p_vec_contains(seen_dirs, pref) { seen_dirs.push(pref) }
+                sc = sl + 1u64
+            }
+            seen_files.push(low)
+            out.push(TreeFileEntry { rel: rel, mode: mode, oid: oid })
+            if out.len() > PKG_TREE_MAX_ENTRIES { err = "Git tree exceeds max entry count"; return out }
+        }
+        pos = end + 1u64
+    }
+    out
+}
+
+priv fn pkg_prefetch_missing(mirror: str, tree_spec: str, proto: u8, mut err: str) -> bool {
+    if proto == PROTO_NONE { return true }
+    let rargs: Vec<str> = Vec.new<str>()
+    rargs.push("--git-dir"); rargs.push(mirror)
+    rargs.push("rev-list"); rargs.push("--objects"); rargs.push("--missing=print"); rargs.push("--no-object-names")
+    rargs.push("--end-of-options"); rargs.push(tree_spec)
+    let e0: str = ""
+    let empty: Bytes = Bytes.new()
+    let res: ExecResult = pkg_cache_git_raw(rargs, PROTO_NONE, empty.view_of(), mut e0)
+    if !res.ok { return true }
+    let txt: str = bytes_to_str_raw(res.stdout_bytes)
+    let payload: str = ""
+    let lines: Vec<str> = p_split(txt, 10u8)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let ln: str = p_trim(lines[i])
+        if ln.len() >= 41u64 && ln.byte(0u64) == 63u8 {
+            let oid: str = p_sub(ln, 1u64, ln.len())
+            if pkg_commit_sha_ok(oid) { payload.push(oid); payload.push("\n") }
+        }
+        i = i + 1u64
+    }
+    if payload.len() == 0u64 { return true }
+    let fargs: Vec<str> = Vec.new<str>()
+    fargs.push("-c"); fargs.push("fetch.negotiationAlgorithm=noop")
+    fargs.push("--git-dir"); fargs.push(mirror)
+    fargs.push("fetch"); fargs.push("--no-tags"); fargs.push("--no-write-fetch-head"); fargs.push("--recurse-submodules=no")
+    fargs.push("--refmap="); fargs.push("--filter=blob:none"); fargs.push("--stdin"); fargs.push("--"); fargs.push("origin")
+    let pb: Bytes = std.bytes.from_str(payload)
+    let fres: ExecResult = pkg_cache_git_raw(fargs, proto, pb.view_of(), mut err)
+    fres.ok
+}
+
+// Fetch a single blob via `git cat-file -p <oid>`? Batch via `cat-file --batch` for O(1) subprocesses!
+priv fn pkg_export_blobs_batched(mirror: str, entries: Vec<TreeFileEntry>, dest: str, mut err: str) -> str {
+    // Sort entries by ascending `rel` so BLAKE3 tree hash is canonical across filesystems.
+    let sorted: Vec<TreeFileEntry> = Vec.new<TreeFileEntry>()
+    let i: u64 = 0u64
+    while i < entries.len() { sorted.push(entries[i]); i = i + 1u64 }
+    let si: u64 = 1u64
+    while si < sorted.len() {
+        let key: TreeFileEntry = sorted[si]
+        let sj: u64 = si
+        while sj > 0u64 && p_str_gt(sorted[sj - 1u64].rel, key.rel) {
+            sorted[sj] = sorted[sj - 1u64]
+            sj = sj - 1u64
+        }
+        sorted[sj] = key
+        si = si + 1u64
+    }
+    let req: str = ""
+    let ri: u64 = 0u64
+    while ri < sorted.len() {
+        req.push(sorted[ri].oid)
+        req.push("\n")
+        ri = ri + 1u64
+    }
+    let req_b: Bytes = std.bytes.from_str(req)
+    let cargs: Vec<str> = Vec.new<str>()
+    cargs.push("--git-dir"); cargs.push(mirror); cargs.push("cat-file"); cargs.push("--batch")
+    let res: ExecResult = pkg_cache_git_raw(cargs, PROTO_NONE, req_b.view_of(), mut err)
+    if !res.ok { return "" }
+    let raw: Bytes = res.stdout_bytes
+    let pos: u64 = 0u64
+    let total_bytes: u64 = 0u64
+    let hasher: Blake3Hasher = blake3_derive_key_new("ferro.pkg.tree.v1")
+    let ei: u64 = 0u64
+    while ei < sorted.len() {
+        let ent: TreeFileEntry = sorted[ei]
+        let nl: u64 = pos
+        while nl < raw.len() && raw.byte(nl) != 10u8 { nl = nl + 1u64 }
+        if nl >= raw.len() { err = "truncated cat-file header for ${ent.rel}"; return "" }
+        let hdr: str = ""
+        let hi: u64 = pos
+        while hi < nl { hdr.push_byte(raw.byte(hi)); hi = hi + 1u64 }
+        let hparts: Vec<str> = p_split(hdr, 32u8)
+        if hparts.len() != 3u64 || !(hparts[1u64] == "blob") {
+            err = "unexpected cat-file object for ${ent.rel}"
+            return ""
+        }
+        let blen: u64 = 0u64
+        let lp: str = hparts[2u64]
+        let li: u64 = 0u64
+        while li < lp.len() {
+            let b: u8 = lp.byte(li)
+            if !p_is_digit(b) { err = "invalid blob length in cat-file"; return "" }
+            blen = blen * 10u64 + (b - 48u8).to_u64()
+            li = li + 1u64
+        }
+        total_bytes = total_bytes + blen
+        if total_bytes > PKG_TREE_MAX_BYTES { err = "exported package exceeds 256 MiB limit"; return "" }
+        let data_start: u64 = nl + 1u64
+        let data_end: u64 = data_start + blen
+        if data_end >= raw.len() { err = "truncated cat-file payload for ${ent.rel}"; return "" }
+        let blob: Bytes = Bytes.with_capacity(blen)
+        let bi: u64 = data_start
+        while bi < data_end { blob.push_byte(raw.byte(bi)); bi = bi + 1u64 }
+        // Feed canonical tree framing (regular-file tag 0u8, mode bits excluded).
+        blake3_update_u64_le(mut hasher, ent.rel.len())
+        blake3_update_str(mut hasher, ent.rel)
+        blake3_update_byte(mut hasher, 0u8)
+        blake3_update_u64_le(mut hasher, blen)
+        blake3_update_bytes(mut hasher, blob.view_of())
+        if dest.len() > 0u64 {
+            let dst: str = p_path_join(dest, ent.rel)
+            let dpar: str = p_path_parent(dst)
+            if dpar.len() > 0u64 && !sys_mkdir_all(dpar, 448u32) {
+                err = "cannot create directory for ${ent.rel}"
+                return ""
+            }
+            let fmode: u32 = if ent.mode == "100755" { 365u32 } else { 292u32 }
+            if !sys_write_file_bytes(dst, blob.view_of(), fmode) {
+                err = "cannot write staged file ${ent.rel}"
+                return ""
+            }
+        }
+        pos = data_end + 1u64
+        ei = ei + 1u64
+    }
+    "blake3:${blake3_finish_hex(hasher)}"
+}
+
+pub fn pkg_git_export_tree(mirror: str, commit: str, subpath: str, dest: str, offline: bool, read_only: bool, allow_local: bool, mut err: str) -> str {
+    if !pkg_commit_sha_ok(commit) { err = "invalid Git commit SHA: ${commit}"; return "" }
+    if !pkg_git_subpath_ok(subpath) { err = "unsafe package subdirectory: ${subpath}"; return "" }
+    let proto: u8 = PROTO_NONE
+    if !offline {
+        let oargs: Vec<str> = Vec.new<str>()
+        oargs.push("--git-dir"); oargs.push(mirror); oargs.push("config"); oargs.push("--get"); oargs.push("--"); oargs.push("remote.origin.url")
+        let oe: str = ""
+        let origin: str = pkg_cache_git(oargs, PROTO_NONE, mut oe)
+        if origin.len() > 0u64 {
+            proto = pkg_git_url_proto(origin, allow_local, mut err)
+            if proto == 255u8 { return "" }
+        }
+    }
+    let tree_spec: str = if subpath.len() == 0u64 { "${commit}^{tree}" } else { "${commit}:${subpath}" }
+    if subpath.len() > 0u64 {
+        let targs: Vec<str> = Vec.new<str>()
+        targs.push("--git-dir"); targs.push(mirror); targs.push("cat-file"); targs.push("-t"); targs.push("--end-of-options"); targs.push(tree_spec)
+        let te: str = ""
+        let kind: str = pkg_cache_git(targs, PROTO_NONE, mut te)
+        if !(kind == "tree") {
+            err = "package subdirectory '${subpath}' missing or not a directory at ${commit}"
+            return ""
+        }
+    }
+    let largs: Vec<str> = Vec.new<str>()
+    largs.push("--git-dir"); largs.push(mirror); largs.push("ls-tree"); largs.push("-r"); largs.push("-z"); largs.push("--full-name"); largs.push("--end-of-options"); largs.push(tree_spec)
+    let empty: Bytes = Bytes.new()
+    let lres: ExecResult = pkg_cache_git_raw(largs, PROTO_NONE, empty.view_of(), mut err)
+    if !lres.ok { return "" }
+    let entries: Vec<TreeFileEntry> = pkg_parse_ls_tree_z(lres.stdout_bytes, mut err)
+    if err.len() > 0u64 { return "" }
+    if !offline && !read_only {
+        if !pkg_prefetch_missing(mirror, tree_spec, proto, mut err) { return "" }
+    }
+    if dest.len() > 0u64 && !sys_mkdir_all(dest, 448u32) {
+        err = "cannot create export destination: ${dest}"
+        return ""
+    }
+    pkg_export_blobs_batched(mirror, entries, dest, mut err)
+}
+
+// Compute real BLAKE3 tree pin of an already-cached directory (verifies no symlinks).
+pub fn pkg_hash_cached_dir(dir: str, mut err: str) -> str {
+    let st: StatInfo = sys_lstat(dir)
+    if !st.exists || st.kind != STAT_DIR { err = "cached package missing or not a directory: ${dir}"; return "" }
+    let rels: Vec<str> = Vec.new<str>()
+    collect_dir_rels(dir, "", mut rels, mut err)
+    if err.len() > 0u64 { return "" }
+    let sorted: Vec<str> = p_sort_dedup_strs(rels)
+    let hasher: Blake3Hasher = blake3_derive_key_new("ferro.pkg.tree.v1")
+    let i: u64 = 0u64
+    while i < sorted.len() {
+        let rel: str = sorted[i]
+        let full: str = p_path_join(dir, rel)
+        let bs: Bytes = sys_read_file_bytes(full, PKG_TREE_MAX_BYTES)
+        blake3_update_u64_le(mut hasher, rel.len())
+        blake3_update_str(mut hasher, rel)
+        blake3_update_byte(mut hasher, 0u8)
+        blake3_update_u64_le(mut hasher, bs.len())
+        blake3_update_bytes(mut hasher, bs.view_of())
+        i = i + 1u64
+    }
+    "blake3:${blake3_finish_hex(hasher)}"
+}
+
+priv fn collect_dir_rels(root: str, prefix: str, mut out: Vec<str>, mut err: str) {
+    let cur: str = if prefix.len() == 0u64 { root } else { p_path_join(root, prefix) }
+    let listing: str = std.sys.Fs.list_dir(cur)
+    let names: Vec<str> = p_split(listing, 10u8)
+    let i: u64 = 0u64
+    while i < names.len() {
+        let name: str = names[i]
+        if name.len() > 0u64 {
+            let rel: str = if prefix.len() == 0u64 { name } else { "${prefix}/${name}" }
+            let full: str = p_path_join(root, rel)
+            let st: StatInfo = sys_lstat(full)
+            if st.kind == STAT_SYMLINK { err = "refusing symlink in cached package: ${rel}"; return }
+            if st.kind == STAT_DIR {
+                collect_dir_rels(root, rel, mut out, mut err)
+                if err.len() > 0u64 { return }
+            } else if st.kind == STAT_FILE {
+                out.push(rel)
+            } else {
+                err = "refusing special file in cached package: ${rel}"
+                return
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+// ── Provenance & Immutable Monorepo Workspace Receipts ───────────────────────────────────────
+pub fn pkg_git_receipt_path_and_id(cache: str, d: LockedDep) -> (str, str) {
+    let raw: str = "${pkg_fetch_url(d.url)}\0${d.git_ref}\0${d.rev}\0${d.path}\0${d.hash}"
+    let id: str = blake3_derive_hex("ferro.pkg.git-receipt.v1", raw)
+    (p_path_join(cache, ".git-${id}"), id)
+}
+
+pub fn pkg_ws_member_receipt_path_and_id(cache: str, url: str, commit: str, dep_name: str) -> (str, str) {
+    let raw: str = "${pkg_fetch_url(url)}\0${commit}\0${dep_name}"
+    let id: str = blake3_derive_hex("ferro.pkg.ws-member.v2", raw)
+    (p_path_join(cache, ".ws-${id}"), id)
+}
+
+pub fn pkg_ws_absent_receipt_path_and_id(cache: str, url: str, commit: str) -> (str, str) {
+    let raw: str = "${pkg_fetch_url(url)}\0${commit}"
+    let id: str = blake3_derive_hex("ferro.pkg.ws-absent.v2", raw)
+    (p_path_join(cache, ".ws-none-${id}"), id)
+}
+
+pub fn pkg_ws_receipt_read(cache: str, url: str, commit: str, dep_name: str) -> str {
+    if !pkg_commit_sha_ok(commit) { return "" }
+    let (mp, id) = pkg_ws_member_receipt_path_and_id(cache, url, commit, dep_name)
+    let ok: bool = false
+    let txt: str = sys_read_file_str_strict(mp, mut ok)
+    if ok {
+        let pref: str = "${id}\n"
+        if p_starts_with(txt, pref) {
+            let rel: str = p_trim(p_sub(txt, pref.len(), txt.len()))
+            if pkg_git_path_confined(rel) { return rel }
+        }
+        return "__INVALID__"
+    }
+    let (ap, aid) = pkg_ws_absent_receipt_path_and_id(cache, url, commit)
+    let aok: bool = false
+    let atxt: str = sys_read_file_str_strict(ap, mut aok)
+    if aok && p_trim(atxt) == aid { return "__ABSENT__" }
+    ""
+}
+
+pub fn pkg_ws_member_receipt_write(cache: str, url: str, commit: str, dep_name: str, rel: str) -> bool {
+    if !pkg_commit_sha_ok(commit) || !pkg_git_path_confined(rel) { return false }
+    let (mp, id) = pkg_ws_member_receipt_path_and_id(cache, url, commit, dep_name)
+    sys_write_atomic_str(mp, "${id}\n${rel}\n", 292u32)
+}
+
+pub fn pkg_ws_absent_receipt_write(cache: str, url: str, commit: str) -> bool {
+    if !pkg_commit_sha_ok(commit) { return false }
+    let (ap, aid) = pkg_ws_absent_receipt_path_and_id(cache, url, commit)
+    sys_write_atomic_str(ap, aid, 292u32)
+}
+
+pub fn pkg_receipt_matches(path: str, id: str) -> bool {
+    let ok: bool = false
+    let txt: str = sys_read_file_str_strict(path, mut ok)
+    ok && p_trim(txt) == id
+}
+
+// ── Monorepo workspace.ferro member resolution (never falls back to adjacent dirs!) ──────────
+pub fn pkg_resolve_monorepo_member(cache: str, url: str, commit: str, dep_name: str, offline: bool, read_only: bool, allow_local: bool, mut err: str) -> str {
+    if p_contains(dep_name, "/") || !pkg_git_path_confined(dep_name) {
+        err = "unsafe workspace sibling name: ${dep_name}"
+        return ""
+    }
+    let cached_r: str = pkg_ws_receipt_read(cache, url, commit, dep_name)
+    if cached_r == "__ABSENT__" {
+        err = "workspace dependency '${dep_name}' requires workspace.ferro at the fetched repository root"
+        return ""
+    }
+    if cached_r == "__INVALID__" {
+        err = "corrupt workspace membership receipt for '${dep_name}'"
+        return ""
+    }
+    if cached_r.len() > 0u64 { return cached_r }
+
+    let mirror: str = pkg_git_ensure_mirror(cache, url, offline, read_only, allow_local, mut err)
+    if mirror.len() == 0u64 { return "" }
+    let tree_spec: str = "${commit}^{tree}"
+    // Probe root workspace.ferro / workspace.blood via ls-tree.
+    let pargs: Vec<str> = Vec.new<str>()
+    pargs.push("--git-dir"); pargs.push(mirror); pargs.push("ls-tree"); pargs.push("-z"); pargs.push("--end-of-options")
+    pargs.push(tree_spec); pargs.push("--"); pargs.push("workspace.ferro"); pargs.push("workspace.blood")
+    let empty: Bytes = Bytes.new()
+    let pres: ExecResult = pkg_cache_git_raw(pargs, PROTO_NONE, empty.view_of(), mut err)
+    if !pres.ok { return "" }
+    let ws_entries: Vec<TreeFileEntry> = pkg_parse_ls_tree_z(pres.stdout_bytes, mut err)
+    if err.len() > 0u64 { return "" }
+    if ws_entries.len() == 0u64 {
+        if !read_only { let _ = pkg_ws_absent_receipt_write(cache, url, commit) }
+        err = "workspace dependency '${dep_name}' requires workspace.ferro at the fetched repository root"
+        return ""
+    }
+    let tmp: str = sys_mkdtemp(if read_only { "/tmp" } else { cache }, "ws")
+    if tmp.len() == 0u64 { err = "cannot create workspace probe dir"; return "" }
+    let proto: u8 = if offline { PROTO_NONE } else { pkg_git_url_proto(url, allow_local, mut err) }
+    if !offline && !read_only {
+        let _ = pkg_prefetch_missing(mirror, tree_spec, proto, mut err)
+    }
+    let _ = pkg_export_blobs_batched(mirror, ws_entries, tmp, mut err)
+    if err.len() > 0u64 { sys_remove_tree(tmp); return "" }
+    let ws_path: str = p_path_join(tmp, "workspace.ferro")
+    if !std.sys.Fs.exists(ws_path) { ws_path = p_path_join(tmp, "workspace.blood") }
+    let ws_txt: str = std.sys.Fs.read_str(ws_path)
+    let wsr: ParseWsResult = parse_workspace_manifest(ws_txt)
+    if !wsr.ok { sys_remove_tree(tmp); err = "invalid workspace.ferro in ${url}: ${wsr.err}"; return "" }
+    // Collect all member package.ferro / package.blood manifests matching Workspace.members.
+    let largs: Vec<str> = Vec.new<str>()
+    largs.push("--git-dir"); largs.push(mirror); largs.push("ls-tree"); largs.push("-r"); largs.push("-z"); largs.push("--full-name"); largs.push("--end-of-options"); largs.push(tree_spec)
+    let lres: ExecResult = pkg_cache_git_raw(largs, PROTO_NONE, empty.view_of(), mut err)
+    if !lres.ok { sys_remove_tree(tmp); return "" }
+    let all_entries: Vec<TreeFileEntry> = pkg_parse_ls_tree_z(lres.stdout_bytes, mut err)
+    if err.len() > 0u64 { sys_remove_tree(tmp); return "" }
+    let man_entries: Vec<TreeFileEntry> = Vec.new<TreeFileEntry>()
+    let ei: u64 = 0u64
+    while ei < all_entries.len() {
+        let e: TreeFileEntry = all_entries[ei]
+        let is_pf: bool = p_ends_with(e.rel, "/package.ferro") || p_ends_with(e.rel, "/package.blood")
+        let is_root_pf: bool = e.rel == "package.ferro" || e.rel == "package.blood"
+        if is_pf || is_root_pf {
+            let mdir: str = if is_root_pf { "." } else { p_sub(e.rel, 0u64, e.rel.len() - 14u64) }
+            let matched: bool = false
+            let mi: u64 = 0u64
+            while mi < wsr.ws.members.len() {
+                if pkg_member_matches(wsr.ws.members[mi], mdir) { matched = true; break }
+                mi = mi + 1u64
+            }
+            if matched { man_entries.push(e) }
+        }
+        ei = ei + 1u64
+    }
+    let _ = pkg_export_blobs_batched(mirror, man_entries, tmp, mut err)
+    if err.len() > 0u64 { sys_remove_tree(tmp); return "" }
+    let found_rel: str = ""
+    let ki: u64 = 0u64
+    while ki < man_entries.len() {
+        let me: TreeFileEntry = man_entries[ki]
+        let mtxt: str = std.sys.Fs.read_str(p_path_join(tmp, me.rel))
+        let pr: ParsePkgResult = parse_package_manifest(mtxt)
+        if pr.ok && pr.pkg.name == dep_name {
+            let mdir: str = if me.rel == "package.ferro" || me.rel == "package.blood" { "." } else { p_sub(me.rel, 0u64, me.rel.len() - 14u64) }
+            if !(mdir == ".") && pkg_git_path_confined(mdir) {
+                found_rel = mdir
+                break
+            }
+        }
+        ki = ki + 1u64
+    }
+    sys_remove_tree(tmp)
+    if found_rel.len() == 0u64 {
+        err = "workspace dependency '${dep_name}' not found in workspace.ferro of ${url}"
+        return ""
+    }
+    if read_only {
+        err = "workspace receipt for '${dep_name}' is missing in read-only cache"
+        return ""
+    }
+    let _ = pkg_ws_member_receipt_write(cache, url, commit, dep_name, found_rel)
+    found_rel
+}

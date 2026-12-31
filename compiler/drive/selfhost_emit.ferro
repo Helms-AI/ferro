@@ -906,6 +906,7 @@ pub fn load_place(mut c: Compiler, p: PlaceRef) -> Val {
 
 @noinline
 pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: LexTok) -> Val {
+    if c.pkg_caps.len() > 0u64 { check_call_cap(mut c, mod_tok, sub_tok, fn_tok) }
     // Handle constants & generic turbofish under std.*
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "u64") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "MAX") {
         return emit_int_const(mut c, 18446744073709551615u64, TY_U64)
@@ -1639,7 +1640,7 @@ pub fn emit_extern_decls(mut out: str, mut c: Compiler) {
                 }
                 j = j + 1u64
             }
-            if !dup {
+            if !dup && !is_prelude_declared_sym(c.src, fi.link_s, fi.link_e) {
                 emitted = true
                 if is_multi_extern(mut c, fi.link_s, fi.link_e) {
                     out.push("declare ptr @")
@@ -3569,6 +3570,27 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                     return emit_user_call(mut c, qfi.to_u64())
                 }
             }
+            // Multi-segment dotted namespace call: web.connectors.magic(...) / web.connectors.oauth.token_len(...)
+            if nk3b == TK_DOT && find_local_idx(mut c, t.start, t.end) < 0i64 {
+                let dpos: u64 = c.pos + 2u64
+                let prev_end: u32 = vt.end
+                while dpos + 2u64 < c.toks.len() && c.toks[dpos + 1u64].kind == TK_DOT && c.toks[dpos + 2u64].kind == TK_IDENT {
+                    let next_t: LexTok = c.toks[dpos + 2u64]
+                    let term_k: u8 = if dpos + 3u64 < c.toks.len() { c.toks[dpos + 3u64].kind } else { TK_EOF }
+                    if term_k == TK_LPAREN || term_k == TK_LT {
+                        let dqfi: i64 = find_qualified_fn(mut c, t.start, prev_end, next_t.start, next_t.end)
+                        if dqfi >= 0i64 && (term_k == TK_LPAREN || c.fns[dqfi.to_u64()].tparam_count > 0u32) {
+                            c.pos = dpos + 3u64
+                            if c.fns[dqfi.to_u64()].tparam_count > 0u32 {
+                                return emit_generic_call(mut c, dqfi.to_u64(), next_t)
+                            }
+                            return emit_user_call(mut c, dqfi.to_u64())
+                        }
+                    }
+                    prev_end = next_t.end
+                    dpos = dpos + 2u64
+                }
+            }
         } else if nk1 == TK_LBRACE {
             if src_eq_lit(c.src, t.start, t.end, "Self") && is_struct_ty(c.cur_self_ty) {
                 return emit_struct_lit_body(mut c, c.cur_self_ty - TY_STRUCT_BASE)
@@ -4860,10 +4882,12 @@ pub fn emit_all_fns(mut c: Compiler) {
 }
 
 @noinline
-pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool, filter: str, target_id: u8, json_mode: bool) -> str {
+pub fn compile_sources_to_ll_caps(src: str, sfiles: Vec<SourceFile>, cap_scopes: Vec<PkgCapScope>, test_mode: bool, filter: str, target_id: u8, json_mode: bool) -> str {
     let c: Compiler = compiler_new_mapped(src, sfiles)
+    c.pkg_caps = cap_scopes
     c.target_id = target_id
     collect_all_decls(mut c)
+    check_extern_caps(mut c)
     let use_hdr: bool = c.has_generic_structs
     if !use_hdr {
         emit_llvm_runtime_prelude(mut c.defs_ir, target_id)
@@ -4933,11 +4957,21 @@ pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool,
     out
 }
 
+pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool, filter: str, target_id: u8, json_mode: bool) -> str {
+    compile_sources_to_ll_caps(src, sfiles, Vec.new(), test_mode, filter, target_id, json_mode)
+}
+
 pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
-    let files: u64 = load_blood_project_mapped(mut src, mut sfiles, target, true)
+    let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let pkg_err: str = ""
+    let files: u64 = load_blood_project_mapped_caps(mut src, mut sfiles, mut cap_scopes, target, true, mut pkg_err)
+    if pkg_err.len() > 0u64 {
+        std.sys.Stdio.write_err("ferro check: ${pkg_err}\n")
+        return 1u8
+    }
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -4954,9 +4988,11 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
         if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
     }
     let c: Compiler = compiler_new_mapped(src, sfiles)
+    c.pkg_caps = cap_scopes
     c.target_id = target_id
     c.check_only = true
     collect_all_decls(mut c)
+    check_extern_caps(mut c)
     emit_all_fns(mut c)
     if c.errors > 0u64 {
         if json_mode {
@@ -4979,7 +5015,13 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
-    let files: u64 = load_blood_project_mapped(mut src, mut sfiles, target, test_mode)
+    let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let pkg_err: str = ""
+    let files: u64 = load_blood_project_mapped_caps(mut src, mut sfiles, mut cap_scopes, target, test_mode, mut pkg_err)
+    if pkg_err.len() > 0u64 {
+        std.sys.Stdio.write_err("ferro build: ${pkg_err}\n")
+        return 1u8
+    }
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -4995,7 +5037,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     if plugger_path.len() > 0u64 {
         if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
     }
-    let ll: str = compile_sources_to_ll(src, sfiles, test_mode, filter, target_id, json_mode)
+    let ll: str = compile_sources_to_ll_caps(src, sfiles, cap_scopes, test_mode, filter, target_id, json_mode)
     if ll.len() == 0u64 {
         return 1u8
     }
