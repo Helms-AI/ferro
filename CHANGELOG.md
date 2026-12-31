@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.5.2] — 2026-12-31
+
+### Fixed
+
+- **Cold cache fetch under `--frozen` (`#28`):**
+  - Restored `offline: offline` and `read_only: dry_run || (offline && frozen)` in `compiler/pkg/main.ferro` so `ferro pkg fetch --frozen` downloads locked Git revisions into cold CI caches while `--offline --frozen` continues to fail closed (`Helms-AI/ferro-ui`, `Helms-AI/ferro-designer`).
+- **Legacy `workspace.ferro` compatibility (`#28`):**
+  - Updated `compiler/drive/selfhost_lex.ferro` to accept `members = [...]` alongside `members: [...]`, strip `//` comments when scanning bare quoted member lists (e.g. `Helms-AI/ferro-plugger`), and load explicit non-glob member directories without requiring `package.ferro` (`ferro-charts`, `ferro-tui`, `ferro-js`, `ferro-plugger`, `ferro-memories`).
+  - Added regression test `c22_08_frozen_cold_fetch_and_legacy_workspaces` in `tests/real_app_parity/c22_pkg_system.ferro`.
+  - Bumped version strings across `VERSION`, compiler/`ferro-pkg` banners, `ferro_version()`, `pkg/otel`, plugin manifests, `README.md`, and parity tests (`c20`, `c22`) to `0.5.2`.
+
+---
+
 ## [0.5.1] — 2026-12-31
 
 ### Fixed
