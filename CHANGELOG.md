@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.4.0] — 2026-12-31
+
+### Added
+
+- **Zero-Registry GitHub Package System & Compile-Time Capabilities (`#9`):**
+  - Added dedicated pure-Ferro `ferro-pkg` helper binary (`compiler/pkg/`, `4,807 LOC`, `202 KB`) dispatched by `ferro pkg`, with CLI verbs `add`, `remove`, `update`, `lock`, `fetch`, `why`, and `info` (`--offline`, `--frozen`, `--dry-run`).
+  - Added `package.ferro`, `workspace.ferro`, and `package.lock` (`schema_version: 1`) parsers/renderers supporting dotted package names (`web.connectors.oauth`), `.Git { url, tag | branch | rev, path? }`, `.Path { path }`, `.Ferro`, `*`/`**` globs, SemVer 2.0, reserved-name and Windows device-name checks, and `manifest_upsert_dep` / `manifest_remove_dep` / `grants_prune_for_dep`.
+  - Added spec-compliant pure-Ferro BLAKE3 (`compiler/pkg/blake3.ferro`, `ferro.pkg.tree.v1`) and shell-free POSIX Git transport (`compiler/pkg/sys_git.ferro`) using direct `flock`/`lstat`/`fstat`/`mkdtemp`/`fork`/`execve`/`waitpid`, HTTPS-only enforcement (unless `FERRO_PKG_ALLOW_LOCAL=1`), zero hooks (`core.hooksPath=/dev/null`), zero submodules (`160000`), zero symlinks, bare blobless mirrors under `~/.cache/ferro/v1/pkgs` (`FERRO_PKG_CACHE`), read-only cache support, and immutable `.git-*` / `.ws-*` / `.ws-none-*` receipts.
+  - Added BFS + MVS dependency resolver with monorepo sibling resolution (`compiler/pkg/resolve.ferro`), closed 10-capability bitmask (`Fs`, `Net`, `Process`, `Env`, `Stdio`, `Tty`, `Clock`, `Random`, `Db`, `Scheduler`), `allow_ffi`, and root `Grant { via, source, caps }` gating (exit 3 with copy-pasteable hints; fetched `grants` ignored and external `test_deps` skipped).
+  - Integrated offline lockfile and capability verification in `compiler/drive/` (`selfhost_caps.ferro`, `--offline`/`--frozen` on `check` and `build`, `check_call_cap`, `check_extern_caps`, multi-segment dotted namespace dispatch), verified by `compiler/pkg/pkg_tests.ferro` and `tests/real_app_parity/c22_pkg_system.ferro`.
+- **Full Zero-Vtable Monomorphized Generics (`#8`):**
+  - Expanded type-ID stride to `65,536` (`TY_STRUCT_BASE=65536` .. `TY_FN_BASE=458752`), added `where` clauses and bounds on `fn`, `struct`, `enum`, `trait`, and `impl`, and introduced unified `MonoEntry` table (`MK_FN`, `MK_STRUCT`, `MK_ENUM`, `MK_IMPL`, 4,096 cap) with recursion depth guard.
+  - Added lazy monomorphization for generic structs, enums, traits, `impl` blocks, and generic methods (including turbofish and inferred struct literals, `let Either.Left(lv) = ... else`, default method substitution, and extended `unify_type_pattern`), verified by `tests/real_app_parity/c21_full_generics.ferro`.
+
+### Changed & Optimized
+
+- **O(1) Compiler Overhaul (`#8`):**
+  - Added intrusive FNV-1a lookup buckets (`struct_buckets`, `enum_buckets`, `fn_buckets`, `method_buckets`, `const_buckets`, `mono_buckets`), zero-alloc CoW LLVM type helpers with lazy caches, `check_only` IR/string-intern skip, pre-sized `Vec<LexTok>`, zero-copy `c.defs_ir` path when no generic structs are present, fast-path `@sh_str_push_u64`, and `@noinline` IR emission helpers (`-1,432 B` `__text`).
+  - Reduced `check_drive` wall time by `72.3%`, instructions by `92.7%`, and peak RSS by `53.9%`; reduced `self_build` wall time by `33.3%`, instructions by `92.1%`, and peak RSS by `39.3%` (with 0-byte binary output diff on `llm-gateway`, `easyracer`, and `helios`).
+- **Compiler binary size:** `414 KB` (`424,280 B`) macOS ARM64 `ferro` (+33 KB for package/caps support); `202 KB` (`206,504 B`) dedicated `ferro-pkg` helper.
+- **Note on release archives:** Automated 3-arch release tarballs currently ship `ferro`; build `ferro-pkg` from source via `ferro build compiler/pkg -o target/release/ferro-pkg` until `Helms-AI/ferro-workflows` bundles it.
+
+---
+
 ## [0.3.0] — 2026-12-30
 
 Dedicated to the **Blood team (`anomalyco/blood`)** for creating the original Blood programming language and compiler design that inspired Ferro.

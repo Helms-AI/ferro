@@ -2,25 +2,25 @@
 
 # Helms-AI / ferro
 
-**Ferro** is an AI-native, zero-GC, self-hosted systems programming language and multi-target compiler (`379 KB` binary, `~1.1 s` self-build, 0-byte 3-stage fixed point) written in 100% pure Ferro (`.ferro`).
+**Ferro** is an AI-native, zero-GC, self-hosted systems programming language and multi-target compiler (`414 KB` binary, `202 KB` `ferro-pkg` helper, `~1.6 s` self-build, 0-byte 3-stage fixed point) written in 100% pure Ferro (`.ferro`).
 
 ## Quick Start
 
-### Install from Release (`v0.3.0`)
+### Install from Release (`v0.4.0`)
 
 Download the prebuilt binary for your platform from [GitHub Releases](https://github.com/Helms-AI/ferro/releases/latest):
 
 ```sh
 # macOS (Apple Silicon)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-macos-arm64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.0/ferro-v0.4.0-macos-arm64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (x86_64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-linux-x86_64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.0/ferro-v0.4.0-linux-x86_64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (ARM64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-linux-aarch64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.4.0/ferro-v0.4.0-linux-aarch64.tar.gz | tar -xz
 ./ferro --version
 ```
 
@@ -41,6 +41,16 @@ ferro build --target wasm32 path/to/app.ferro -o app.wasm
 ferro build --plugger plugger.lock --target macos-arm64 examples/hello_shell/main.ferro -o hello_shell
 ```
 
+### Manage Packages (`package.ferro` + `package.lock`)
+
+```sh
+ferro pkg fetch --offline --frozen
+ferro check --offline --frozen path/to/app
+
+# Build `ferro-pkg` helper from source alongside `ferro` (not yet bundled in release tarballs)
+./target/release/ferro build compiler/pkg -o target/release/ferro-pkg
+```
+
 ### Self-Host Bootstrap from Source
 
 ```sh
@@ -50,10 +60,13 @@ ferro build --plugger plugger.lock --target macos-arm64 examples/hello_shell/mai
 cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 ```
 
-## Highlights (`v0.3.0`)
+## Highlights (`v0.4.0`)
+
+- **Zero-registry GitHub package system & compile-time capabilities:** Pure-Ferro `ferro-pkg` helper (`compiler/pkg/`, `202 KB`) supporting `package.ferro`, `workspace.ferro`, `package.lock` (`schema_version: 1`), dotted package names, BLAKE3 tree hashes, shell-free HTTPS-only POSIX Git transport, MVS/monorepo sibling resolution, closed 10-capability bitmask + `allow_ffi` + root `Grant` gating, and offline `--offline`/`--frozen` compiler verification.
+- **Full zero-vtable monomorphized generics & O(1) compiler overhaul:** Generic structs, enums, traits, `impl` blocks, and methods with `where` clauses, turbofish, and unified `MonoEntry` table; intrusive FNV-1a lookup buckets, CoW LLVM type helpers, and `check_only` IR skip (`check_drive` `-72.3%` wall / `-92.7%` insns; `self_build` `-33.3%` wall / `-92.1%` insns).
 
 - **100% `.ferro` root layout & monotonic enforcement:** Clean root layout (`compiler/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) with **0 `.blood` files** anywhere in the repository (`ferro ratchet --metric == 0`).
-- **379 KB pure-Ferro compiler & native Linux self-hosting:** Auto-detects host target (`macos-arm64`, `linux-x86_64`, `linux-aarch64`), links native executables directly on macOS and Linux, and achieves a **0-byte 3-stage self-hosting fixed point** on both macOS ARM64 (`~1.1 s`) and Linux `x86_64`.
+- **414 KB pure-Ferro compiler & native Linux self-hosting:** Auto-detects host target (`macos-arm64`, `linux-x86_64`, `linux-aarch64`), links native executables directly on macOS and Linux, and achieves a **0-byte 3-stage self-hosting fixed point** on both macOS ARM64 (`~1.6 s`) and Linux `x86_64`.
 - **4-OS + WebAssembly backend:** `macos-arm64` (`kqueue`), `linux-x86_64`/`linux-aarch64` (`epoll`), `windows-x86_64` (zero-POSIX Win32 COFF), and freestanding `wasm32`.
 - **Blood `v0.0.26`–`v0.0.28` chronological parity:** `pkg/tls` `Tls`/`Disabled` + `basicConstraints CA:TRUE` guard, `std/math` cancellation-free `sinh`/`tanh` + pure-Ferro `asinh`/`acosh`/`atanh` + `std.f64.from_bits`, `pkg/http` static dotfile denial + cross-origin redirect auth stripping, `std/mime` `.glb`/`.gltf`/`.ferro`, `std/cli` non-BrokenPipe stdout exit code, and `std/core` overflow-safe signed range helpers.
 - **Static soundness, zero-vtable generics/traits & zero-C FFI:** Single-pass type, arity, exhaustiveness (`PatCover`), branch-sensitive use-after-move, `needs`/`fails` checks with `file:line:col` + RFC 8259 `--json` diagnostics (`schema_version: 1`), and compile-time `--plugger <plugger.lock>` provider binding (powering [Helms-AI/ferro-plugger](https://github.com/Helms-AI/ferro-plugger)).

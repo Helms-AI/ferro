@@ -50,7 +50,7 @@ test "c20_02_v030_version_and_zero_blood_ratchet_invariant" {
     if bin.len() == 0u64 { return }
 
     let ver: str = std.sys.Process.capture_sh("'${bin}' --version 2>&1")
-    assert c20_has_substr(ver, "ferro 0.3.0")
+    assert c20_has_substr(ver, "ferro 0.4.0")
 
     let r_metric: str = std.sys.Process.capture_sh("'${bin}' ratchet --metric 2>&1")
     let r_full: str = std.sys.Process.capture_sh("'${bin}' ratchet 2>&1")
