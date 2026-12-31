@@ -133,6 +133,51 @@ pub struct Grant {
     pub allow_callbacks: Vec<str>,
 }
 
+pub struct FfiArchive {
+    pub target: str,
+    pub url: str,
+    pub sha256: str,
+}
+
+pub fn is_valid_sha256_hex(h: str) -> bool {
+    if h.len() != 64u64 { return false }
+    let any_nonzero: bool = false
+    let i: u64 = 0u64
+    while i < 64u64 {
+        let b: u8 = h.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+        if b != 48u8 { any_nonzero = true }
+        i = i + 1u64
+    }
+    any_nonzero
+}
+
+pub fn is_valid_archive_target(t: str) -> bool {
+    if t == "linux-x64" || t == "linux-arm64" { return true }
+    if t == "macos-arm64" || t == "macos-x64" { return true }
+    if t == "windows-x64" || t == "ios-arm64" { return true }
+    if t == "ios-sim-arm64" || t == "android-arm64" { return true }
+    false
+}
+
+pub fn is_allowed_archive_url(url: str) -> bool {
+    if !pkg_arg_ok(url) { return false }
+    if !p_starts_with(url, "https://") { return false }
+    if p_contains(url, "@") || p_contains(url, "?") || p_contains(url, "#") || p_contains(url, "\\") { return false }
+    let slash: u64 = p_find_byte(url, 8u64, 47u8)
+    if slash <= 8u64 || slash >= url.len() { return false }
+    let host: str = p_sub(url, 8u64, slash)
+    host == "github.com" || host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
+}
+
+pub fn validate_ffi_archive(a: FfiArchive, allow_network: bool, cached: bool) -> str {
+    if !is_valid_archive_target(a.target) { return "unsupported Ffi.archives target: ${a.target}" }
+    if !is_allowed_archive_url(a.url) { return "Ffi.archives url rejected (must be clean https:// on allowlisted host): ${a.url}" }
+    if !is_valid_sha256_hex(a.sha256) { return "Ffi.archives sha256 must be 64 non-zero lowercase hex chars" }
+    if !allow_network && !cached { return "Ffi.archives artifact missing offline for target '${a.target}' (${a.sha256})" }
+    ""
+}
+
 pub struct PackageManifest {
     pub name: str,
     pub version: str,
@@ -143,6 +188,7 @@ pub struct PackageManifest {
     pub has_test_caps: bool,
     pub test_caps_mask: u32,
     pub has_ffi: bool,
+    pub ffi_archives: Vec<FfiArchive>,
     pub deps: Vec<DepSpec>,
     pub test_deps: Vec<DepSpec>,
     pub grants: Vec<Grant>,
@@ -154,6 +200,7 @@ pub fn pkg_manifest_empty() -> PackageManifest {
         has_caps: false, caps_mask: 0u32,
         has_test_caps: false, test_caps_mask: 0u32,
         has_ffi: false,
+        ffi_archives: Vec.new<FfiArchive>(),
         deps: Vec.new<DepSpec>(),
         test_deps: Vec.new<DepSpec>(),
         grants: Vec.new<Grant>(),

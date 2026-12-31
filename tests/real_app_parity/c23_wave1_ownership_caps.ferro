@@ -1,0 +1,74 @@
+// Wave 1 parity & hardening tests: BoxCell move-out, repeat-fill, fork/race_ok stateful-layer
+// rejection (including stateful layer named std.Unsafe), sibling std.Unsafe, and strict Ffi.archives.
+namespace c23;
+
+priv fn c23_has(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c23_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c23_01_std_mem_linear_box_and_repeat_fill" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test std/mem.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c23_02_fork_and_race_reject_stateful_layers_including_std_unsafe_shadow" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c23_probe_XXXXXX")
+    let clean_dir: str = dir.trim()
+    assert clean_dir.len() > 0u64
+
+    // 1. fork rejects stateful layer
+    let bad_fork: str = "namespace c23_bad1;\nservice Counter { fn get() -> u64 }\nlayer Counter.Live(val: u64): Counter { fn get() -> u64 { val } }\npub fn main() -> u8 {\n    let _t = fork { provide { Counter.Live(5u64) } { 0u64 } }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${clean_dir}/bad_fork.ferro", bad_fork)
+    let out1: str = std.sys.Process.capture_sh("'${bin}' check '${clean_dir}/bad_fork.ferro' 2>&1")
+    assert c23_has(out1, "stateful layer inside fork block")
+
+    // 2. race_ok rejects stateful layer
+    let bad_race: str = "namespace c23_bad2;\nservice Counter { fn get() -> u64 }\nlayer Counter.Live(val: u64): Counter { fn get() -> u64 { val } }\npub fn main() -> u8 {\n    let _r = race_ok { { provide { Counter.Live(5u64) } { 1u64 } }, { 2u64 } }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${clean_dir}/bad_race.ferro", bad_race)
+    let out2: str = std.sys.Process.capture_sh("'${bin}' check '${clean_dir}/bad_race.ferro' 2>&1")
+    assert c23_has(out2, "stateful layer inside fork block")
+
+    // 3. stateful layer named std.Unsafe inside fork MUST still be rejected
+    let bad_shadow: str = "namespace c23_bad3;\nservice Svc { fn get() -> u64 }\nlayer std.Unsafe(val: u64): Svc { fn get() -> u64 { val } }\npub fn main() -> u8 {\n    let _t = fork { provide { std.Unsafe(1u64) } { 0u64 } }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${clean_dir}/bad_shadow.ferro", bad_shadow)
+    let out3: str = std.sys.Process.capture_sh("'${bin}' check '${clean_dir}/bad_shadow.ferro' 2>&1")
+    assert c23_has(out3, "stateful layer inside fork block")
+
+    // 4. sibling std.Unsafe with stateless layer succeeds
+    let ok_src: str = "namespace c23_ok;\nservice Ping { fn pong() -> u64 }\nlayer Ping.Live: Ping { fn pong() -> u64 { 7u64 } }\npub fn main() -> u8 {\n    provide { std.Unsafe, Ping.Live } {\n        let _t = fork { provide { Ping.Live } { 7u64 } }\n    }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${clean_dir}/ok.ferro", ok_src)
+    let ok_rc: i32 = std.sys.Process.exec_sh("'${bin}' check '${clean_dir}/ok.ferro' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${clean_dir}'")
+    assert ok_rc == 0i32
+}
+
+test "c23_03_pkg_ffi_archives_gate" {
+    let bin: str = c23_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test compiler/pkg >/dev/null 2>&1") == 0i32
+}

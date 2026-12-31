@@ -2,13 +2,13 @@
   "schemaVersion": "blood-upstream-ratchet@1",
   "generatedAt": "2026-12-31T10:45:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 0,
+  "activeWave": 1,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
     "verified_or_superset": 7,
-    "partial": 0,
-    "missing": 31,
+    "partial": 4,
+    "missing": 27,
     "explicitly_excluded": 4,
     "parity_percent_floor": 18.4,
     "target_parity_percent": 100.0
@@ -436,9 +436,9 @@
         "anomalyco/blood#10984"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "partial",
       "wave": 1,
-      "security_memory_perf_notes": "Move-out frees backing cell cleanly with zero leaks and zero double-free under moved_mask."
+      "security_memory_perf_notes": "Wave 1a: added runtime-flagged BoxCell<T> helper with box_new/box_view/box_into_inner/box_is_empty failing EmptyBox after move-out (std/mem.ferro tests pass). Wave 1b remaining: compiler-enforced priv field access, linear std.Box<T: ?Discard> move/drop analysis, and heap backing cell free."
     },
     {
       "id": "blood-ownership-repeat-fill-clone",
@@ -450,9 +450,9 @@
         "v0.0.27"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 1,
-      "security_memory_perf_notes": "Closes pre-alpha ownership-checker soundness gaps; must add adversarial must_fail tests rejecting alias/UAF patterns."
+      "security_memory_perf_notes": "Wave 1a: added monomorphic repeat_fill_u64 and repeat_fill_str_clone helpers with explicit clone semantics in std/mem.ferro. Wave 1b remaining: compiler-enforced generic [val; N] T: Clone bound, interior-mutable implicit copy rejection, and adversarial must_fail ownership tests."
     },
     {
       "id": "blood-service-default-params-and-fork-layers",
@@ -467,9 +467,9 @@
         "#12333"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 1,
-      "security_memory_perf_notes": "Fail-closed on stateful/cleanup-bearing inner fork layers and non-std.ffi raw pointer origins; prevent capability escalation."
+      "security_memory_perf_notes": "Wave 1a: fail-closed rejection of stateful layers inside fork, race_ok, and all blocks (including stateful layer named std.Unsafe, checked via in_fork_depth reset per fn/test), plus sibling std.Unsafe provider allowance in provide { ... } (#12323); verified by c23_02. Wave 1b remaining: default service-op params (#11050), cleanup-bearing fork layers, std.ffi raw-pointer origin enforcement (#12333), and needs { std.Unsafe } clause wiring."
     },
     {
       "id": "blood-grant-source-and-ffi-archives",
@@ -483,9 +483,9 @@
         "v0.0.28"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 1,
-      "security_memory_perf_notes": "Dependent on PR #9; require exact SHA-256 verification and strict --frozen/--offline fail-closed behavior; allowlist archive URLs."
+      "security_memory_perf_notes": "Wave 1a: Grant.source pre-existed; added strict Ffi.archives parser/renderer/validator (rejects HTTP, unallowlisted hosts, userinfo/query/fragment/backslash, bad or all-zero SHA-256, unknown or duplicate targets, duplicate fields/keys, non-Ffi payload, unknown Ffi keys) and wired validate_ffi_archive into pkg_resolve_and_validate for both root and dependency packages against cache/native/<sha256> when offline. Wave 1b remaining: live HTTPS download + SHA-256 byte verification of fetched archives (required for Wave 5 AWS-LC)."
     },
     {
       "id": "blood-std-math-fma-free-fastpaths",

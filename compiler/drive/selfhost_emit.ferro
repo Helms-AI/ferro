@@ -4746,6 +4746,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_has_fails = false
             c.cur_inst_depth = 0u8
             c.moved_mask = 0u64
+            c.in_fork_depth = 0u32
             c.terminated = false
             let _ = emit_block(mut c, false)
             if !c.terminated { c.fn_body.push("  ret void\n") }
@@ -4783,6 +4784,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_has_fails = fi.has_fails
             c.cur_inst_depth = fi.inst_depth
             c.moved_mask = 0u64
+            c.in_fork_depth = 0u32
             c.terminated = false
 
             // Bind captured layer parameters from thread-local @__sh_layer_ctx

@@ -1,8 +1,8 @@
-# Blood → Ferro Upstream Parity Ratchet Plan (Wave 0 Baseline)
+# Blood → Ferro Upstream Parity Ratchet Plan (Wave 1a Progress)
 
-> **Ratchet Score:** **18.4%** baseline floor (**7 / 38** in-scope items `parity_verified` or `ferro_superset`; **0** `partial`; **31** `missing`; **4** `explicitly_excluded`)  
+> **Ratchet Score:** **18.4%** verified baseline floor (**7 / 38** in-scope items `parity_verified` or `ferro_superset`; **4** `partial` in Wave 1a; **27** `missing`; **4** `explicitly_excluded`)
 > **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)  
-> **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`379 KB`), 0-byte 3-stage self-hosting, or security invariants.
+> **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`432 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
 
 ---
 
@@ -63,7 +63,7 @@ Every wave targets **one** Ferro repository (session-per-repo handoff), runs on 
 
 | Wave | Target Repo (`develop`) | Focus | Disjoint Worker Tracks |
 | :---: | :--- | :--- | :--- |
-| **1** | `Helms-AI/ferro` | Core Ownership, Package System & Capabilities | `track-a`: `Grant.source` + `Ffi.archives` SHA-256 & `--frozen`/`--offline`; `track-b`: `Box<T: ?Discard>` + `into_inner` + `T: Clone` repeat-fill; `track-c`: default service params + `BirOp.Fork` + `std.ffi` ptr origin |
+| **1** | `Helms-AI/ferro` | Core Ownership, Package System & Capabilities *(Wave 1a `partial`, 1b pending)* | `track-a`: `Grant.source` + `Ffi.archives` SHA-256 & `--frozen`/`--offline`; `track-b`: `Box<T: ?Discard>` + `into_inner` + `T: Clone` repeat-fill; `track-c`: default service params + `BirOp.Fork` + `std.ffi` ptr origin |
 | **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + `zstd` scratch API |
 | **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, RSS shrink; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
 | **4** | `Helms-AI/ferro` | Data, Storage, gRPC, Regex & Compression | `track-a`: `bsqlite` OpenBytes/FTS5/ChaCha20; `track-b`: `parquet` writer; `track-c`: `grpc` codecs/64 KiB cap; `track-d`: `regex` `max_ops` + `xz` CLMUL/Delta/BCJ |

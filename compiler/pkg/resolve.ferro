@@ -520,6 +520,17 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
         gi = gi + 1u64
     }
 
+    let rfai: u64 = 0u64
+    while rfai < root.ffi_archives.len() {
+        let rfa: FfiArchive = root.ffi_archives[rfai]
+        let rfa_cached: bool = std.sys.Fs.exists(p_path_join(ctx.cache, "native/${rfa.sha256}"))
+        let rfa_err: str = validate_ffi_archive(rfa, !ctx.offline, rfa_cached)
+        if rfa_err.len() > 0u64 {
+            return ResolveResult { ok: false, exit_code: 3u8, err: "root package Ffi.archives check failed: ${rfa_err}", lock: empty_lk, hints: empty_hints }
+        }
+        rfai = rfai + 1u64
+    }
+
     let queue: Vec<QueueItem> = Vec.new<QueueItem>()
     let di: u64 = 0u64
     while di < root.deps.len() {
@@ -652,6 +663,16 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
         }
         if !(pr.pkg.name == resolved.name) {
             return ResolveResult { ok: false, exit_code: 1u8, err: "package name mismatch: expected '${resolved.name}', fetched manifest declares '${pr.pkg.name}'", lock: empty_lk, hints: empty_hints }
+        }
+        let fai: u64 = 0u64
+        while fai < pr.pkg.ffi_archives.len() {
+            let fa: FfiArchive = pr.pkg.ffi_archives[fai]
+            let fa_cached: bool = std.sys.Fs.exists(p_path_join(ctx.cache, "native/${fa.sha256}"))
+            let fa_err: str = validate_ffi_archive(fa, !ctx.offline, fa_cached)
+            if fa_err.len() > 0u64 {
+                return ResolveResult { ok: false, exit_code: 3u8, err: "dependency '${resolved.name}' Ffi.archives check failed: ${fa_err}", lock: empty_lk, hints: empty_hints }
+            }
+            fai = fai + 1u64
         }
         if edge.version.len() > 0u64 && !lock_version_satisfies_floor(edge.version, pr.pkg.version) {
             return ResolveResult { ok: false, exit_code: 1u8, err: "package '${resolved.name}' version '${pr.pkg.version}' does not satisfy floor '${edge.version}'", lock: empty_lk, hints: empty_hints }

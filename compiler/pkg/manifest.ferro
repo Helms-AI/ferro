@@ -448,6 +448,92 @@ pub struct ParsePkgResult { pub ok: bool, pub err: str, pub pkg: PackageManifest
 pub struct ParseWsResult { pub ok: bool, pub err: str, pub ws: WorkspaceManifest }
 pub struct ParseLockResult { pub ok: bool, pub err: str, pub lock: PackageLock }
 
+priv fn mp_read_ffi_archive_list(mut p: MParser) -> Vec<FfiArchive> {
+    let out: Vec<FfiArchive> = Vec.new<FfiArchive>()
+    if !mp_eat(mut p, MTK_LBRACK) {
+        mp_fail(mut p, "expected '[' for Ffi.archives")
+        return out
+    }
+    while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let tag: MTok = mp_peek(p)
+        if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Archive") {
+            mp_fail(mut p, "expected Archive { target, url, sha256 } in Ffi.archives")
+            return out
+        }
+        let _ = mp_bump(mut p)
+        if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Archive"); return out }
+        let tgt: str = ""
+        let url: str = ""
+        let sha: str = ""
+        let s_tgt: bool = false
+        let s_url: bool = false
+        let s_sha: bool = false
+        while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+            let kt: MTok = mp_peek(p)
+            if kt.kind != MTK_IDENT { mp_fail(mut p, "expected field name in Archive"); return out }
+            let ak: str = mp_tok_text(p, mp_bump(mut p))
+            if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' after '${ak}' in Archive"); return out }
+            if ak == "target" {
+                if s_tgt { mp_fail(mut p, "duplicate field 'target' in Archive"); return out }
+                tgt = mp_read_str(mut p, "target"); s_tgt = true
+            } else if ak == "url" {
+                if s_url { mp_fail(mut p, "duplicate field 'url' in Archive"); return out }
+                url = mp_read_str(mut p, "url"); s_url = true
+            } else if ak == "sha256" {
+                if s_sha { mp_fail(mut p, "duplicate field 'sha256' in Archive"); return out }
+                sha = mp_read_str(mut p, "sha256"); s_sha = true
+            } else { mp_fail(mut p, "unknown field '${ak}' in Archive"); return out }
+            let _ = mp_eat(mut p, MTK_COMMA)
+        }
+        if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Archive"); return out }
+        let di: u64 = 0u64
+        while di < out.len() {
+            if out[di].target == tgt { mp_fail(mut p, "duplicate target '${tgt}' in Ffi.archives"); return out }
+            di = di + 1u64
+        }
+        let a: FfiArchive = FfiArchive { target: tgt, url: url, sha256: sha }
+        let verr: str = validate_ffi_archive(a, true, true)
+        if verr.len() > 0u64 { mp_fail(mut p, verr); return out }
+        out.push(a)
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' closing Ffi.archives") }
+    out
+}
+
+priv fn mp_read_ffi_archives(mut p: MParser) -> Vec<FfiArchive> {
+    let out: Vec<FfiArchive> = Vec.new<FfiArchive>()
+    let t: MTok = mp_peek(p)
+    if t.kind != MTK_IDENT || !(mp_tok_text(p, t) == "Ffi") {
+        mp_fail(mut p, "expected Ffi { .. } for Package.ffi")
+        return out
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Ffi"); return out }
+    let seen_archives: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let kt: MTok = mp_peek(p)
+        if kt.kind != MTK_IDENT { mp_fail(mut p, "expected field name in Ffi"); return out }
+        let fk: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' after '${fk}' in Ffi"); return out }
+        if fk == "archives" {
+            if seen_archives { mp_fail(mut p, "duplicate field 'archives' in Ffi"); return out }
+            seen_archives = true
+            let parsed: Vec<FfiArchive> = mp_read_ffi_archive_list(mut p)
+            let i: u64 = 0u64
+            while i < parsed.len() { out.push(parsed[i]); i = i + 1u64 }
+        } else if fk == "libs" || fk == "link" || fk == "headers" || fk == "flags" {
+            mp_skip_val(mut p)
+        } else {
+            mp_fail(mut p, "unknown field '${fk}' in Ffi")
+            return out
+        }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Ffi") }
+    out
+}
+
 pub fn parse_package_manifest(src: str) -> ParsePkgResult {
     let m: PackageManifest = pkg_manifest_empty()
     let p: MParser = mp_new(src)
@@ -475,7 +561,11 @@ pub fn parse_package_manifest(src: str) -> ParsePkgResult {
         else if k == "deps" { m.deps = mp_read_dep_list(mut p, "deps") }
         else if k == "test_deps" { m.test_deps = mp_read_dep_list(mut p, "test_deps") }
         else if k == "grants" { m.grants = mp_read_grant_list(mut p) }
-        else if k == "ffi" { m.has_ffi = true; mp_skip_val(mut p) }
+        else if k == "ffi" {
+            if m.has_ffi { mp_fail(mut p, "duplicate field 'ffi' in Package"); break }
+            m.has_ffi = true
+            m.ffi_archives = mp_read_ffi_archives(mut p)
+        }
         else if k == "trust" || k == "batches" || k == "unloaded" || k == "toolchain" || k == "windows" {
             mp_skip_val(mut p)
         } else {
@@ -832,6 +922,19 @@ pub fn render_package_manifest(m: PackageManifest) -> str {
         let i: u64 = 0u64
         while i < m.test_deps.len() { out.push("        "); out.push(render_dep(m.test_deps[i])); out.push("\n"); i = i + 1u64 }
         out.push("    ]\n")
+    }
+    if m.ffi_archives.len() > 0u64 {
+        out.push("    ffi: Ffi {\n        archives: [\n")
+        let ai: u64 = 0u64
+        while ai < m.ffi_archives.len() {
+            let a: FfiArchive = m.ffi_archives[ai]
+            out.push("            Archive { target: "); out.push(lock_quote(a.target))
+            out.push(", url: "); out.push(lock_quote(a.url))
+            out.push(", sha256: "); out.push(lock_quote(a.sha256))
+            out.push(" }\n")
+            ai = ai + 1u64
+        }
+        out.push("        ]\n    }\n")
     }
     if m.grants.len() > 0u64 {
         out.push("    grants: [\n")
