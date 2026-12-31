@@ -1,0 +1,271 @@
+// End-to-end TDD suite for Ferro's Blood-parity zero-registry GitHub package system:
+// dotted package names, .Git { path }, monorepo sibling resolution, .ws-* receipts,
+// --offline / --frozen, tampered lock & cache refusal, symlink refusal, caps / Grant / allow_ffi
+// refusals, fetched grants/test_deps isolation, .Path, .Ferro override, and workspace globs.
+namespace c22;
+
+priv fn c22_has(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c22_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "${std.sys.Env.cwd()}/target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "${std.sys.Env.cwd()}/ferro/target/release/ferro" }
+    ""
+}
+
+test "c22_01_git_path_monorepo_siblings_and_build" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_mono_test"
+    let _ = std.sys.Process.exec_sh("rm -rf '${root}' && mkdir -p '${root}/mono/pkg/web/connectors/src' '${root}/mono/pkg/web/connectors/oauth/src' '${root}/app/src' '${root}/cache'")
+    assert std.sys.Fs.write_str("${root}/mono/workspace.ferro", "Workspace { members: [\"pkg/**\"] }\n")
+    assert std.sys.Fs.write_str("${root}/mono/pkg/web/connectors/oauth/package.ferro", "Package {\n    name: \"web.connectors.oauth\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: []\n}\n")
+    assert std.sys.Fs.write_str("${root}/mono/pkg/web/connectors/oauth/src/lib.ferro", "namespace web.connectors.oauth;\npub fn token_len() -> u64 { 42u64 }\n")
+    assert std.sys.Fs.write_str("${root}/mono/pkg/web/connectors/package.ferro", "Package {\n    name: \"web.connectors\"\n    version: \"0.1.0\"\n    src: \"src\"\n    caps: []\n    deps: [Dep { name: \"web.connectors.oauth\" }]\n}\n")
+    assert std.sys.Fs.write_str("${root}/mono/pkg/web/connectors/src/lib.ferro", "namespace web.connectors;\npub fn magic() -> u64 { web.connectors.oauth.token_len() + 7u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/mono' init -q && git -C '${root}/mono' config user.email t@t && git -C '${root}/mono' config user.name t && git -C '${root}/mono' add -A && git -C '${root}/mono' commit -q -m init && git -C '${root}/mono' tag v0.1.0") == 0i32
+
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"demo\"\n    src: \"src\"\n    entry: \"demo.main\"\n    deps: [\n        Dep { name: \"web.connectors\", source: .Git { url: \"file://${root}/mono\", tag: \"v0.1.0\", path: \"pkg/web/connectors\" } }\n    ]\n}\n")
+    assert std.sys.Fs.write_str("${root}/app/src/main.ferro", "namespace demo;\npub fn main() -> u8 {\n    let v: u64 = web.connectors.magic()\n    assert v == 49u64\n    std.sys.Stdio.write_out(\"MONO_OK_49\")\n    0u8\n}\n")
+
+    let lk_out: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock 2>&1")
+    let lk_txt: str = std.sys.Fs.read_str("${root}/app/package.lock")
+    assert c22_has(lk_out, "2 package(s) verified")
+    assert c22_has(lk_txt, "web.connectors")
+    assert c22_has(lk_txt, "web.connectors.oauth")
+    assert c22_has(lk_txt, "blake3:")
+    assert c22_has(lk_txt, "pkg/web/connectors/oauth")
+    // Verify bare mirror, flock lock file, and immutable .ws-* receipt exist.
+    let mir_cnt: str = std.sys.Process.capture_sh("ls '${root}/cache/git'/*.git/HEAD '${root}/cache/git'/*.lock '${root}/cache'/.ws-* 2>/dev/null | wc -l")
+    assert c22_has(mir_cnt, "3")
+
+    // Verify pkg info & pkg why offline.
+    let info_out: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg info web.connectors 2>&1")
+    let why_out: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg why web.connectors.oauth 2>&1")
+    assert c22_has(info_out, "pkg/web/connectors")
+    assert c22_has(why_out, "demo -> web.connectors -> web.connectors.oauth")
+
+    // Build and execute app from cached packages without any ../sibling paths!
+    // (FERRO_PKG_ALLOW_LOCAL=1 required for transitive file:// sibling repos, exact Blood parity.)
+    let b_rc: i32 = std.sys.Process.exec_sh("FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' build --offline --frozen '${root}/app' -o '${root}/app_bin' 2>'${root}/b.err'")
+    assert b_rc == 0i32
+    let run_out: str = std.sys.Process.capture_sh("'${root}/app_bin'")
+    assert run_out == "MONO_OK_49"
+
+    // --offline & --frozen pass when warm and matching; without FERRO_PKG_ALLOW_LOCAL transitive file:// is refused.
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --offline --frozen >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg fetch --offline --frozen >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg lock --frozen >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg update --frozen >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg remove web.connectors --frozen >/dev/null 2>&1") != 0i32
+    // Cold --offline fails.
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cold_cache' '${bin}' pkg fetch --offline >/dev/null 2>&1") != 0i32
+
+    // Tampered lock hash fails closed.
+    let bad_lk: str = "Lock {\n  deps: [\n    LockedDep {\n      name: \"web.connectors\"\n      url: \"file://${root}/mono\"\n      rev: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n      hash: \"blake3:0000000000000000000000000000000000000000000000000000000000000000\"\n      path: \"pkg/web/connectors\"\n    }\n  ]\n}\n"
+    assert std.sys.Fs.write_str("${root}/app/package.lock", bad_lk)
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --offline >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("FERRO_PKG_CACHE='${root}/cache' '${bin}' check '${root}/app' >/dev/null 2>&1") != 0i32
+
+    // Restore valid lock, tamper one cached file byte -> BLAKE3 recomputation catches it!
+    assert std.sys.Fs.write_str("${root}/app/package.lock", lk_txt)
+    let _ = std.sys.Process.exec_sh("find '${root}/cache' -path '*/src/lib.ferro' -exec chmod 644 {} \\; -exec sh -c 'printf x >> \"$1\"' _ {} \\; -exec chmod 444 {} \\;")
+    let t_err: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --offline 2>&1")
+    assert c22_has(t_err, "hash mismatch")
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+test "c22_02_root_only_repo_and_symlink_refusal" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_sec_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/nows/pkg/a' '${root}/nows/pkg/b' '${root}/sym' '${root}/app1' '${root}/app2' '${root}/app3' '${root}/cache'")
+    // Root-only repo (no workspace.ferro) must fail closed on sibling dep.
+    assert std.sys.Fs.write_str("${root}/nows/pkg/a/package.ferro", "Package { name: \"a\", deps: [Dep { name: \"b\" }] }\n")
+    assert std.sys.Fs.write_str("${root}/nows/pkg/a/lib.ferro", "namespace a;\npub fn f() -> u64 { 1u64 }\n")
+    assert std.sys.Fs.write_str("${root}/nows/pkg/b/package.ferro", "Package { name: \"b\" }\n")
+    assert std.sys.Fs.write_str("${root}/nows/pkg/b/lib.ferro", "namespace b;\npub fn g() -> u64 { 2u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/nows' init -q && git -C '${root}/nows' config user.email t@t && git -C '${root}/nows' config user.name t && git -C '${root}/nows' add -A && git -C '${root}/nows' commit -q -m init && git -C '${root}/nows' tag v1") == 0i32
+    assert std.sys.Fs.write_str("${root}/app1/package.ferro", "Package { name: \"app1\", deps: [Dep { name: \"a\", source: .Git { url: \"file://${root}/nows\", tag: \"v1\", path: \"pkg/a\" } }] }\n")
+    assert std.sys.Fs.write_str("${root}/app1/main.ferro", "namespace app1;\npub fn main() -> u8 { 0u8 }\n")
+    let e1: str = std.sys.Process.capture_sh("cd '${root}/app1' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock 2>&1")
+    assert c22_has(e1, "workspace.ferro")
+    assert c22_has(std.sys.Process.capture_sh("ls '${root}/cache'/.ws-none-* 2>/dev/null | wc -l"), "1")
+
+    // Symlink in Git tree must be refused.
+    assert std.sys.Fs.write_str("${root}/sym/package.ferro", "Package { name: \"sym\" }\n")
+    assert std.sys.Fs.write_str("${root}/sym/real.ferro", "namespace sym;\n")
+    assert std.sys.Process.exec_sh("ln -s real.ferro '${root}/sym/link.ferro' && git -C '${root}/sym' init -q && git -C '${root}/sym' config user.email t@t && git -C '${root}/sym' config user.name t && git -C '${root}/sym' add -A && git -C '${root}/sym' commit -q -m init && git -C '${root}/sym' tag v1") == 0i32
+    assert std.sys.Fs.write_str("${root}/app2/package.ferro", "Package { name: \"app2\", deps: [Dep { name: \"sym\", source: .Git { url: \"file://${root}/sym\", tag: \"v1\" } }] }\n")
+    let e2: str = std.sys.Process.capture_sh("cd '${root}/app2' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock 2>&1")
+    assert c22_has(e2, "symlink")
+
+    // Non-HTTPS URLs refused without FERRO_PKG_ALLOW_LOCAL.
+    assert std.sys.Fs.write_str("${root}/app3/package.ferro", "Package { name: \"app3\", deps: [Dep { name: \"sym\", source: .Git { url: \"http://example.com/a.git\", tag: \"v1\" } }] }\n")
+    let e3: str = std.sys.Process.capture_sh("cd '${root}/app3' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg lock 2>&1")
+    assert c22_has(e3, "disallowed Git URL")
+
+    // Also verify missing subpath and .lock schema_version / duplicate rejections.
+    assert std.sys.Fs.write_str("${root}/app1/package.ferro", "Package { name: \"app1\", deps: [Dep { name: \"a\", source: .Git { url: \"file://${root}/nows\", tag: \"v1\", path: \"pkg/missing\" } }] }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/app1' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1") != 0i32
+
+    // Invalid github: coordinates & @ref on .Ferro refused.
+    assert std.sys.Process.exec_sh("cd '${root}/app3' && '${bin}' pkg add 'github:../bad@v1' --dry-run >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app3' && '${bin}' pkg add 'github:a/b@v1' --tag v2 --dry-run >/dev/null 2>&1") != 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/app3' && '${bin}' pkg add 'core@v1.0.0' --dry-run >/dev/null 2>&1") != 0i32
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+test "c22_03_caps_grants_allow_ffi_and_isolation" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_caps_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/repo/pkg/mid' '${root}/repo/pkg/leaf' '${root}/repo/pkg/evil' '${root}/repo/pkg/ffilib' '${root}/app/src' '${root}/cap_local/src' '${root}/cache'")
+    assert std.sys.Fs.write_str("${root}/repo/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/evil/package.ferro", "Package { name: \"evil\", caps: [.Process] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/evil/lib.ferro", "namespace evil;\npub fn bad() -> u64 { 0u64 }\n")
+    // leaf declares test_deps: [evil] and fetched grants (both MUST be ignored/not fetched!)
+    assert std.sys.Fs.write_str("${root}/repo/pkg/leaf/package.ferro", "Package {\n    name: \"leaf\"\n    caps: [.Fs]\n    test_deps: [Dep { name: \"evil\" }]\n    grants: [Grant { via: [\"leaf\", \"evil\"], source: .Ferro, caps: [.Process] }]\n}\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/leaf/lib.ferro", "namespace leaf;\npub fn ok() -> bool { std.sys.Fs.exists(\"/tmp\") }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/mid/package.ferro", "Package { name: \"mid\", caps: [], deps: [Dep { name: \"leaf\" }] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/mid/lib.ferro", "namespace mid;\npub fn go() -> bool { leaf.ok() }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/ffilib/package.ferro", "Package { name: \"ffilib\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/ffilib/lib.ferro", "namespace ffilib;\nextern fn getpid() -> i32\npub fn pid() -> i32 { getpid() }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/repo' init -q && git -C '${root}/repo' config user.email t@t && git -C '${root}/repo' config user.name t && git -C '${root}/repo' add -A && git -C '${root}/repo' commit -q -m init && git -C '${root}/repo' tag v1") == 0i32
+
+    // 1. Transitive dep needing .Fs without root Grant -> exit 3 with Grant hint!
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"capp\"\n    src: \"src\"\n    deps: [Dep { name: \"mid\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"pkg/mid\" } }]\n}\n")
+    assert std.sys.Fs.write_str("${root}/app/src/main.ferro", "namespace capp;\npub fn main() -> u8 { if mid.go() { 0u8 } else { 1u8 } }\n")
+    let rc_no_g: i32 = std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >'${root}/g.out' 2>&1")
+    let g_err: str = std.sys.Fs.read_str("${root}/g.out")
+    assert rc_no_g == 3i32
+    assert c22_has(g_err, "Grant { via: [\"mid\", \"leaf\"]")
+    assert c22_has(g_err, "caps: [.Fs]")
+
+    // 2. Direct dep cannot have a Grant!
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"capp\"\n    src: \"src\"\n    deps: [Dep { name: \"mid\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"pkg/mid\" } }]\n    grants: [Grant { via: [\"mid\", \"mid\"], source: .Git { url: \"file://${root}/repo\", path: \"pkg/mid\" }, caps: [.Fs] }]\n}\n")
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1") != 0i32
+
+    // 3. Valid root Grant allows lock & build, and fetched `evil` test_dep is NOT locked!
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"capp\"\n    src: \"src\"\n    deps: [Dep { name: \"mid\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"pkg/mid\" } }]\n    grants: [Grant { via: [\"mid\", \"leaf\"], source: .Git { url: \"file://${root}/repo\", path: \"pkg/leaf\" }, caps: [.Fs] }]\n}\n")
+    let rc_ok: i32 = std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1")
+    let lk_ok: str = std.sys.Fs.read_str("${root}/app/package.lock")
+    assert rc_ok == 0i32
+    assert c22_has(lk_ok, "leaf")
+    assert !c22_has(lk_ok, "evil")
+    assert std.sys.Process.exec_sh("FERRO_PKG_CACHE='${root}/cache' '${bin}' check '${root}/app' >/dev/null 2>&1") == 0i32
+
+    // 4. `ferro pkg remove mid` prunes the orphaned Grant!
+    let rm_out: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' '${bin}' pkg remove mid 2>&1")
+    assert c22_has(rm_out, "pruned 1 grant(s)")
+    assert !c22_has(std.sys.Fs.read_str("${root}/app/package.ferro"), "Grant {")
+
+    // 5. Compile-time caps check on local package: caps: [] refuses std.sys.Fs, allows std.perf.now_ns().
+    assert std.sys.Fs.write_str("${root}/cap_local/package.ferro", "Package { name: \"cloc\", src: \"src\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/cap_local/src/main.ferro", "namespace cloc;\npub fn main() -> u8 { let _ = std.sys.Fs.exists(\"/tmp\"); 0u8 }\n")
+    let cap_err: str = std.sys.Process.capture_sh("'${bin}' check '${root}/cap_local' 2>&1")
+    assert c22_has(cap_err, "capability .Fs not granted")
+    assert std.sys.Fs.write_str("${root}/cap_local/src/main.ferro", "namespace cloc;\npub fn main() -> u8 { let _ = std.perf.now_ns(); 0u8 }\n")
+    assert std.sys.Process.exec_sh("'${bin}' check '${root}/cap_local' >/dev/null 2>&1") == 0i32
+
+    // 6. External package using extern fn without allow_ffi: true refused at compile time!
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"capp\"\n    src: \"src\"\n    deps: [Dep { name: \"ffilib\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"pkg/ffilib\" } }]\n}\n")
+    assert std.sys.Fs.write_str("${root}/app/src/main.ferro", "namespace capp;\npub fn main() -> u8 { let _ = ffilib.pid(); 0u8 }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >/dev/null 2>&1") == 0i32
+    let ffi_err: str = std.sys.Process.capture_sh("FERRO_PKG_CACHE='${root}/cache' '${bin}' check '${root}/app' 2>&1")
+    assert c22_has(ffi_err, "allow_ffi")
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+test "c22_04_path_ferro_override_and_workspace_globs" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_ws_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/ws/pkg/web/connectors' '${root}/ws/apps/demo/src' '${root}/extlib' '${root}/official/pkg/helper' '${root}/off_app' '${root}/cache'")
+    // Workspace ** glob + dotted sibling + .Path dep.
+    assert std.sys.Fs.write_str("${root}/ws/workspace.ferro", "Workspace { members: [\"pkg/**\", \"apps/*\"] }\n")
+    assert std.sys.Fs.write_str("${root}/ws/pkg/web/connectors/package.ferro", "Package { name: \"web.connectors\" }\n")
+    assert std.sys.Fs.write_str("${root}/ws/pkg/web/connectors/lib.ferro", "namespace web.connectors;\npub fn v() -> u64 { 10u64 }\n")
+    assert std.sys.Fs.write_str("${root}/extlib/package.ferro", "Package { name: \"extlib\" }\n")
+    assert std.sys.Fs.write_str("${root}/extlib/lib.ferro", "namespace extlib;\npub fn w() -> u64 { 5u64 }\n")
+    assert std.sys.Fs.write_str("${root}/ws/apps/demo/package.ferro", "Package {\n    name: \"demo\"\n    src: \"src\"\n    deps: [\n        Dep { name: \"web.connectors\" }\n        Dep { name: \"extlib\", source: .Path { path: \"../../../extlib\" } }\n    ]\n}\n")
+    assert std.sys.Fs.write_str("${root}/ws/apps/demo/src/main.ferro", "namespace demo;\npub fn main() -> u8 {\n    assert web.connectors.v() + extlib.w() == 15u64\n    std.sys.Stdio.write_out(\"WS_OK_15\")\n    0u8\n}\n")
+    assert std.sys.Process.exec_sh("'${bin}' build '${root}/ws/apps/demo' -o '${root}/ws_bin' >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.capture_sh("'${root}/ws_bin'") == "WS_OK_15"
+
+    // .Ferro official source via FERRO_PKG_OFFICIAL_REPO records canonical Helms-AI/ferro URL in lock.
+    assert std.sys.Fs.write_str("${root}/official/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    assert std.sys.Fs.write_str("${root}/official/pkg/helper/package.ferro", "Package { name: \"helper\", version: \"0.3.0\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/official/pkg/helper/lib.ferro", "namespace helper;\npub fn hi() -> u64 { 99u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/official' init -q && git -C '${root}/official' config user.email t@t && git -C '${root}/official' config user.name t && git -C '${root}/official' add -A && git -C '${root}/official' commit -q -m init && git -C '${root}/official' tag v0.3.0") == 0i32
+    assert std.sys.Fs.write_str("${root}/off_app/package.ferro", "Package { name: \"off_app\", deps: [Dep { name: \"helper\", source: .Ferro }] }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/off_app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 FERRO_PKG_OFFICIAL_REPO='file://${root}/official' '${bin}' pkg lock >/dev/null 2>&1") == 0i32
+    let off_lk: str = std.sys.Fs.read_str("${root}/off_app/package.lock")
+    assert c22_has(off_lk, "https://github.com/Helms-AI/ferro.git")
+    assert !c22_has(off_lk, "file://${root}/official")
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+test "c22_05_submodule_hook_ro_cache_add_and_update" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_extra_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/sub/pkg/a' '${root}/app/src' '${root}/ro_cache/git' '${root}/cache'")
+
+    // 1. Tracked gitlink/submodule (mode 160000) must be refused on export.
+    assert std.sys.Fs.write_str("${root}/sub/package.ferro", "Package { name: \"sub\" }\n")
+    assert std.sys.Fs.write_str("${root}/sub/lib.ferro", "namespace sub;\npub fn v() -> u64 { 1u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/sub' init -q && git -C '${root}/sub' config user.email t@t && git -C '${root}/sub' config user.name t && git -C '${root}/sub' add -A && git -C '${root}/sub' commit -q -m init && git -C '${root}/sub' update-index --add --cacheinfo 160000,$(git -C '${root}/sub' rev-parse HEAD),nested && git -C '${root}/sub' commit -q -m sub && git -C '${root}/sub' tag v1") == 0i32
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package { name: \"eapp\", deps: [Dep { name: \"sub\", source: .Git { url: \"file://${root}/sub\", tag: \"v1\" } }] }\n")
+    let sub_err: str = std.sys.Process.capture_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock 2>&1")
+    assert c22_has(sub_err, "submodule")
+
+    // 2. Git hooks must never execute during lock/update, and pkg add/update work end-to-end.
+    let _ = std.sys.Process.exec_sh("mkdir -p '${root}/hk/pkg/lib' '${root}/hk_app'")
+    assert std.sys.Fs.write_str("${root}/hk/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    assert std.sys.Fs.write_str("${root}/hk/pkg/lib/package.ferro", "Package { name: \"lib\", version: \"0.1.0\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/hk/pkg/lib/lib.ferro", "namespace lib;\npub fn n() -> u64 { 1u64 }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/hk' init -q -b main && git -C '${root}/hk' config user.email t@t && git -C '${root}/hk' config user.name t && git -C '${root}/hk' add -A && git -C '${root}/hk' commit -q -m v1") == 0i32
+    assert std.sys.Process.exec_sh("printf '#!/bin/sh\ntouch ${root}/HOOK_RAN\n' > '${root}/hk/.git/hooks/post-checkout' && chmod +x '${root}/hk/.git/hooks/post-checkout' && cp '${root}/hk/.git/hooks/post-checkout' '${root}/hk/.git/hooks/post-merge' && cp '${root}/hk/.git/hooks/post-checkout' '${root}/hk/.git/hooks/reference-transaction'") == 0i32
+    assert std.sys.Fs.write_str("${root}/hk_app/package.ferro", "Package { name: \"hk_app\" }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/hk_app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg add 'file://${root}/hk' --branch main --path pkg/lib --name lib >/dev/null 2>&1") == 0i32
+    assert !std.sys.Fs.exists("${root}/HOOK_RAN")
+    let lk1: str = std.sys.Fs.read_str("${root}/hk_app/package.lock")
+    assert c22_has(lk1, "version: \"0.1.0\"")
+
+    // Advance branch and verify `pkg update` moves the locked version (without running hooks).
+    assert std.sys.Fs.write_str("${root}/hk/pkg/lib/package.ferro", "Package { name: \"lib\", version: \"0.2.0\", caps: [] }\n")
+    assert std.sys.Process.exec_sh("git -C '${root}/hk' add -A && git -C '${root}/hk' commit -q -m v2 && rm -f '${root}/HOOK_RAN'") == 0i32
+    assert std.sys.Process.exec_sh("cd '${root}/hk_app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg update lib >/dev/null 2>&1") == 0i32
+    let lk2: str = std.sys.Fs.read_str("${root}/hk_app/package.lock")
+    assert c22_has(lk2, "version: \"0.2.0\"")
+    assert !std.sys.Fs.exists("${root}/HOOK_RAN")
+
+    // 3. Read-only cache (chmod 555) under --offline --dry-run must NOT create any .lock file.
+    let _ = std.sys.Process.exec_sh("rm -rf '${root}/ro_cache' && mkdir -p '${root}/ro_cache' && cp -R '${root}/cache/.' '${root}/ro_cache/' && rm -f '${root}/ro_cache/git/'*.lock && chmod -R a-w '${root}/ro_cache'")
+    assert std.sys.Process.exec_sh("cd '${root}/hk_app' && FERRO_PKG_CACHE='${root}/ro_cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg fetch --offline --dry-run >/dev/null 2>&1") == 0i32
+    assert c22_has(std.sys.Process.capture_sh("ls '${root}/ro_cache/git/'*.lock 2>/dev/null | wc -l"), "0")
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}

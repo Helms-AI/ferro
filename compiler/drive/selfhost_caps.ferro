@@ -1,0 +1,334 @@
+// Ferro Self-Hosted Compiler — Offline Lockfile Helpers & Compile-Time Capability / Grant Gate.
+// Zero runtime IR overhead and 0-byte IR diff when no package declares `caps` or external deps.
+namespace compiler.selfhost;
+
+pub const PCAP_FS: u32 = 1u32
+pub const PCAP_NET: u32 = 2u32
+pub const PCAP_PROCESS: u32 = 4u32
+pub const PCAP_ENV: u32 = 8u32
+pub const PCAP_STDIO: u32 = 16u32
+pub const PCAP_TTY: u32 = 32u32
+pub const PCAP_CLOCK: u32 = 64u32
+pub const PCAP_RANDOM: u32 = 128u32
+pub const PCAP_DB: u32 = 256u32
+pub const PCAP_SCHEDULER: u32 = 512u32
+pub const PCAP_ALL_LOCAL: u32 = 1023u32
+
+pub struct PkgCapScope {
+    pub start: u32,
+    pub end: u32,
+    pub pkg_name: str,
+    pub has_cap_limit: bool,
+    pub cap_mask: u32,
+    pub allow_ffi: bool,
+    pub is_external: bool,
+}
+
+@noinline
+pub fn pcap_word(bit: u32) -> str {
+    if bit == PCAP_FS { return ".Fs" }
+    if bit == PCAP_NET { return ".Net" }
+    if bit == PCAP_PROCESS { return ".Process" }
+    if bit == PCAP_ENV { return ".Env" }
+    if bit == PCAP_STDIO { return ".Stdio" }
+    if bit == PCAP_TTY { return ".Tty" }
+    if bit == PCAP_CLOCK { return ".Clock" }
+    if bit == PCAP_RANDOM { return ".Random" }
+    if bit == PCAP_DB { return ".Db" }
+    if bit == PCAP_SCHEDULER { return ".Scheduler" }
+    ""
+}
+
+@noinline
+pub fn pcap_from_word(w: str) -> u32 {
+    if w == "Fs" { return PCAP_FS }
+    if w == "Net" { return PCAP_NET }
+    if w == "Process" { return PCAP_PROCESS }
+    if w == "Env" { return PCAP_ENV }
+    if w == "Stdio" { return PCAP_STDIO }
+    if w == "Tty" { return PCAP_TTY }
+    if w == "Clock" { return PCAP_CLOCK }
+    if w == "Random" { return PCAP_RANDOM }
+    if w == "Db" { return PCAP_DB }
+    if w == "Scheduler" { return PCAP_SCHEDULER }
+    0u32
+}
+
+@noinline
+pub fn pcap_mask_text(mask: u32) -> str {
+    let out: str = "["
+    let bits: u32 = 1u32
+    let first: bool = true
+    while bits <= 512u32 {
+        if (mask & bits) != 0u32 {
+            if !first { out.push(", ") }
+            out.push(pcap_word(bits))
+            first = false
+        }
+        bits = bits << 1u32
+    }
+    out.push("]")
+    out
+}
+
+@noinline
+pub fn resolve_pkg_cache_dir_offline() -> str {
+    let ov: str = std.sys.Env.var("FERRO_PKG_CACHE")
+    if ov.len() > 0u64 { return ov }
+    let xdg: str = std.sys.Env.var("XDG_CACHE_HOME")
+    if xdg.len() > 0u64 && xdg.byte(0u64) == 47u8 { return path_join(xdg, "ferro/v1/pkgs") }
+    let home: str = std.sys.Env.var("HOME")
+    if home.len() > 0u64 && home.byte(0u64) == 47u8 { return path_join(home, ".cache/ferro/v1/pkgs") }
+    ""
+}
+
+@noinline
+pub fn is_valid_blake3_pin(h: str) -> bool {
+    if !str_starts_with(h, "blake3:") || h.len() != 71u64 { return false }
+    let i: u64 = 7u64
+    while i < 71u64 {
+        let b: u8 = h.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@noinline
+pub fn is_confined_rel_path(p: str) -> bool {
+    if p.len() == 0u64 || p.byte(0u64) == 47u8 || p.byte(0u64) == 45u8 { return false }
+    if str_contains(p, "\\") || str_contains(p, "..") || str_contains(p, ".git") { return false }
+    true
+}
+
+@noinline
+pub fn parse_manifest_caps_field(txt: str, key: str, mut found: bool) -> u32 {
+    let n: u64 = txt.len()
+    let kl: u64 = key.len()
+    let i: u64 = 0u64
+    let bdepth: u64 = 0u64
+    let kdepth: u64 = 0u64
+    while i < n {
+        let ch: u8 = txt.byte(i)
+        if ch == 47u8 && i + 1u64 < n && txt.byte(i + 1u64) == 47u8 {
+            while i < n && txt.byte(i) != 10u8 { i = i + 1u64 }
+            continue
+        }
+        if ch == 34u8 {
+            i = i + 1u64
+            while i < n && txt.byte(i) != 34u8 {
+                if txt.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+            }
+            if i < n { i = i + 1u64 }
+            continue
+        }
+        if ch == 123u8 { bdepth = bdepth + 1u64; i = i + 1u64; continue }
+        if ch == 125u8 {
+            if bdepth > 0u64 { bdepth = bdepth - 1u64 }
+            i = i + 1u64
+            continue
+        }
+        if ch == 91u8 { kdepth = kdepth + 1u64; i = i + 1u64; continue }
+        if ch == 93u8 {
+            if kdepth > 0u64 { kdepth = kdepth - 1u64 }
+            i = i + 1u64
+            continue
+        }
+        // Only match top-level fields of the outer Package/Dep/LockedDep object (never nested deps).
+        if bdepth == 1u64 && kdepth == 0u64 && i + kl < n {
+            let prev_ok: bool = i == 0u64 || !(sh_is_alpha(txt.byte(i - 1u64)) || sh_is_digit(txt.byte(i - 1u64)))
+            if prev_ok {
+                let ok: bool = true
+                let j: u64 = 0u64
+                while j < kl {
+                    if txt.byte(i + j) != key.byte(j) { ok = false; break }
+                    j = j + 1u64
+                }
+                if ok {
+                    let p: u64 = i + kl
+                    while p < n && (txt.byte(p) == 32u8 || txt.byte(p) == 9u8) { p = p + 1u64 }
+                    if p < n && txt.byte(p) == 58u8 {
+                        p = p + 1u64
+                        while p < n && (txt.byte(p) == 32u8 || txt.byte(p) == 9u8) { p = p + 1u64 }
+                        if p < n && txt.byte(p) == 91u8 {
+                            found = true
+                            p = p + 1u64
+                            let mask: u32 = 0u32
+                            while p < n && txt.byte(p) != 93u8 {
+                                if txt.byte(p) == 46u8 {
+                                    p = p + 1u64
+                                    let ws: u64 = p
+                                    while p < n && sh_is_alpha(txt.byte(p)) { p = p + 1u64 }
+                                    mask = mask | pcap_from_word(str_slice(txt, ws, p))
+                                } else {
+                                    p = p + 1u64
+                                }
+                            }
+                            return mask
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    0u32
+}
+
+@noinline
+priv fn extract_balanced_block(txt: str, start: u64) -> str {
+    let n: u64 = txt.len()
+    let p: u64 = start
+    while p < n && txt.byte(p) != 123u8 { p = p + 1u64 }
+    if p >= n { return "" }
+    let s: u64 = p
+    let depth: u64 = 1u64
+    p = p + 1u64
+    while p < n && depth > 0u64 {
+        let b: u8 = txt.byte(p)
+        if b == 34u8 {
+            p = p + 1u64
+            while p < n && txt.byte(p) != 34u8 {
+                if txt.byte(p) == 92u8 && p + 1u64 < n { p = p + 2u64 } else { p = p + 1u64 }
+            }
+            if p < n { p = p + 1u64 }
+        } else if b == 123u8 { depth = depth + 1u64; p = p + 1u64 }
+        else if b == 125u8 { depth = depth - 1u64; p = p + 1u64 }
+        else { p = p + 1u64 }
+    }
+    str_slice(txt, s, p)
+}
+
+@noinline
+pub fn lock_find_dep_hash(lock_txt: str, dep_name: str, mut err: str) -> str {
+    if !str_contains(lock_txt, "Lock") { err = "malformed package.lock (missing Lock)"; return "" }
+    if str_contains(lock_txt, "schema_version: 2") || str_contains(lock_txt, "schema_version: 0") {
+        err = "unsupported package.lock schema_version (expected 1)"
+        return ""
+    }
+    let found_hash: str = ""
+    let i: u64 = 0u64
+    let n: u64 = lock_txt.len()
+    while i + 9u64 < n {
+        if lock_txt.byte(i) == 76u8 && str_starts_with(str_slice(lock_txt, i, i + 9u64), "LockedDep") {
+            let blk: str = extract_balanced_block(lock_txt, i + 9u64)
+            let nm: str = extract_manifest_field_str(blk, "name")
+            let hs: str = extract_manifest_field_str(blk, "hash")
+            let pt: str = extract_manifest_field_str(blk, "path")
+            if hs.len() > 0u64 && !is_valid_blake3_pin(hs) {
+                err = "package.lock entry '${nm}' has invalid hash '${hs}'"
+                return ""
+            }
+            if pt.len() > 0u64 && !is_confined_rel_path(pt) {
+                err = "package.lock entry '${nm}' has unsafe path '${pt}'"
+                return ""
+            }
+            if nm == dep_name {
+                if found_hash.len() > 0u64 {
+                    err = "duplicate LockedDep '${dep_name}' in package.lock"
+                    return ""
+                }
+                found_hash = hs
+            }
+            i = i + 9u64 + blk.len()
+        } else {
+            i = i + 1u64
+        }
+    }
+    found_hash
+}
+
+@noinline
+pub fn lock_dep_caps_and_ffi(lock_txt: str, dep_name: str, mut allow_ffi: bool) -> u32 {
+    let i: u64 = 0u64
+    let n: u64 = lock_txt.len()
+    while i + 9u64 < n {
+        if lock_txt.byte(i) == 76u8 && str_starts_with(str_slice(lock_txt, i, i + 9u64), "LockedDep") {
+            let blk: str = extract_balanced_block(lock_txt, i + 9u64)
+            let nm: str = extract_manifest_field_str(blk, "name")
+            if nm == dep_name {
+                if str_contains(blk, "allow_ffi: true") { allow_ffi = true }
+                let hf: bool = false
+                return parse_manifest_caps_field(blk, "caps", mut hf)
+            }
+            i = i + 9u64 + blk.len()
+        } else {
+            i = i + 1u64
+        }
+    }
+    0u32
+}
+
+@noinline
+pub fn find_cap_scope_at(scopes: Vec<PkgCapScope>, byte_off: u32) -> i64 {
+    let i: u64 = 0u64
+    while i < scopes.len() {
+        let sc: PkgCapScope = scopes[i]
+        if byte_off >= sc.start && byte_off <= sc.end { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+@noinline
+pub fn std_call_required_cap(src: str, mod_tok: LexTok, sub_tok: LexTok, fn_tok: LexTok) -> u32 {
+    if src_eq_lit(src, mod_tok.start, mod_tok.end, "sys") {
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Fs") { return PCAP_FS }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Net") || src_eq_lit(src, sub_tok.start, sub_tok.end, "Poll") { return PCAP_NET }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Process") { return PCAP_PROCESS }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Env") { return PCAP_ENV }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Stdio") { return PCAP_STDIO }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Tty") { return PCAP_TTY }
+        if src_eq_lit(src, sub_tok.start, sub_tok.end, "Clock") || src_eq_lit(src, sub_tok.start, sub_tok.end, "TimerHeap") { return PCAP_CLOCK }
+    }
+    if src_eq_lit(src, mod_tok.start, mod_tok.end, "time") { return PCAP_CLOCK }
+    if src_eq_lit(src, mod_tok.start, mod_tok.end, "rand") { return PCAP_RANDOM }
+    if src_eq_lit(src, mod_tok.start, mod_tok.end, "db") { return PCAP_DB }
+    if src_eq_lit(src, mod_tok.start, mod_tok.end, "tasks") {
+        if !src_eq_lit(src, fn_tok.start, fn_tok.end, "scope_token") { return PCAP_SCHEDULER }
+    }
+    0u32
+}
+
+@noinline
+pub fn check_call_cap(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: LexTok) {
+    let need: u32 = std_call_required_cap(c.src, mod_tok, sub_tok, fn_tok)
+    if need == 0u32 { return }
+    let idx: i64 = find_cap_scope_at(c.pkg_caps, fn_tok.start)
+    if idx < 0i64 { return }
+    let sc: PkgCapScope = c.pkg_caps[idx.to_u64()]
+    if !sc.has_cap_limit && !sc.is_external { return }
+    if (sc.cap_mask & need) == 0u32 {
+        record_err_tok(mut c, "capability ${pcap_word(need)} not granted to package '${sc.pkg_name}'", fn_tok)
+    }
+}
+
+@noinline
+pub fn check_extern_caps(mut c: Compiler) {
+    if c.pkg_caps.len() == 0u64 { return }
+    let i: u64 = 0u64
+    while i < c.fns.len() {
+        let fi: FnInfo = c.fns[i]
+        if fi.is_extern {
+            let idx: i64 = find_cap_scope_at(c.pkg_caps, fi.name_s)
+            if idx >= 0i64 {
+                let sc: PkgCapScope = c.pkg_caps[idx.to_u64()]
+                if sc.is_external && !sc.allow_ffi {
+                    record_err_tok(mut c, "external package '${sc.pkg_name}' uses extern fn without allow_ffi: true", LexTok { kind: TK_IDENT, start: fi.name_s, end: fi.name_e })
+                }
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+@noinline
+pub fn is_prelude_declared_sym(src: str, ls: u32, le: u32) -> bool {
+    if src_eq_lit(src, ls, le, "close") || src_eq_lit(src, ls, le, "read") || src_eq_lit(src, ls, le, "write") { return true }
+    if src_eq_lit(src, ls, le, "unlink") || src_eq_lit(src, ls, le, "rmdir") || src_eq_lit(src, ls, le, "mkdir") { return true }
+    if src_eq_lit(src, ls, le, "free") || src_eq_lit(src, ls, le, "calloc") || src_eq_lit(src, ls, le, "malloc") || src_eq_lit(src, ls, le, "realloc") { return true }
+    if src_eq_lit(src, ls, le, "fopen") || src_eq_lit(src, ls, le, "fclose") || src_eq_lit(src, ls, le, "fread") || src_eq_lit(src, ls, le, "fwrite") { return true }
+    if src_eq_lit(src, ls, le, "memcmp") || src_eq_lit(src, ls, le, "strlen") || src_eq_lit(src, ls, le, "getenv") || src_eq_lit(src, ls, le, "getcwd") { return true }
+    if src_eq_lit(src, ls, le, "pipe") || src_eq_lit(src, ls, le, "fcntl") || src_eq_lit(src, ls, le, "access") || src_eq_lit(src, ls, le, "abort") { return true }
+    false
+}

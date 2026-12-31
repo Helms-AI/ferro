@@ -1,0 +1,926 @@
+// Strict tokenizer, parser, validator, canonical renderer & editor for `package.ferro`,
+// `workspace.ferro`, and `package.lock` (exact Blood data-expression schema parity).
+namespace ferro.pkg;
+
+priv const MTK_EOF: u8 = 0u8
+priv const MTK_IDENT: u8 = 1u8
+priv const MTK_STR: u8 = 2u8
+priv const MTK_INT: u8 = 3u8
+priv const MTK_LBRACE: u8 = 4u8
+priv const MTK_RBRACE: u8 = 5u8
+priv const MTK_LBRACK: u8 = 6u8
+priv const MTK_RBRACK: u8 = 7u8
+priv const MTK_COLON: u8 = 8u8
+priv const MTK_COMMA: u8 = 9u8
+priv const MTK_DOT: u8 = 10u8
+
+@derive(Copy)
+priv struct MTok {
+    pub kind: u8,
+    pub start: u64,
+    pub end: u64,
+}
+
+priv struct MParser {
+    pub src: str,
+    pub toks: Vec<MTok>,
+    pub pos: u64,
+    pub err: str,
+}
+
+priv fn mp_tokenize(src: str, mut err: str) -> Vec<MTok> {
+    let toks: Vec<MTok> = Vec.new<MTok>()
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let b: u8 = src.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i = i + 1u64
+        } else if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            i = i + 2u64
+            while i < n && src.byte(i) != 10u8 { i = i + 1u64 }
+        } else if b == 34u8 {
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && src.byte(i) != 34u8 {
+                if src.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+            }
+            if i >= n { err = "unterminated string literal"; return toks }
+            i = i + 1u64
+            toks.push(MTok { kind: MTK_STR, start: s, end: i })
+        } else if p_is_alpha(b) || b == 95u8 {
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && (p_is_alnum(src.byte(i)) || src.byte(i) == 95u8) { i = i + 1u64 }
+            toks.push(MTok { kind: MTK_IDENT, start: s, end: i })
+        } else if p_is_digit(b) {
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && p_is_digit(src.byte(i)) { i = i + 1u64 }
+            toks.push(MTok { kind: MTK_INT, start: s, end: i })
+        } else if b == 123u8 { toks.push(MTok { kind: MTK_LBRACE, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 125u8 { toks.push(MTok { kind: MTK_RBRACE, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 91u8 { toks.push(MTok { kind: MTK_LBRACK, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 93u8 { toks.push(MTok { kind: MTK_RBRACK, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 58u8 { toks.push(MTok { kind: MTK_COLON, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 44u8 { toks.push(MTok { kind: MTK_COMMA, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else if b == 46u8 { toks.push(MTok { kind: MTK_DOT, start: i, end: i + 1u64 }); i = i + 1u64 }
+        else {
+            err = "unexpected character in manifest at byte ${i}"
+            return toks
+        }
+    }
+    toks.push(MTok { kind: MTK_EOF, start: n, end: n })
+    toks
+}
+
+priv fn mp_new(src: str) -> MParser {
+    let err: str = ""
+    let toks: Vec<MTok> = mp_tokenize(src, mut err)
+    MParser { src: src, toks: toks, pos: 0u64, err: err }
+}
+
+priv fn mp_peek(p: MParser) -> MTok {
+    if p.pos < p.toks.len() { p.toks[p.pos] } else { MTok { kind: MTK_EOF, start: p.src.len(), end: p.src.len() } }
+}
+
+priv fn mp_bump(mut p: MParser) -> MTok {
+    let t: MTok = mp_peek(p)
+    if p.pos < p.toks.len() { p.pos = p.pos + 1u64 }
+    t
+}
+
+priv fn mp_tok_text(p: MParser, t: MTok) -> str {
+    p_sub(p.src, t.start, t.end)
+}
+
+priv fn mp_fail(mut p: MParser, msg: str) {
+    if p.err.len() == 0u64 { p.err = msg }
+}
+
+priv fn mp_eat(mut p: MParser, kind: u8) -> bool {
+    if mp_peek(p).kind == kind { let _ = mp_bump(mut p); return true }
+    false
+}
+
+priv fn mp_unescape(raw: str) -> str {
+    let out: str = ""
+    let i: u64 = 1u64
+    let end: u64 = if raw.len() >= 2u64 { raw.len() - 1u64 } else { raw.len() }
+    while i < end {
+        let b: u8 = raw.byte(i)
+        if b == 92u8 && i + 1u64 < end {
+            let e: u8 = raw.byte(i + 1u64)
+            if e == 110u8 { out.push_byte(10u8) }
+            else if e == 114u8 { out.push_byte(13u8) }
+            else if e == 116u8 { out.push_byte(9u8) }
+            else if e == 48u8 { out.push_byte(0u8) }
+            else { out.push_byte(e) }
+            i = i + 2u64
+        } else if b == 36u8 && i + 1u64 < end && raw.byte(i + 1u64) == 36u8 {
+            out.push_byte(36u8)
+            i = i + 2u64
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    out
+}
+
+priv fn mp_read_str(mut p: MParser, field: str) -> str {
+    let t: MTok = mp_peek(p)
+    if t.kind != MTK_STR { mp_fail(mut p, "expected string for '${field}'"); return "" }
+    let _ = mp_bump(mut p)
+    mp_unescape(mp_tok_text(p, t))
+}
+
+priv fn mp_read_bool(mut p: MParser, field: str) -> bool {
+    let t: MTok = mp_peek(p)
+    if t.kind != MTK_IDENT { mp_fail(mut p, "expected bool for '${field}'"); return false }
+    let w: str = mp_tok_text(p, t)
+    let _ = mp_bump(mut p)
+    if w == "true" { return true }
+    if w == "false" { return false }
+    mp_fail(mut p, "expected true or false for '${field}'")
+    false
+}
+
+priv fn mp_read_str_list(mut p: MParser, field: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    if !mp_eat(mut p, MTK_LBRACK) { mp_fail(mut p, "expected '[' for '${field}'"); return out }
+    while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        out.push(mp_read_str(mut p, field))
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' for '${field}'") }
+    out
+}
+
+priv fn mp_read_caps(mut p: MParser, field: str) -> u32 {
+    let mask: u32 = 0u32
+    if !mp_eat(mut p, MTK_LBRACK) { mp_fail(mut p, "expected '[' for '${field}'"); return 0u32 }
+    while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        if mp_peek(p).kind == MTK_IDENT {
+            let head: str = mp_tok_text(p, mp_bump(mut p))
+            if !(head == "Cap") || !mp_eat(mut p, MTK_DOT) {
+                mp_fail(mut p, "expected .Cap variant in '${field}'")
+                return 0u32
+            }
+        } else if !mp_eat(mut p, MTK_DOT) {
+            mp_fail(mut p, "expected .Cap variant in '${field}'")
+            return 0u32
+        }
+        let vt: MTok = mp_peek(p)
+        if vt.kind != MTK_IDENT { mp_fail(mut p, "expected capability name in '${field}'"); return 0u32 }
+        let w: str = mp_tok_text(p, mp_bump(mut p))
+        let bit: u32 = cap_from_word(w)
+        if bit == 0u32 { mp_fail(mut p, "unknown capability '.${w}' in '${field}'"); return 0u32 }
+        mask = mask | bit
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' for '${field}'") }
+    mask
+}
+
+priv fn mp_skip_val(mut p: MParser) {
+    let t: MTok = mp_peek(p)
+    if t.kind == MTK_LBRACE || t.kind == MTK_LBRACK {
+        let depth: u64 = 1u64
+        let _ = mp_bump(mut p)
+        while mp_peek(p).kind != MTK_EOF && depth > 0u64 {
+            let k: u8 = mp_bump(mut p).kind
+            if k == MTK_LBRACE || k == MTK_LBRACK { depth = depth + 1u64 }
+            else if k == MTK_RBRACE || k == MTK_RBRACK { depth = depth - 1u64 }
+        }
+        return
+    }
+    let _ = mp_bump(mut p)
+    if mp_peek(p).kind == MTK_DOT {
+        let _ = mp_bump(mut p)
+        let _ = mp_bump(mut p)
+    }
+    if mp_peek(p).kind == MTK_LBRACE {
+        mp_skip_val(mut p)
+    }
+}
+
+priv fn mp_read_dep_source(mut p: MParser, mut d: DepSpec) {
+    let t: MTok = mp_peek(p)
+    if t.kind == MTK_IDENT {
+        let head: str = mp_tok_text(p, mp_bump(mut p))
+        if !(head == "DepSource") || !mp_eat(mut p, MTK_DOT) {
+            mp_fail(mut p, "expected .Workspace, .Ferro, .Path { .. }, or .Git { .. }")
+            return
+        }
+    } else if !mp_eat(mut p, MTK_DOT) {
+        mp_fail(mut p, "expected .Workspace, .Ferro, .Path { .. }, or .Git { .. }")
+        return
+    }
+    let vt: MTok = mp_peek(p)
+    if vt.kind != MTK_IDENT { mp_fail(mut p, "expected source variant"); return }
+    let v: str = mp_tok_text(p, mp_bump(mut p))
+    if v == "Workspace" {
+        if mp_peek(p).kind == MTK_LBRACE { mp_fail(mut p, ".Workspace takes no fields"); return }
+        d.src_kind = SRC_WORKSPACE
+        return
+    }
+    if v == "Ferro" || v == "Blood" {
+        if mp_peek(p).kind == MTK_LBRACE { mp_fail(mut p, ".${v} takes no fields"); return }
+        d.src_kind = SRC_FERRO
+        return
+    }
+    if v == "Path" {
+        d.src_kind = SRC_PATH
+        if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after .Path"); return }
+        let seen_path: bool = false
+        while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+            let k: str = mp_tok_text(p, mp_bump(mut p))
+            if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in .Path"); return }
+            if k == "path" { d.path = mp_read_str(mut p, "path"); seen_path = true }
+            else { mp_fail(mut p, "unknown field '${k}' in DepSource.Path"); return }
+            let _ = mp_eat(mut p, MTK_COMMA)
+        }
+        if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in .Path"); return }
+        if !seen_path || d.path.len() == 0u64 { mp_fail(mut p, ".Path requires a non-empty path"); return }
+        return
+    }
+    if v == "Git" {
+        d.src_kind = SRC_GIT
+        if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after .Git"); return }
+        let seen_url: bool = false
+        while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+            let k: str = mp_tok_text(p, mp_bump(mut p))
+            if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in .Git"); return }
+            if k == "url" { d.url = mp_read_str(mut p, "url"); seen_url = true }
+            else if k == "rev" { d.rev = mp_read_str(mut p, "rev") }
+            else if k == "tag" { d.tag = mp_read_str(mut p, "tag") }
+            else if k == "branch" { d.branch = mp_read_str(mut p, "branch") }
+            else if k == "version" { d.version = mp_read_str(mut p, "version") }
+            else if k == "hash" { d.hash = mp_read_str(mut p, "hash") }
+            else if k == "path" { d.path = mp_read_str(mut p, "path") }
+            else { mp_fail(mut p, "unknown field '${k}' in DepSource.Git"); return }
+            let _ = mp_eat(mut p, MTK_COMMA)
+        }
+        if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in .Git"); return }
+        if !seen_url || d.url.len() == 0u64 { mp_fail(mut p, ".Git requires a non-empty url"); return }
+        if d.hash.len() > 0u64 && !pkg_pin_hash_ok(d.hash) { mp_fail(mut p, "invalid hash pin in .Git"); return }
+        if d.path.len() > 0u64 && !pkg_git_path_confined(d.path) { mp_fail(mut p, "unsafe path in .Git: ${d.path}"); return }
+        let sels: u64 = (if d.rev.len() > 0u64 { 1u64 } else { 0u64 }) + (if d.tag.len() > 0u64 { 1u64 } else { 0u64 }) + (if d.branch.len() > 0u64 { 1u64 } else { 0u64 })
+        if sels > 1u64 { mp_fail(mut p, ".Git may set at most one of rev, tag, or branch"); return }
+        if d.tag.len() > 0u64 && !pkg_git_ref_name_ok(d.tag) { mp_fail(mut p, "invalid Git tag: ${d.tag}"); return }
+        if d.branch.len() > 0u64 && (d.branch == "HEAD" || !pkg_git_ref_name_ok(d.branch)) { mp_fail(mut p, "invalid Git branch: ${d.branch}"); return }
+        if p_starts_with(d.url, "github:") {
+            let gn: GitHubNorm = pkg_normalize_github_git_source(d.url, d.rev, d.tag, d.branch)
+            if !gn.ok { mp_fail(mut p, gn.err); return }
+            d.url = gn.url
+            d.rev = gn.rev
+            d.tag = gn.tag
+            d.branch = gn.branch
+        }
+        return
+    }
+    mp_fail(mut p, "unknown DepSource variant '.${v}'")
+}
+
+priv fn mp_read_dep(mut p: MParser) -> DepSpec {
+    let d: DepSpec = dep_empty("")
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Dep") {
+        mp_fail(mut p, "expected Dep { .. }")
+        return d
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Dep"); return d }
+    let seen_name: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in Dep"); return d }
+        if k == "name" { d.name = mp_read_str(mut p, "name"); seen_name = true }
+        else if k == "source" { mp_read_dep_source(mut p, mut d) }
+        else if k == "caps" { d.caps_mask = mp_read_caps(mut p, "caps") }
+        else if k == "allow_ffi" { d.allow_ffi = mp_read_bool(mut p, "allow_ffi") }
+        else if k == "allow_callbacks" { d.allow_callbacks = p_sort_dedup_strs(mp_read_str_list(mut p, "allow_callbacks")) }
+        else { mp_fail(mut p, "unknown field '${k}' in Dep"); return d }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Dep"); return d }
+    if !seen_name || d.name.len() == 0u64 { mp_fail(mut p, "Dep requires non-empty 'name'"); return d }
+    let ci: u64 = 0u64
+    while ci < d.allow_callbacks.len() {
+        if !pkg_export_name_ok(d.allow_callbacks[ci]) {
+            mp_fail(mut p, "invalid callback identifier '${d.allow_callbacks[ci]}'")
+            return d
+        }
+        ci = ci + 1u64
+    }
+    if d.allow_callbacks.len() > 0u64 && (!d.allow_ffi || !dep_is_external(d)) {
+        mp_fail(mut p, "allow_callbacks requires an external dep with allow_ffi: true")
+        return d
+    }
+    d
+}
+
+priv fn mp_read_grant(mut p: MParser) -> Grant {
+    let g: Grant = Grant {
+        via: Vec.new<str>(), src_kind: 0u8, url: "", path: "",
+        caps_mask: 0u32, allow_ffi: false, allow_callbacks: Vec.new<str>(),
+    }
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Grant") {
+        mp_fail(mut p, "expected Grant { .. }")
+        return g
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Grant"); return g }
+    let seen_src: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in Grant"); return g }
+        if k == "via" { g.via = mp_read_str_list(mut p, "via") }
+        else if k == "caps" { g.caps_mask = mp_read_caps(mut p, "caps") }
+        else if k == "allow_ffi" { g.allow_ffi = mp_read_bool(mut p, "allow_ffi") }
+        else if k == "allow_callbacks" { g.allow_callbacks = p_sort_dedup_strs(mp_read_str_list(mut p, "allow_callbacks")) }
+        else if k == "source" {
+            seen_src = true
+            let st: MTok = mp_peek(p)
+            if st.kind == MTK_IDENT {
+                let hd: str = mp_tok_text(p, mp_bump(mut p))
+                if !(hd == "GrantSource") || !mp_eat(mut p, MTK_DOT) {
+                    mp_fail(mut p, "expected .Ferro or .Git { url } in Grant.source")
+                    return g
+                }
+            } else if !mp_eat(mut p, MTK_DOT) {
+                mp_fail(mut p, "expected .Ferro or .Git { url } in Grant.source")
+                return g
+            }
+            let v: str = mp_tok_text(p, mp_bump(mut p))
+            if v == "Ferro" || v == "Blood" {
+                g.src_kind = GSRC_FERRO
+            } else if v == "Git" {
+                g.src_kind = GSRC_GIT
+                if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after .Git in Grant"); return g }
+                while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+                    let gk: str = mp_tok_text(p, mp_bump(mut p))
+                    if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in Grant.source"); return g }
+                    if gk == "url" { g.url = mp_read_str(mut p, "url") }
+                    else if gk == "path" { g.path = mp_read_str(mut p, "path") }
+                    else { mp_fail(mut p, "unknown field '${gk}' in GrantSource.Git"); return g }
+                    let _ = mp_eat(mut p, MTK_COMMA)
+                }
+                if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in GrantSource.Git"); return g }
+                if g.url.len() == 0u64 { mp_fail(mut p, "GrantSource.Git requires non-empty url"); return g }
+                if g.path.len() > 0u64 && !pkg_git_path_confined(g.path) { mp_fail(mut p, "unsafe path in GrantSource.Git"); return g }
+                if p_starts_with(g.url, "github:") {
+                    let gn: GitHubNorm = pkg_normalize_github_git_source(g.url, "", "", "")
+                    if !gn.ok { mp_fail(mut p, gn.err); return g }
+                    if gn.rev.len() > 0u64 || gn.tag.len() > 0u64 || gn.branch.len() > 0u64 {
+                        mp_fail(mut p, "GrantSource.Git github: url must omit @ref")
+                        return g
+                    }
+                    g.url = gn.url
+                }
+            } else {
+                mp_fail(mut p, "unknown GrantSource variant '.${v}'")
+                return g
+            }
+        } else {
+            mp_fail(mut p, "unknown field '${k}' in Grant")
+            return g
+        }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Grant"); return g }
+    if !seen_src { mp_fail(mut p, "Grant requires 'source'"); return g }
+    if g.via.len() < 2u64 { mp_fail(mut p, "Grant 'via' must list at least two dependency names"); return g }
+    let vi: u64 = 0u64
+    while vi < g.via.len() {
+        if g.via[vi].len() == 0u64 { mp_fail(mut p, "Grant 'via' contains empty name"); return g }
+        let vj: u64 = 0u64
+        while vj < vi {
+            if g.via[vj] == g.via[vi] { mp_fail(mut p, "Grant 'via' must name each package once"); return g }
+            vj = vj + 1u64
+        }
+        vi = vi + 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < g.allow_callbacks.len() {
+        if !pkg_export_name_ok(g.allow_callbacks[ci]) {
+            mp_fail(mut p, "invalid callback identifier in Grant: '${g.allow_callbacks[ci]}'")
+            return g
+        }
+        ci = ci + 1u64
+    }
+    if g.allow_callbacks.len() > 0u64 && !g.allow_ffi {
+        mp_fail(mut p, "Grant allow_callbacks requires allow_ffi: true")
+        return g
+    }
+    if g.caps_mask == 0u32 && !g.allow_ffi {
+        mp_fail(mut p, "Grant must approve caps or allow_ffi")
+        return g
+    }
+    g
+}
+
+priv fn mp_read_dep_list(mut p: MParser, field: str) -> Vec<DepSpec> {
+    let out: Vec<DepSpec> = Vec.new<DepSpec>()
+    if !mp_eat(mut p, MTK_LBRACK) { mp_fail(mut p, "expected '[' for '${field}'"); return out }
+    while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        out.push(mp_read_dep(mut p))
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' for '${field}'") }
+    out
+}
+
+priv fn mp_read_grant_list(mut p: MParser) -> Vec<Grant> {
+    let out: Vec<Grant> = Vec.new<Grant>()
+    if !mp_eat(mut p, MTK_LBRACK) { mp_fail(mut p, "expected '[' for 'grants'"); return out }
+    while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        out.push(mp_read_grant(mut p))
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' for 'grants'") }
+    out
+}
+
+pub struct ParsePkgResult { pub ok: bool, pub err: str, pub pkg: PackageManifest }
+pub struct ParseWsResult { pub ok: bool, pub err: str, pub ws: WorkspaceManifest }
+pub struct ParseLockResult { pub ok: bool, pub err: str, pub lock: PackageLock }
+
+pub fn parse_package_manifest(src: str) -> ParsePkgResult {
+    let m: PackageManifest = pkg_manifest_empty()
+    let p: MParser = mp_new(src)
+    if p.err.len() > 0u64 { return ParsePkgResult { ok: false, err: p.err, pkg: m } }
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Package") {
+        return ParsePkgResult { ok: false, err: "expected Package { .. }", pkg: m }
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) {
+        return ParsePkgResult { ok: false, err: "expected '{' after Package", pkg: m }
+    }
+    let seen_name: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let kt: MTok = mp_peek(p)
+        if kt.kind != MTK_IDENT { mp_fail(mut p, "expected field name in Package"); break }
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' after '${k}'"); break }
+        if k == "name" { m.name = mp_read_str(mut p, "name"); seen_name = true }
+        else if k == "version" { m.version = mp_read_str(mut p, "version") }
+        else if k == "src" { m.src = mp_read_str(mut p, "src") }
+        else if k == "entry" { m.entry = mp_read_str(mut p, "entry") }
+        else if k == "caps" { m.has_caps = true; m.caps_mask = mp_read_caps(mut p, "caps") }
+        else if k == "test_caps" { m.has_test_caps = true; m.test_caps_mask = mp_read_caps(mut p, "test_caps") }
+        else if k == "deps" { m.deps = mp_read_dep_list(mut p, "deps") }
+        else if k == "test_deps" { m.test_deps = mp_read_dep_list(mut p, "test_deps") }
+        else if k == "grants" { m.grants = mp_read_grant_list(mut p) }
+        else if k == "ffi" { m.has_ffi = true; mp_skip_val(mut p) }
+        else if k == "trust" || k == "batches" || k == "unloaded" || k == "toolchain" || k == "windows" {
+            mp_skip_val(mut p)
+        } else {
+            mp_fail(mut p, "unknown field '${k}' in Package")
+            break
+        }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if p.err.len() == 0u64 && !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Package") }
+    if p.err.len() == 0u64 && mp_peek(p).kind != MTK_EOF { mp_fail(mut p, "trailing tokens after Package { .. }") }
+    if p.err.len() > 0u64 { return ParsePkgResult { ok: false, err: p.err, pkg: m } }
+    if !seen_name { return ParsePkgResult { ok: false, err: "Package requires 'name'", pkg: m } }
+    let nf: str = pkg_name_fault(m.name)
+    if nf.len() > 0u64 { return ParsePkgResult { ok: false, err: "invalid package name '${m.name}': ${nf}", pkg: m } }
+    if m.src.len() > 0u64 && !pkg_git_path_confined(m.src) {
+        return ParsePkgResult { ok: false, err: "unsafe package 'src' path: ${m.src}", pkg: m }
+    }
+    // Check duplicate names across deps / test_deps.
+    let i: u64 = 0u64
+    while i < m.deps.len() {
+        let j: u64 = 0u64
+        while j < i {
+            if m.deps[j].name == m.deps[i].name {
+                return ParsePkgResult { ok: false, err: "duplicate dependency '${m.deps[i].name}' in deps", pkg: m }
+            }
+            j = j + 1u64
+        }
+        let k: u64 = 0u64
+        while k < m.test_deps.len() {
+            if m.test_deps[k].name == m.deps[i].name {
+                return ParsePkgResult { ok: false, err: "dependency '${m.deps[i].name}' cannot be in both deps and test_deps", pkg: m }
+            }
+            k = k + 1u64
+        }
+        i = i + 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < m.test_deps.len() {
+        let tj: u64 = 0u64
+        while tj < ti {
+            if m.test_deps[tj].name == m.test_deps[ti].name {
+                return ParsePkgResult { ok: false, err: "duplicate dependency '${m.test_deps[ti].name}' in test_deps", pkg: m }
+            }
+            tj = tj + 1u64
+        }
+        ti = ti + 1u64
+    }
+    ParsePkgResult { ok: true, err: "", pkg: m }
+}
+
+pub fn parse_workspace_manifest(src: str) -> ParseWsResult {
+    let ws: WorkspaceManifest = WorkspaceManifest { members: Vec.new<str>(), grants: Vec.new<Grant>(), toolchain: "" }
+    let p: MParser = mp_new(src)
+    if p.err.len() > 0u64 { return ParseWsResult { ok: false, err: p.err, ws: ws } }
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Workspace") {
+        return ParseWsResult { ok: false, err: "expected Workspace { .. }", ws: ws }
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { return ParseWsResult { ok: false, err: "expected '{' after Workspace", ws: ws } }
+    let seen_members: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' after '${k}'"); break }
+        if k == "members" { ws.members = mp_read_str_list(mut p, "members"); seen_members = true }
+        else if k == "grants" { ws.grants = mp_read_grant_list(mut p) }
+        else if k == "toolchain" { ws.toolchain = mp_read_str(mut p, "toolchain") }
+        else if k == "default" { mp_skip_val(mut p) }
+        else { mp_fail(mut p, "unknown field '${k}' in Workspace"); break }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if p.err.len() == 0u64 && !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Workspace") }
+    if p.err.len() == 0u64 && mp_peek(p).kind != MTK_EOF { mp_fail(mut p, "trailing tokens after Workspace { .. }") }
+    if p.err.len() > 0u64 { return ParseWsResult { ok: false, err: p.err, ws: ws } }
+    if !seen_members { return ParseWsResult { ok: false, err: "Workspace requires 'members'", ws: ws } }
+    let mi: u64 = 0u64
+    while mi < ws.members.len() {
+        if !pkg_workspace_member_raw_ok(ws.members[mi]) {
+            return ParseWsResult { ok: false, err: "workspace member escapes repository root: ${ws.members[mi]}", ws: ws }
+        }
+        mi = mi + 1u64
+    }
+    ParseWsResult { ok: true, err: "", ws: ws }
+}
+
+priv fn mp_read_locked_dep(mut p: MParser) -> LockedDep {
+    let d: LockedDep = LockedDep {
+        name: "", url: "", version: "", git_ref: "", rev: "", commit: "", hash: "", path: "",
+        deps: Vec.new<str>(), test_only: false, caps_mask: 0u32, allow_ffi: false, allow_callbacks: Vec.new<str>(),
+    }
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "LockedDep") {
+        mp_fail(mut p, "expected LockedDep { .. }")
+        return d
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after LockedDep"); return d }
+    let seen_name: bool = false
+    let seen_hash: bool = false
+    let seen_rev: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in LockedDep"); return d }
+        if k == "name" { d.name = mp_read_str(mut p, "name"); seen_name = true }
+        else if k == "url" { d.url = mp_read_str(mut p, "url") }
+        else if k == "version" { d.version = mp_read_str(mut p, "version") }
+        else if k == "ref" { d.git_ref = mp_read_str(mut p, "ref") }
+        else if k == "rev" { d.rev = mp_read_str(mut p, "rev"); seen_rev = true }
+        else if k == "commit" { d.commit = mp_read_str(mut p, "commit") }
+        else if k == "hash" { d.hash = mp_read_str(mut p, "hash"); seen_hash = true }
+        else if k == "path" { d.path = mp_read_str(mut p, "path") }
+        else if k == "deps" { d.deps = p_sort_dedup_strs(mp_read_str_list(mut p, "deps")) }
+        else if k == "test_only" { d.test_only = mp_read_bool(mut p, "test_only") }
+        else if k == "caps" { d.caps_mask = mp_read_caps(mut p, "caps") }
+        else if k == "allow_ffi" { d.allow_ffi = mp_read_bool(mut p, "allow_ffi") }
+        else if k == "allow_callbacks" { d.allow_callbacks = p_sort_dedup_strs(mp_read_str_list(mut p, "allow_callbacks")) }
+        else { mp_fail(mut p, "unknown field '${k}' in LockedDep"); return d }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in LockedDep"); return d }
+    if !seen_name || d.name.len() == 0u64 { mp_fail(mut p, "LockedDep missing 'name'"); return d }
+    if !seen_hash || !pkg_pin_hash_ok(d.hash) { mp_fail(mut p, "LockedDep '${d.name}' has invalid 'hash'"); return d }
+    if d.git_ref.len() > 0u64 && (d.git_ref == "refs/heads/HEAD" || !pkg_git_ref_name_ok(d.git_ref)) {
+        mp_fail(mut p, "LockedDep '${d.name}' has invalid 'ref'")
+        return d
+    }
+    if d.commit.len() > 0u64 && !pkg_commit_sha_ok(d.commit) {
+        mp_fail(mut p, "LockedDep '${d.name}' has invalid 'commit'")
+        return d
+    }
+    if d.rev.len() == 0u64 {
+        if d.commit.len() > 0u64 { d.rev = d.commit }
+        else if !seen_rev { mp_fail(mut p, "LockedDep '${d.name}' missing 'rev'"); return d }
+        else { mp_fail(mut p, "LockedDep '${d.name}' requires non-empty rev or commit"); return d }
+    }
+    if d.path.len() > 0u64 && !pkg_git_path_confined(d.path) {
+        mp_fail(mut p, "LockedDep '${d.name}' has unsafe 'path': ${d.path}")
+        return d
+    }
+    d
+}
+
+pub fn parse_package_lock(src: str) -> ParseLockResult {
+    let lk: PackageLock = lock_empty()
+    let p: MParser = mp_new(src)
+    if p.err.len() > 0u64 { return ParseLockResult { ok: false, err: p.err, lock: lk } }
+    let tag: MTok = mp_peek(p)
+    if tag.kind != MTK_IDENT || !(mp_tok_text(p, tag) == "Lock") {
+        return ParseLockResult { ok: false, err: "expected Lock { .. }", lock: lk }
+    }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { return ParseLockResult { ok: false, err: "expected '{' after Lock", lock: lk } }
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' in Lock"); break }
+        if k == "schema_version" {
+            let vt: MTok = mp_peek(p)
+            if vt.kind != MTK_INT || !(mp_tok_text(p, vt) == "1") {
+                mp_fail(mut p, "unsupported package.lock schema_version (expected 1)")
+                break
+            }
+            let _ = mp_bump(mut p)
+            lk.schema_version = 1u64
+        } else if k == "root_digest" {
+            lk.root_digest = mp_read_str(mut p, "root_digest")
+            if lk.root_digest.len() > 0u64 && !pkg_pin_hash_ok(lk.root_digest) {
+                mp_fail(mut p, "invalid root_digest in package.lock")
+                break
+            }
+        } else if k == "deps" {
+            if !mp_eat(mut p, MTK_LBRACK) { mp_fail(mut p, "expected '[' for deps"); break }
+            while mp_peek(p).kind != MTK_RBRACK && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+                lk.deps.push(mp_read_locked_dep(mut p))
+                let _ = mp_eat(mut p, MTK_COMMA)
+            }
+            if !mp_eat(mut p, MTK_RBRACK) { mp_fail(mut p, "expected ']' for deps"); break }
+        } else {
+            mp_fail(mut p, "unknown field '${k}' in Lock")
+            break
+        }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if p.err.len() == 0u64 && !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Lock") }
+    if p.err.len() == 0u64 && mp_peek(p).kind != MTK_EOF { mp_fail(mut p, "trailing tokens after Lock { .. }") }
+    if p.err.len() > 0u64 { return ParseLockResult { ok: false, err: p.err, lock: lk } }
+    let i: u64 = 0u64
+    while i < lk.deps.len() {
+        let j: u64 = 0u64
+        while j < i {
+            if lk.deps[j].name == lk.deps[i].name {
+                return ParseLockResult { ok: false, err: "duplicate LockedDep '${lk.deps[i].name}' in package.lock", lock: lk }
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    ParseLockResult { ok: true, err: "", lock: lk }
+}
+
+// ── Canonical renderers ──────────────────────────────────────────────────────────────────────
+pub fn lock_quote(s: str) -> str {
+    let out: str = "\""
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 92u8 { out.push("\\\\") }
+        else if b == 34u8 { out.push("\\\"") }
+        else if b == 36u8 { out.push("$$") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else if b == 0u8 { out.push("\\0") }
+        else { out.push_byte(b) }
+        i = i + 1u64
+    }
+    out.push("\"")
+    out
+}
+
+priv fn push_quoted_list(mut out: str, xs: Vec<str>) {
+    out.push("[")
+    let sorted: Vec<str> = p_sort_dedup_strs(xs)
+    let i: u64 = 0u64
+    while i < sorted.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(lock_quote(sorted[i]))
+        i = i + 1u64
+    }
+    out.push("]")
+}
+
+pub fn render_package_lock(lock: PackageLock) -> str {
+    let deps: Vec<LockedDep> = Vec.new<LockedDep>()
+    let i: u64 = 0u64
+    while i < lock.deps.len() { deps.push(lock.deps[i]); i = i + 1u64 }
+    let si: u64 = 1u64
+    while si < deps.len() {
+        let key: LockedDep = deps[si]
+        let sj: u64 = si
+        while sj > 0u64 && p_str_gt(deps[sj - 1u64].name, key.name) {
+            deps[sj] = deps[sj - 1u64]
+            sj = sj - 1u64
+        }
+        deps[sj] = key
+        si = si + 1u64
+    }
+    let out: str = "Lock {\n"
+    if lock.root_digest.len() > 0u64 {
+        out.push("  root_digest: ")
+        out.push(lock_quote(lock.root_digest))
+        out.push("\n")
+    }
+    if deps.len() == 0u64 {
+        out.push("  deps: []\n}\n")
+        return out
+    }
+    out.push("  deps: [\n")
+    let k: u64 = 0u64
+    while k < deps.len() {
+        let d: LockedDep = deps[k]
+        out.push("    LockedDep {\n      name: ")
+        out.push(lock_quote(d.name))
+        out.push("\n")
+        if d.url.len() > 0u64 { out.push("      url: "); out.push(lock_quote(d.url)); out.push("\n") }
+        if d.version.len() > 0u64 { out.push("      version: "); out.push(lock_quote(d.version)); out.push("\n") }
+        if d.git_ref.len() > 0u64 { out.push("      ref: "); out.push(lock_quote(d.git_ref)); out.push("\n") }
+        if d.commit.len() == 0u64 || (d.rev.len() > 0u64 && !(d.rev == d.commit)) {
+            out.push("      rev: "); out.push(lock_quote(d.rev)); out.push("\n")
+        }
+        if d.commit.len() > 0u64 { out.push("      commit: "); out.push(lock_quote(d.commit)); out.push("\n") }
+        out.push("      hash: "); out.push(lock_quote(d.hash)); out.push("\n")
+        if d.path.len() > 0u64 { out.push("      path: "); out.push(lock_quote(d.path)); out.push("\n") }
+        if d.deps.len() > 0u64 { out.push("      deps: "); push_quoted_list(mut out, d.deps); out.push("\n") }
+        if d.test_only { out.push("      test_only: true\n") }
+        if d.caps_mask != 0u32 { out.push("      caps: "); out.push(cap_mask_to_bracket(d.caps_mask)); out.push("\n") }
+        if d.allow_ffi { out.push("      allow_ffi: true\n") }
+        if d.allow_callbacks.len() > 0u64 { out.push("      allow_callbacks: "); push_quoted_list(mut out, d.allow_callbacks); out.push("\n") }
+        out.push("    }\n")
+        k = k + 1u64
+    }
+    out.push("  ]\n}\n")
+    out
+}
+
+pub fn render_dep(d: DepSpec) -> str {
+    let out: str = "Dep { name: "
+    out.push(lock_quote(d.name))
+    if d.src_kind == SRC_FERRO {
+        out.push(", source: .Ferro")
+    } else if d.src_kind == SRC_PATH {
+        out.push(", source: .Path { path: ")
+        out.push(lock_quote(d.path))
+        out.push(" }")
+    } else if d.src_kind == SRC_GIT {
+        out.push(", source: .Git { url: ")
+        out.push(lock_quote(d.url))
+        if d.tag.len() > 0u64 { out.push(", tag: "); out.push(lock_quote(d.tag)) }
+        else if d.branch.len() > 0u64 { out.push(", branch: "); out.push(lock_quote(d.branch)) }
+        else if d.rev.len() > 0u64 { out.push(", rev: "); out.push(lock_quote(d.rev)) }
+        if d.path.len() > 0u64 { out.push(", path: "); out.push(lock_quote(d.path)) }
+        if d.hash.len() > 0u64 { out.push(", hash: "); out.push(lock_quote(d.hash)) }
+        out.push(" }")
+    }
+    if d.caps_mask != 0u32 { out.push(", caps: "); out.push(cap_mask_to_bracket(d.caps_mask)) }
+    if d.allow_ffi { out.push(", allow_ffi: true") }
+    if d.allow_callbacks.len() > 0u64 { out.push(", allow_callbacks: "); push_quoted_list(mut out, d.allow_callbacks) }
+    out.push(" }")
+    out
+}
+
+pub fn render_grant(g: Grant) -> str {
+    let out: str = "Grant { via: "
+    let i: u64 = 0u64
+    out.push("[")
+    while i < g.via.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(lock_quote(g.via[i]))
+        i = i + 1u64
+    }
+    out.push("], source: ")
+    if g.src_kind == GSRC_FERRO {
+        out.push(".Ferro")
+    } else {
+        out.push(".Git { url: ")
+        out.push(lock_quote(g.url))
+        if g.path.len() > 0u64 { out.push(", path: "); out.push(lock_quote(g.path)) }
+        out.push(" }")
+    }
+    if g.caps_mask != 0u32 { out.push(", caps: "); out.push(cap_mask_to_bracket(g.caps_mask)) }
+    if g.allow_ffi { out.push(", allow_ffi: true") }
+    if g.allow_callbacks.len() > 0u64 { out.push(", allow_callbacks: "); push_quoted_list(mut out, g.allow_callbacks) }
+    out.push(" }")
+    out
+}
+
+// ── Manifest editors (deterministic structured rewriting) ────────────────────────────────────
+pub fn render_package_manifest(m: PackageManifest) -> str {
+    let out: str = "Package {\n    name: "
+    out.push(lock_quote(m.name))
+    out.push("\n")
+    if m.version.len() > 0u64 { out.push("    version: "); out.push(lock_quote(m.version)); out.push("\n") }
+    if m.src.len() > 0u64 { out.push("    src: "); out.push(lock_quote(m.src)); out.push("\n") }
+    if m.entry.len() > 0u64 { out.push("    entry: "); out.push(lock_quote(m.entry)); out.push("\n") }
+    if m.has_caps { out.push("    caps: "); out.push(cap_mask_to_bracket(m.caps_mask)); out.push("\n") }
+    if m.has_test_caps { out.push("    test_caps: "); out.push(cap_mask_to_bracket(m.test_caps_mask)); out.push("\n") }
+    if m.deps.len() > 0u64 {
+        out.push("    deps: [\n")
+        let i: u64 = 0u64
+        while i < m.deps.len() { out.push("        "); out.push(render_dep(m.deps[i])); out.push("\n"); i = i + 1u64 }
+        out.push("    ]\n")
+    }
+    if m.test_deps.len() > 0u64 {
+        out.push("    test_deps: [\n")
+        let i: u64 = 0u64
+        while i < m.test_deps.len() { out.push("        "); out.push(render_dep(m.test_deps[i])); out.push("\n"); i = i + 1u64 }
+        out.push("    ]\n")
+    }
+    if m.grants.len() > 0u64 {
+        out.push("    grants: [\n")
+        let i: u64 = 0u64
+        while i < m.grants.len() { out.push("        "); out.push(render_grant(m.grants[i])); out.push("\n"); i = i + 1u64 }
+        out.push("    ]\n")
+    }
+    out.push("}\n")
+    out
+}
+
+pub fn render_workspace_manifest(ws: WorkspaceManifest) -> str {
+    let out: str = "Workspace {\n    members: ["
+    let i: u64 = 0u64
+    while i < ws.members.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(lock_quote(ws.members[i]))
+        i = i + 1u64
+    }
+    out.push("]\n")
+    if ws.toolchain.len() > 0u64 { out.push("    toolchain: "); out.push(lock_quote(ws.toolchain)); out.push("\n") }
+    if ws.grants.len() > 0u64 {
+        out.push("    grants: [\n")
+        let gi: u64 = 0u64
+        while gi < ws.grants.len() { out.push("        "); out.push(render_grant(ws.grants[gi])); out.push("\n"); gi = gi + 1u64 }
+        out.push("    ]\n")
+    }
+    out.push("}\n")
+    out
+}
+
+pub fn manifest_upsert_dep(mut m: PackageManifest, dep: DepSpec, test_only: bool) -> bool {
+    if test_only {
+        let i: u64 = 0u64
+        while i < m.test_deps.len() {
+            if m.test_deps[i].name == dep.name {
+                m.test_deps[i] = dep
+                return true
+            }
+            i = i + 1u64
+        }
+        m.test_deps.push(dep)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < m.deps.len() {
+        if m.deps[i].name == dep.name {
+            m.deps[i] = dep
+            return true
+        }
+        i = i + 1u64
+    }
+    m.deps.push(dep)
+    true
+}
+
+pub fn manifest_remove_dep(mut m: PackageManifest, name: str, test_only: bool) -> bool {
+    let removed: bool = false
+    if test_only {
+        let next: Vec<DepSpec> = Vec.new<DepSpec>()
+        let i: u64 = 0u64
+        while i < m.test_deps.len() {
+            if m.test_deps[i].name == name { removed = true } else { next.push(m.test_deps[i]) }
+            i = i + 1u64
+        }
+        m.test_deps = next
+        return removed
+    }
+    let next: Vec<DepSpec> = Vec.new<DepSpec>()
+    let i: u64 = 0u64
+    while i < m.deps.len() {
+        if m.deps[i].name == name { removed = true } else { next.push(m.deps[i]) }
+        i = i + 1u64
+    }
+    m.deps = next
+    removed
+}
+
+pub fn grants_prune_for_dep(grants: Vec<Grant>, dep_name: str, mut pruned: u64) -> Vec<Grant> {
+    let out: Vec<Grant> = Vec.new<Grant>()
+    let i: u64 = 0u64
+    while i < grants.len() {
+        let g: Grant = grants[i]
+        if g.via.len() > 0u64 && g.via[0u64] == dep_name {
+            pruned = pruned + 1u64
+        } else {
+            out.push(g)
+        }
+        i = i + 1u64
+    }
+    out
+}

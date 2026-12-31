@@ -215,6 +215,7 @@ pub struct StrInternEntry { pub hash: u64, pub off: u32, pub len: u32, pub gid: 
 pub struct Compiler {
     pub src: str,
     pub src_files: Vec<SourceFile>,
+    pub pkg_caps: Vec<PkgCapScope>,
     pub diags: Vec<DiagEntry>,
     pub toks: Vec<LexTok>,
     pub pos: u64,
@@ -459,6 +460,7 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
     Compiler {
         src: src,
         src_files: files,
+        pkg_caps: Vec.new(),
         diags: Vec.new(),
         toks: toks,
         pos: 0u64,
