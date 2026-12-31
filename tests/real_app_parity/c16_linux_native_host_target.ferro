@@ -1,0 +1,119 @@
+namespace c16;
+
+priv fn c16_has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c16_resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c16_01_linux_x86_64_epoll_elf_zero_macos_syms" {
+    let bin: str = c16_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    // Program using Net + Poll + monotonic clock (exact llm-gateway/easyracer surface)
+    let probe: str = "/tmp/c16_linux_net_probe.ferro"
+    let obj: str = "/tmp/c16_linux_net_probe.o"
+    let ll: str = "/tmp/c16_linux_net_probe.ll"
+    let src: str = "namespace probe;\npub fn main() -> u8 {\n    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 }) catch { _ => { return 1u8 } }\n    defer std.sys.Net.close_quiet(move listener)\n    let poller = std.sys.Poll.open() catch { _ => { return 1u8 } }\n    defer { let _ = try std.sys.Poll.close(mut poller) }\n    let now: u64 = std.sys.Clock.now()\n    if now > 0u64 { 0u8 } else { 1u8 }\n}\n"
+    assert std.sys.Fs.write_str(probe, src)
+
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build --target linux-x86_64 '${probe}' --emit-llvm '${ll}' -o '${obj}' >/dev/null 2>&1")
+    let ft: str = std.sys.Process.capture_sh("file '${obj}'")
+    let ir: str = std.sys.Fs.read_str(ll)
+    let nm: str = std.sys.Process.capture_sh("nm -u '${obj}' 2>&1")
+    let _ = std.sys.Fs.remove(probe)
+    let _ = std.sys.Fs.remove(obj)
+    let _ = std.sys.Fs.remove(ll)
+
+    assert rc == 0i32
+    assert c16_has_substr(ft, "ELF 64-bit")
+    assert c16_has_substr(ft, "x86-64")
+    assert c16_has_substr(ir, "x86_64-unknown-linux-gnu")
+    assert c16_has_substr(ir, "@epoll_create1")
+    assert c16_has_substr(ir, "@__errno_location")
+    assert c16_has_substr(ir, "@clock_gettime")
+    assert c16_has_substr(nm, "epoll_create1")
+    assert c16_has_substr(nm, "clock_gettime")
+    assert !c16_has_substr(ir, "kqueue")
+    assert !c16_has_substr(ir, "kevent")
+    assert !c16_has_substr(ir, "@__error")
+    assert !c16_has_substr(ir, "clock_gettime_nsec_np")
+    assert !c16_has_substr(ir, "CC_SHA256")
+    assert !c16_has_substr(nm, "kqueue")
+    assert !c16_has_substr(nm, "__error")
+    assert !c16_has_substr(nm, "clock_gettime_nsec_np")
+}
+
+test "c16_02_compiler_has_host_target_detect_and_linux_native_linking" {
+    let bin: str = c16_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    // Cross-compile the compiler itself for linux-x86_64 and verify host detection + native Linux link cmd
+    let obj: str = "/tmp/c16_ferro_lx64.o"
+    let ll: str = "/tmp/c16_ferro_lx64.ll"
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' build --target linux-x86_64 compiler/drive --emit-llvm '${ll}' -o '${obj}' >/dev/null 2>&1")
+    let ft: str = std.sys.Process.capture_sh("file '${obj}'")
+    let ir: str = std.sys.Fs.read_str(ll)
+    let nm: str = std.sys.Process.capture_sh("nm -u '${obj}' 2>&1")
+    let _ = std.sys.Fs.remove(obj)
+    let _ = std.sys.Fs.remove(ll)
+
+    assert rc == 0i32
+    assert c16_has_substr(ft, "ELF 64-bit")
+    assert c16_has_substr(ft, "x86-64")
+    assert c16_has_substr(ir, "detect_host_target")
+    assert c16_has_substr(ir, "/proc/self/stat")
+    assert c16_has_substr(ir, "/lib64/ld-linux-x86-64.so.2")
+    assert c16_has_substr(ir, "/lib/x86_64-linux-gnu/libc.so.6")
+    assert c16_has_substr(ir, "-lpthread -lm")
+    assert c16_has_substr(ir, "aarch64-apple-darwin")
+    assert c16_has_substr(nm, "clock_gettime")
+    assert !c16_has_substr(nm, "kqueue")
+    assert !c16_has_substr(nm, "kevent")
+    assert !c16_has_substr(nm, "__error")
+    assert !c16_has_substr(nm, "clock_gettime_nsec_np")
+    assert !c16_has_substr(nm, "CC_SHA256")
+}
+
+test "c16_03_default_host_builds_native_and_cross_builds_object" {
+    let bin: str = c16_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let probe: str = "/tmp/c16_host_probe.ferro"
+    let exe: str = "/tmp/c16_host_probe_exe"
+    let obj: str = "/tmp/c16_host_probe_cross.o"
+    assert std.sys.Fs.write_str(probe, "namespace hostprobe;\npub fn main() -> u8 {\n    std.sys.Stdio.write_out(\"host-ok\\n\")\n    0u8\n}\n")
+
+    let out_nat: str = std.sys.Process.capture_sh("'${bin}' build '${probe}' -o '${exe}' 2>&1")
+    let run_out: str = std.sys.Process.capture_sh("'${exe}' 2>&1")
+    let cross_flag: str = if std.sys.Fs.exists("/proc/self/stat") { "--target macos-arm64" } else { "--target linux-x86_64" }
+    let cross_tri: str = if std.sys.Fs.exists("/proc/self/stat") { "aarch64-apple-darwin" } else { "x86_64-unknown-linux-gnu" }
+    let out_cross: str = std.sys.Process.capture_sh("'${bin}' build ${cross_flag} '${probe}' -o '${obj}' 2>&1")
+    let _ = std.sys.Fs.remove(probe)
+    let _ = std.sys.Fs.remove(exe)
+    let _ = std.sys.Fs.remove(obj)
+
+    assert c16_has_substr(out_nat, "built native executable")
+    assert c16_has_substr(run_out, "host-ok")
+    assert c16_has_substr(out_cross, "built ${cross_tri} object")
+}

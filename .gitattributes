@@ -17,6 +17,3 @@
 *.btok binary
 *.metallib binary
 *.br binary
-
-# Mark frozen Blood reference oracle as vendored for repository language stats
-blood/** linguist-vendored

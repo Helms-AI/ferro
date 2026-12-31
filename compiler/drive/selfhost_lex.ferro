@@ -1,0 +1,559 @@
+// Ferro Self-Hosted Compiler — Full Blood Lexer & Multi-File Source Loader.
+namespace compiler.selfhost;
+
+pub const TK_EOF: u8 = 0u8
+pub const TK_IDENT: u8 = 1u8
+pub const TK_INT: u8 = 2u8
+pub const TK_FLOAT: u8 = 3u8
+pub const TK_STR: u8 = 4u8
+pub const TK_CHAR: u8 = 5u8
+pub const TK_BSTR: u8 = 6u8
+
+// Keywords (10..49)
+pub const TK_NAMESPACE: u8 = 10u8
+pub const TK_PUB: u8 = 11u8
+pub const TK_PRIV: u8 = 12u8
+pub const TK_CONST: u8 = 13u8
+pub const TK_STRUCT: u8 = 14u8
+pub const TK_ENUM: u8 = 15u8
+pub const TK_FN: u8 = 16u8
+pub const TK_LET: u8 = 17u8
+pub const TK_MUT: u8 = 18u8
+pub const TK_IF: u8 = 19u8
+pub const TK_ELSE: u8 = 20u8
+pub const TK_WHILE: u8 = 21u8
+pub const TK_FOR: u8 = 22u8
+pub const TK_IN: u8 = 23u8
+pub const TK_RETURN: u8 = 24u8
+pub const TK_BREAK: u8 = 25u8
+pub const TK_CONTINUE: u8 = 26u8
+pub const TK_TEST: u8 = 27u8
+pub const TK_ASSERT: u8 = 28u8
+pub const TK_TRUE: u8 = 29u8
+pub const TK_FALSE: u8 = 30u8
+pub const TK_MATCH: u8 = 31u8
+pub const TK_NEEDS: u8 = 32u8
+pub const TK_FAILS: u8 = 33u8
+pub const TK_PROVIDE: u8 = 34u8
+pub const TK_SERVICE: u8 = 35u8
+pub const TK_LAYER: u8 = 36u8
+pub const TK_TRY: u8 = 37u8
+pub const TK_CATCH: u8 = 38u8
+pub const TK_FAIL: u8 = 39u8
+pub const TK_MOVE: u8 = 40u8
+pub const TK_LOOP: u8 = 41u8
+pub const TK_DEFER: u8 = 42u8
+pub const TK_IS: u8 = 43u8
+pub const TK_REQUIRES: u8 = 44u8
+pub const TK_TRAIT: u8 = 45u8
+pub const TK_IMPL: u8 = 46u8
+pub const TK_EXTERN: u8 = 47u8
+
+// Punctuation & Operators (50..99)
+pub const TK_LPAREN: u8 = 50u8
+pub const TK_RPAREN: u8 = 51u8
+pub const TK_LBRACE: u8 = 52u8
+pub const TK_RBRACE: u8 = 53u8
+pub const TK_LBRACK: u8 = 54u8
+pub const TK_RBRACK: u8 = 55u8
+pub const TK_COMMA: u8 = 56u8
+pub const TK_COLON: u8 = 57u8
+pub const TK_SEMI: u8 = 58u8
+pub const TK_DOT: u8 = 59u8
+pub const TK_DOTDOT: u8 = 60u8
+pub const TK_ARROW: u8 = 61u8
+pub const TK_FATARROW: u8 = 62u8
+pub const TK_AT: u8 = 63u8
+pub const TK_QMARK: u8 = 64u8
+
+pub const TK_PLUS: u8 = 70u8
+pub const TK_MINUS: u8 = 71u8
+pub const TK_STAR: u8 = 72u8
+pub const TK_SLASH: u8 = 73u8
+pub const TK_PERCENT: u8 = 74u8
+pub const TK_AMP: u8 = 75u8
+pub const TK_PIPE: u8 = 76u8
+pub const TK_CARET: u8 = 77u8
+pub const TK_BANG: u8 = 78u8
+pub const TK_EQ: u8 = 79u8
+pub const TK_EQEQ: u8 = 80u8
+pub const TK_BANGEQ: u8 = 81u8
+pub const TK_LT: u8 = 82u8
+pub const TK_LTEQ: u8 = 83u8
+pub const TK_GT: u8 = 84u8
+pub const TK_GTEQ: u8 = 85u8
+pub const TK_AMPAMP: u8 = 86u8
+pub const TK_PIPEPIPE: u8 = 87u8
+pub const TK_SHL: u8 = 88u8
+pub const TK_SHR: u8 = 89u8
+pub const TK_PLUSEQ: u8 = 90u8
+pub const TK_MINUSEQ: u8 = 91u8
+pub const TK_QMARKQMARK: u8 = 92u8
+
+@derive(Copy)
+pub struct LexTok { pub kind: u8, pub start: u32, pub end: u32 }
+
+pub struct SourceFile { pub path: str, pub start: u32, pub end: u32 }
+
+pub struct SourceLoc { pub file: str, pub line: u64, pub col: u64 }
+
+@noinline
+pub fn resolve_source_loc(src: str, files: Vec<SourceFile>, byte_off: u32) -> SourceLoc {
+    let fpath: str = "<input>"
+    let fstart: u64 = 0u64
+    let fi: u64 = 0u64
+    while fi < files.len() {
+        let sf: SourceFile = files[fi]
+        if byte_off >= sf.start && byte_off <= sf.end {
+            fpath = sf.path
+            fstart = sf.start.to_u64()
+            break
+        }
+        fi = fi + 1u64
+    }
+    let lim: u64 = byte_off.to_u64()
+    if lim > src.len() { lim = src.len() }
+    let ln: u64 = 1u64
+    let cl: u64 = 1u64
+    let i: u64 = fstart
+    while i < lim {
+        if src.byte(i) == 10u8 {
+            ln = ln + 1u64
+            cl = 1u64
+        } else {
+            cl = cl + 1u64
+        }
+        i = i + 1u64
+    }
+    SourceLoc { file: fpath, line: ln, col: cl }
+}
+
+@noinline
+pub fn format_source_loc(src: str, files: Vec<SourceFile>, byte_off: u32) -> str {
+    let loc: SourceLoc = resolve_source_loc(src, files, byte_off)
+    let out: str = ""
+    out.push(loc.file)
+    out.push(":")
+    out.push_u64(loc.line)
+    out.push(":")
+    out.push_u64(loc.col)
+    out
+}
+
+pub fn sh_is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+pub fn sh_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn sh_is_hex(b: u8) -> bool {
+    sh_is_digit(b) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+@noinline
+pub fn src_eq_lit(src: str, s: u32, e: u32, lit: str) -> bool {
+    let n: u64 = (e - s).to_u64()
+    if n != lit.len() { return false }
+    let base: u64 = s.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        if src.byte(base + i) != lit.byte(i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@noinline
+pub fn src_spans_eq(src: str, a_s: u32, a_e: u32, b_s: u32, b_e: u32) -> bool {
+    let na: u64 = (a_e - a_s).to_u64()
+    let nb: u64 = (b_e - b_s).to_u64()
+    if na != nb { return false }
+    let ba: u64 = a_s.to_u64()
+    let bb: u64 = b_s.to_u64()
+    let i: u64 = 0u64
+    while i < na {
+        if src.byte(ba + i) != src.byte(bb + i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@noinline
+pub fn push_src_span(mut out: str, src: str, s: u32, e: u32) {
+    let i: u64 = s.to_u64()
+    let lim: u64 = e.to_u64()
+    while i < lim {
+        out.push_byte(src.byte(i))
+        i = i + 1u64
+    }
+}
+
+pub fn sh_classify_kw(src: str, s: u32, e: u32) -> u8 {
+    let n: u64 = (e - s).to_u64()
+    if n == 2u64 {
+        if src_eq_lit(src, s, e, "fn") { return TK_FN }
+        if src_eq_lit(src, s, e, "if") { return TK_IF }
+        if src_eq_lit(src, s, e, "in") { return TK_IN }
+        if src_eq_lit(src, s, e, "is") { return TK_IS }
+    } else if n == 3u64 {
+        if src_eq_lit(src, s, e, "pub") { return TK_PUB }
+        if src_eq_lit(src, s, e, "let") { return TK_LET }
+        if src_eq_lit(src, s, e, "mut") { return TK_MUT }
+        if src_eq_lit(src, s, e, "for") { return TK_FOR }
+        if src_eq_lit(src, s, e, "try") { return TK_TRY }
+    } else if n == 4u64 {
+        if src_eq_lit(src, s, e, "priv") { return TK_PRIV }
+        if src_eq_lit(src, s, e, "enum") { return TK_ENUM }
+        if src_eq_lit(src, s, e, "else") { return TK_ELSE }
+        if src_eq_lit(src, s, e, "test") { return TK_TEST }
+        if src_eq_lit(src, s, e, "true") { return TK_TRUE }
+        if src_eq_lit(src, s, e, "fail") { return TK_FAIL }
+        if src_eq_lit(src, s, e, "move") { return TK_MOVE }
+        if src_eq_lit(src, s, e, "loop") { return TK_LOOP }
+        if src_eq_lit(src, s, e, "impl") { return TK_IMPL }
+    } else if n == 5u64 {
+        if src_eq_lit(src, s, e, "const") { return TK_CONST }
+        if src_eq_lit(src, s, e, "while") { return TK_WHILE }
+        if src_eq_lit(src, s, e, "break") { return TK_BREAK }
+        if src_eq_lit(src, s, e, "false") { return TK_FALSE }
+        if src_eq_lit(src, s, e, "match") { return TK_MATCH }
+        if src_eq_lit(src, s, e, "needs") { return TK_NEEDS }
+        if src_eq_lit(src, s, e, "fails") { return TK_FAILS }
+        if src_eq_lit(src, s, e, "layer") { return TK_LAYER }
+        if src_eq_lit(src, s, e, "catch") { return TK_CATCH }
+        if src_eq_lit(src, s, e, "defer") { return TK_DEFER }
+        if src_eq_lit(src, s, e, "trait") { return TK_TRAIT }
+    } else if n == 6u64 {
+        if src_eq_lit(src, s, e, "struct") { return TK_STRUCT }
+        if src_eq_lit(src, s, e, "return") { return TK_RETURN }
+        if src_eq_lit(src, s, e, "assert") { return TK_ASSERT }
+        if src_eq_lit(src, s, e, "extern") { return TK_EXTERN }
+    } else if n == 7u64 {
+        if src_eq_lit(src, s, e, "provide") { return TK_PROVIDE }
+        if src_eq_lit(src, s, e, "service") { return TK_SERVICE }
+    } else if n == 8u64 {
+        if src_eq_lit(src, s, e, "continue") { return TK_CONTINUE }
+        if src_eq_lit(src, s, e, "requires") { return TK_REQUIRES }
+    } else if n == 9u64 {
+        if src_eq_lit(src, s, e, "namespace") { return TK_NAMESPACE }
+    }
+    TK_IDENT
+}
+
+pub fn lex_blood_range(src: str, start_off: u64, end_off: u64) -> Vec<LexTok> {
+    let toks: Vec<LexTok> = Vec.new()
+    let i: u64 = start_off
+    let n: u64 = if end_off < src.len() { end_off } else { src.len() }
+    while i < n {
+        let b: u8 = src.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i = i + 1u64
+        } else if b == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            i = i + 2u64
+            while i < n && src.byte(i) != 10u8 { i = i + 1u64 }
+        } else if b == 98u8 && i + 1u64 < n && src.byte(i + 1u64) == 34u8 {
+            let s: u64 = i
+            i = i + 2u64
+            while i < n && src.byte(i) != 34u8 {
+                if src.byte(i) == 92u8 && i + 1u64 < n {
+                    i = i + 2u64
+                } else {
+                    i = i + 1u64
+                }
+            }
+            if i < n { i = i + 1u64 }
+            toks.push(LexTok { kind: TK_BSTR, start: s.to_u32(), end: i.to_u32() })
+        } else if sh_is_alpha(b) {
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && (sh_is_alpha(src.byte(i)) || sh_is_digit(src.byte(i))) { i = i + 1u64 }
+            let k: u8 = sh_classify_kw(src, s.to_u32(), i.to_u32())
+            toks.push(LexTok { kind: k, start: s.to_u32(), end: i.to_u32() })
+        } else if sh_is_digit(b) {
+            let s: u64 = i
+            let is_flt: bool = false
+            if b == 48u8 && i + 1u64 < n && (src.byte(i + 1u64) == 120u8 || src.byte(i + 1u64) == 88u8) {
+                i = i + 2u64
+                while i < n && (sh_is_hex(src.byte(i)) || src.byte(i) == 95u8) { i = i + 1u64 }
+            } else if b == 48u8 && i + 1u64 < n && (src.byte(i + 1u64) == 98u8 || src.byte(i + 1u64) == 66u8) {
+                i = i + 2u64
+                while i < n && (src.byte(i) == 48u8 || src.byte(i) == 49u8 || src.byte(i) == 95u8) { i = i + 1u64 }
+            } else {
+                while i < n && (sh_is_digit(src.byte(i)) || src.byte(i) == 95u8) { i = i + 1u64 }
+                if i + 1u64 < n && src.byte(i) == 46u8 && sh_is_digit(src.byte(i + 1u64)) {
+                    is_flt = true
+                    i = i + 1u64
+                    while i < n && (sh_is_digit(src.byte(i)) || src.byte(i) == 95u8) { i = i + 1u64 }
+                }
+                if i < n && (src.byte(i) == 101u8 || src.byte(i) == 69u8) {
+                    is_flt = true
+                    i = i + 1u64
+                    if i < n && (src.byte(i) == 43u8 || src.byte(i) == 45u8) { i = i + 1u64 }
+                    while i < n && sh_is_digit(src.byte(i)) { i = i + 1u64 }
+                }
+            }
+            // Optional type suffix like u64, i32, u8, f64
+            if i < n && (src.byte(i) == 117u8 || src.byte(i) == 105u8 || src.byte(i) == 102u8) {
+                if src.byte(i) == 102u8 { is_flt = true }
+                i = i + 1u64
+                while i < n && sh_is_digit(src.byte(i)) { i = i + 1u64 }
+            }
+            let kind: u8 = if is_flt { TK_FLOAT } else { TK_INT }
+            toks.push(LexTok { kind: kind, start: s.to_u32(), end: i.to_u32() })
+        } else if b == 34u8 {
+            let s: u64 = i
+            i = i + 1u64
+            let id: u64 = 0u64
+            while i < n && (id > 0u64 || src.byte(i) != 34u8) {
+                let cb: u8 = src.byte(i)
+                if cb == 92u8 && i + 1u64 < n {
+                    i = i + 2u64
+                } else if id == 0u64 && cb == 36u8 && i + 1u64 < n && src.byte(i + 1u64) == 123u8 {
+                    id = 1u64
+                    i = i + 2u64
+                } else if id > 0u64 {
+                    if cb == 34u8 {
+                        i = i + 1u64
+                        while i < n && src.byte(i) != 34u8 {
+                            if src.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+                        }
+                        if i < n { i = i + 1u64 }
+                    } else if cb == 123u8 { id = id + 1u64; i = i + 1u64 }
+                    else if cb == 125u8 { id = id - 1u64; i = i + 1u64 }
+                    else { i = i + 1u64 }
+                } else {
+                    i = i + 1u64
+                }
+            }
+            if i < n { i = i + 1u64 }
+            toks.push(LexTok { kind: TK_STR, start: s.to_u32(), end: i.to_u32() })
+        } else if b == 39u8 {
+            let s: u64 = i
+            i = i + 1u64
+            if i < n && src.byte(i) == 92u8 { i = i + 2u64 } else if i < n { i = i + 1u64 }
+            if i < n && src.byte(i) == 39u8 { i = i + 1u64 }
+            toks.push(LexTok { kind: TK_CHAR, start: s.to_u32(), end: i.to_u32() })
+        } else {
+            let b2: u8 = if i + 1u64 < n { src.byte(i + 1u64) } else { 0u8 }
+            if b == 61u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_EQEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 33u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_BANGEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 60u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_LTEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 62u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_GTEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 38u8 && b2 == 38u8 { toks.push(LexTok { kind: TK_AMPAMP, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 124u8 && b2 == 124u8 { toks.push(LexTok { kind: TK_PIPEPIPE, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 60u8 && b2 == 60u8 { toks.push(LexTok { kind: TK_SHL, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 62u8 && b2 == 62u8 { toks.push(LexTok { kind: TK_SHR, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 45u8 && b2 == 62u8 { toks.push(LexTok { kind: TK_ARROW, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 61u8 && b2 == 62u8 { toks.push(LexTok { kind: TK_FATARROW, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 46u8 && b2 == 46u8 { toks.push(LexTok { kind: TK_DOTDOT, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 43u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_PLUSEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 45u8 && b2 == 61u8 { toks.push(LexTok { kind: TK_MINUSEQ, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else if b == 63u8 && b2 == 63u8 { toks.push(LexTok { kind: TK_QMARKQMARK, start: i.to_u32(), end: (i + 2u64).to_u32() }); i = i + 2u64 }
+            else {
+                let k: u8 = if b == 40u8 { TK_LPAREN }
+                    else if b == 41u8 { TK_RPAREN }
+                    else if b == 123u8 { TK_LBRACE }
+                    else if b == 125u8 { TK_RBRACE }
+                    else if b == 91u8 { TK_LBRACK }
+                    else if b == 93u8 { TK_RBRACK }
+                    else if b == 44u8 { TK_COMMA }
+                    else if b == 58u8 { TK_COLON }
+                    else if b == 59u8 { TK_SEMI }
+                    else if b == 46u8 { TK_DOT }
+                    else if b == 64u8 { TK_AT }
+                    else if b == 63u8 { TK_QMARK }
+                    else if b == 43u8 { TK_PLUS }
+                    else if b == 45u8 { TK_MINUS }
+                    else if b == 42u8 { TK_STAR }
+                    else if b == 47u8 { TK_SLASH }
+                    else if b == 37u8 { TK_PERCENT }
+                    else if b == 38u8 { TK_AMP }
+                    else if b == 124u8 { TK_PIPE }
+                    else if b == 94u8 { TK_CARET }
+                    else if b == 33u8 { TK_BANG }
+                    else if b == 61u8 { TK_EQ }
+                    else if b == 60u8 { TK_LT }
+                    else if b == 62u8 { TK_GT }
+                    else { 0u8 }
+                if k != 0u8 { toks.push(LexTok { kind: k, start: i.to_u32(), end: (i + 1u64).to_u32() }) }
+                i = i + 1u64
+            }
+        }
+    }
+    toks.push(LexTok { kind: TK_EOF, start: n.to_u32(), end: n.to_u32() })
+    toks
+}
+
+pub fn lex_blood_src(src: str) -> Vec<LexTok> {
+    lex_blood_range(src, 0u64, src.len())
+}
+
+pub fn extract_manifest_field_str(txt: str, key: str) -> str {
+    let i: u64 = 0u64
+    let n: u64 = txt.len()
+    while i + key.len() < n {
+        let matched: bool = true
+        let j: u64 = 0u64
+        while j < key.len() {
+            if txt.byte(i + j) != key.byte(j) { matched = false; break }
+            j = j + 1u64
+        }
+        if matched {
+            let p: u64 = i + key.len()
+            while p < n && (txt.byte(p) == 32u8 || txt.byte(p) == 9u8 || txt.byte(p) == 58u8) { p = p + 1u64 }
+            if p < n && txt.byte(p) == 34u8 {
+                let s: u64 = p + 1u64
+                let e: u64 = s
+                while e < n && txt.byte(e) != 34u8 { e = e + 1u64 }
+                return str_slice(txt, s, e)
+            }
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+priv fn str_gt_lex(a: str, b: str) -> bool {
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    let m: u64 = if la < lb { la } else { lb }
+    let i: u64 = 0u64
+    while i < m {
+        let ba: u8 = a.byte(i)
+        let bb: u8 = b.byte(i)
+        if ba != bb { return ba > bb }
+        i = i + 1u64
+    }
+    la > lb
+}
+
+pub fn load_dir_blood_files_into(mut out: str, mut files: Vec<SourceFile>, dir: str, include_tests: bool) -> u64 {
+    if !std.sys.Fs.is_dir(dir) { return 0u64 }
+    let count: u64 = 0u64
+    let listing: str = std.sys.Fs.list_dir(dir)
+    let names: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    let n: u64 = listing.len()
+    while i < n {
+        let end: u64 = i
+        while end < n && listing.byte(end) != 10u8 { end = end + 1u64 }
+        let name: str = str_slice(listing, i, end)
+        if name.len() > 0u64 && name.byte(0u64) != 46u8 && !(name == "target") { names.push(name) }
+        i = if end < n { end + 1u64 } else { n }
+    }
+    let si: u64 = 1u64
+    while si < names.len() {
+        let key: str = names[si]
+        let sj: u64 = si
+        while sj > 0u64 && str_gt_lex(names[sj - 1u64], key) {
+            names[sj] = names[sj - 1u64]
+            sj = sj - 1u64
+        }
+        names[sj] = key
+        si = si + 1u64
+    }
+    let ni: u64 = 0u64
+    while ni < names.len() {
+        let name: str = names[ni]
+        let full: str = path_join(dir, name)
+        if std.sys.Fs.is_dir(full) {
+            count = count + load_dir_blood_files_into(mut out, mut files, full, include_tests)
+        } else if (str_ends_with(name, ".ferro") || str_ends_with(name, ".blood")) && !(name == "package.blood") && !(name == "package.ferro") && !(name == "workspace.blood") && !(name == "workspace.ferro") {
+            let is_tf: bool = str_ends_with(name, "_tests.ferro") || str_ends_with(name, "_tests.blood")
+            if include_tests || !is_tf {
+                let s0: u32 = out.len().to_u32()
+                out.push(std.sys.Fs.read_str(full))
+                let e0: u32 = out.len().to_u32()
+                out.push("\n")
+                files.push(SourceFile { path: full, start: s0, end: e0 })
+                count = count + 1u64
+            }
+        }
+        ni = ni + 1u64
+    }
+    count
+}
+
+pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_txt: str) -> u64 {
+    let loaded: u64 = 0u64
+    let root: str = find_repo_root()
+    let i: u64 = 0u64
+    let n: u64 = pkg_txt.len()
+    // Scan for `Dep {` blocks and resolve each dep's `name: "<dep>"` against pkg/<dep> (fallback ferro/pkg/<dep>)
+    while i + 5u64 < n {
+        if pkg_txt.byte(i) == 68u8 && pkg_txt.byte(i + 1u64) == 101u8 && pkg_txt.byte(i + 2u64) == 112u8 {
+            let sub: str = str_slice(pkg_txt, i, n)
+            let dname: str = extract_manifest_field_str(sub, "name")
+            if dname.len() > 0u64 {
+                let pdir: str = path_join(path_join(root, "pkg"), dname)
+                if !std.sys.Fs.is_dir(pdir) { pdir = path_join(path_join(root, "ferro/pkg"), dname) }
+                if std.sys.Fs.is_dir(pdir) {
+                    loaded = loaded + load_dir_blood_files_into(mut out, mut files, pdir, false)
+                }
+            }
+            i = i + 3u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    loaded
+}
+
+pub fn load_blood_project_mapped(mut out: str, mut files: Vec<SourceFile>, target: str, include_tests: bool) -> u64 {
+    if !std.sys.Fs.exists(target) { return 0u64 }
+    if !std.sys.Fs.is_dir(target) {
+        let s0: u32 = out.len().to_u32()
+        out.push(std.sys.Fs.read_str(target))
+        let e0: u32 = out.len().to_u32()
+        out.push("\n")
+        files.push(SourceFile { path: target, start: s0, end: e0 })
+        return 1u64
+    }
+    let pkg_file: str = path_join(target, "package.ferro")
+    if !std.sys.Fs.exists(pkg_file) { pkg_file = path_join(target, "package.blood") }
+    if std.sys.Fs.exists(pkg_file) {
+        let ptxt: str = std.sys.Fs.read_str(pkg_file)
+        let sdir: str = extract_manifest_field_str(ptxt, "src")
+        let src_path: str = if sdir.len() > 0u64 { path_join(target, sdir) } else { target }
+        let dep_cnt: u64 = load_package_deps_into(mut out, mut files, ptxt)
+        return dep_cnt + load_dir_blood_files_into(mut out, mut files, src_path, include_tests)
+    }
+    let ws_file: str = path_join(target, "workspace.ferro")
+    if !std.sys.Fs.exists(ws_file) { ws_file = path_join(target, "workspace.blood") }
+    if std.sys.Fs.exists(ws_file) {
+        let wtxt: str = std.sys.Fs.read_str(ws_file)
+        let cnt: u64 = 0u64
+        let i: u64 = 0u64
+        let n: u64 = wtxt.len()
+        while i < n {
+            if wtxt.byte(i) == 34u8 {
+                let s: u64 = i + 1u64
+                let e: u64 = s
+                while e < n && wtxt.byte(e) != 34u8 { e = e + 1u64 }
+                let m: str = str_slice(wtxt, s, e)
+                if m.len() > 0u64 && !str_contains(m, "*") {
+                    let mp: str = path_join(target, m)
+                    if std.sys.Fs.exists(mp) {
+                        cnt = cnt + load_blood_project_mapped(mut out, mut files, mp, include_tests)
+                    }
+                }
+                i = e + 1u64
+            } else {
+                i = i + 1u64
+            }
+        }
+        if cnt > 0u64 { return cnt }
+    }
+    load_dir_blood_files_into(mut out, mut files, target, include_tests)
+}
+
+pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -> u64 {
+    let files: Vec<SourceFile> = Vec.new()
+    load_blood_project_mapped(mut out, mut files, target, include_tests)
+}
+
+pub fn load_blood_sources_into(mut out: str, target: str) -> u64 {
+    load_blood_project_into(mut out, target, true)
+}

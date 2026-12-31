@@ -1,0 +1,64 @@
+namespace c20;
+
+priv fn c20_has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c20_resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c20_01_ferro_new_scaffolds_dot_ferro_and_runs" {
+    let bin: str = c20_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let dir: str = "/tmp/c20_new_demo_pkg"
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert std.sys.Process.exec_sh("'${bin}' new '${dir}' --name c20_demo >/dev/null 2>&1") == 0i32
+    assert std.sys.Fs.exists("${dir}/package.ferro")
+    assert std.sys.Fs.exists("${dir}/src/main.ferro")
+    assert !std.sys.Fs.exists("${dir}/package.blood")
+    assert !std.sys.Fs.exists("${dir}/src/main.blood")
+
+    let rc_t: i32 = std.sys.Process.exec_sh("'${bin}' test '${dir}' >/dev/null 2>&1")
+    let out_r: str = std.sys.Process.capture_sh("'${bin}' run '${dir}' 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert rc_t == 0i32
+    assert c20_has_substr(out_r, "hello from c20_demo")
+}
+
+test "c20_02_v030_version_and_zero_blood_ratchet_invariant" {
+    let bin: str = c20_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let ver: str = std.sys.Process.capture_sh("'${bin}' --version 2>&1")
+    assert c20_has_substr(ver, "ferro 0.3.0")
+
+    let r_metric: str = std.sys.Process.capture_sh("'${bin}' ratchet --metric 2>&1")
+    let r_full: str = std.sys.Process.capture_sh("'${bin}' ratchet 2>&1")
+    let b_cnt: str = std.sys.Process.capture_sh("find . -not -path './.git/*' -name '*.blood' | wc -l")
+    assert c20_has_substr(r_metric, "0")
+    assert c20_has_substr(r_full, "blood-ext=0")
+    assert c20_has_substr(b_cnt, "0")
+
+    let loc_out: str = std.sys.Process.capture_sh("'${bin}' loc 2>&1")
+    assert c20_has_substr(loc_out, "Pure-.ferro LOC Summary")
+}
