@@ -1,5 +1,9 @@
-// Ferro pkg.tls: TLS 1.3 record layer framing, max-fragment guard & cipher-suite taxonomy.
+// Ferro pkg.tls: TLS 1.3 record layer framing, max-fragment guard, CA constraint & cipher taxonomy.
 namespace pkg.tls;
+
+pub struct Overflow {}
+pub struct Malformed {}
+pub struct Tls { pub unused: u8 = 0u8 }
 
 pub const CT_HANDSHAKE: u8 = 22u8
 pub const CT_APP_DATA: u8 = 23u8
@@ -31,9 +35,34 @@ pub fn is_tls13_cipher(id: u16) -> bool {
     id == TLS_AES_128_GCM_SHA256 || id == TLS_AES_256_GCM_SHA384 || id == TLS_CHACHA20_POLY1305_SHA256
 }
 
+// Require basicConstraints CA:TRUE and pathLenConstraint compliance on chain issuers.
+pub fn issuer_has_ca_constraint(has_basic_constraints: bool, is_ca: bool, depth: u64, max_path_len: i64) -> bool {
+    has_basic_constraints && is_ca && (max_path_len < 0i64 || depth <= max_path_len.to_u64())
+}
+
 test "tls_13_record_framing_and_ciphers" {
     let body: Bytes = std.bytes.from_str("encrypted-app-payload")
     let rec: Bytes = try { frame_record(CT_APP_DATA, body.view_of())? } catch { _ => Bytes.new() }
     assert rec.byte(0u64) == CT_APP_DATA && (try { decode_record_len(rec.view_of())? } catch { _ => 0u64 }) == body.len()
     assert is_tls13_cipher(TLS_CHACHA20_POLY1305_SHA256) && !is_tls13_cipher(0x002fu16)
+    let bad: Bytes = std.bytes.from_str("bad")
+    let bad_rc: u64 = try { decode_record_len(bad.view_of())? } catch { _ => 99999u64 }
+    assert bad_rc == 99999u64
+    let big: Bytes = Bytes.with_capacity(MAX_RECORD_LEN + 1u64)
+    for _i in 0..(MAX_RECORD_LEN + 1u64) { big.push_byte(0u8) }
+    let ov: bool = try { let _ = frame_record(CT_APP_DATA, big.view_of())?; false } catch { _ => true }
+    assert ov
+}
+
+test "tls_issuer_ca_constraint_guard" {
+    let _t: Tls = Tls {}
+    assert !issuer_has_ca_constraint(false, true, 0u64, -1i64)
+    assert !issuer_has_ca_constraint(true, false, 0u64, -1i64)
+    assert !issuer_has_ca_constraint(false, false, 0u64, -1i64)
+    assert issuer_has_ca_constraint(true, true, 0u64, -1i64)
+    assert issuer_has_ca_constraint(true, true, 4u64, -1i64)
+    assert issuer_has_ca_constraint(true, true, 0u64, 0i64)
+    assert !issuer_has_ca_constraint(true, true, 1u64, 0i64)
+    assert issuer_has_ca_constraint(true, true, 2u64, 2i64)
+    assert !issuer_has_ca_constraint(true, true, 3u64, 2i64)
 }
