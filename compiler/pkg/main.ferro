@@ -3,7 +3,7 @@
 namespace ferro.pkg;
 
 priv fn print_help() {
-    std.sys.Stdio.write_out("ferro-pkg 0.5.1 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
+    std.sys.Stdio.write_out("ferro-pkg 0.5.2 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
     std.sys.Stdio.write_out("Usage: ferro pkg <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  add <spec> [--name N] [--test] [--path SUBDIR] [--tag T|--branch B|--rev R] [--hash H] [--caps C] [--allow-ffi] [--allow-callback ID] [--dry-run] [--offline] [--frozen]\n")
@@ -402,7 +402,7 @@ pub fn main() -> u8 {
     if argc < 2u64 { print_help(); return 0u8 }
     let cmd: str = std.sys.Env.raw_arg(1u64)
     if cmd == "--help" || cmd == "-h" || cmd == "help" { print_help(); return 0u8 }
-    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.5.1\n"); return 0u8 }
+    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.5.2\n"); return 0u8 }
     if cmd == "add" { return cmd_add(argc) }
     if cmd == "remove" { return cmd_remove(argc) }
     if cmd == "update" { return cmd_lock_or_fetch(false, true, argc) }
