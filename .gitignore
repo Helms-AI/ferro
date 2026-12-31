@@ -1,15 +1,10 @@
 # Ferro build & cache outputs
+/target/
+/bench/out/
 /ferro/target/
 /ferro/bench/out/
 .ferro/
 .ferro-db/
-
-# Frozen Blood reference build/cache artifacts (should never be dirtied)
-/blood/.blood/
-/blood/.blood-db/
-/blood/target/
-/blood/blood
-/blood/bench/wasm/out/
 
 # OS & editor artifacts
 .DS_Store

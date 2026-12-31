@@ -1,0 +1,110 @@
+namespace c19;
+
+priv fn c19_has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c19_resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c19_01_std_mime_v028_glb_gltf_ferro" {
+    let bin: str = c19_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    assert std.sys.Process.exec_sh("'${bin}' test std/mime.ferro >/dev/null 2>&1") == 0i32
+
+    let dir: str = "/tmp/c19_v028_mime_probe"
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}' && mkdir -p '${dir}'")
+    assert std.sys.Fs.write_str("${dir}/mime.ferro", std.sys.Fs.read_str("std/mime.ferro"))
+    let drv: str = "namespace c19_mime_drv;\npub fn main() -> u8 {\n    if from_extension(\"glb\") != \"model/gltf-binary\" { return 1u8 }\n    if from_extension(\".glb\") != \"model/gltf-binary\" { return 2u8 }\n    if from_extension(\"GLB\") != \"model/gltf-binary\" { return 3u8 }\n    if from_extension(\"gltf\") != \"model/gltf+json\" { return 4u8 }\n    if from_extension(\".gltf\") != \"model/gltf+json\" { return 5u8 }\n    if from_extension(\"GLTF\") != \"model/gltf+json\" { return 6u8 }\n    if from_extension(\"ferro\") != \"text/plain; charset=utf-8\" { return 7u8 }\n    if from_extension(\".ferro\") != \"text/plain; charset=utf-8\" { return 8u8 }\n    if !is_valid_mime(\"model/gltf-binary\") { return 9u8 }\n    if !is_valid_mime(\"model/gltf+json\") { return 10u8 }\n    if !is_compressible(\"model/gltf+json\") { return 11u8 }\n    if is_compressible(\"model/gltf-binary\") { return 12u8 }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/main.ferro", drv)
+
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' run '${dir}' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert rc == 0i32
+}
+
+test "c19_02_std_cli_v028_stdout_error_exit_code" {
+    let bin: str = c19_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    assert std.sys.Process.exec_sh("'${bin}' test std/cli.ferro >/dev/null 2>&1") == 0i32
+
+    let dir: str = "/tmp/c19_v028_cli_probe"
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}' && mkdir -p '${dir}'")
+    assert std.sys.Fs.write_str("${dir}/cli.ferro", std.sys.Fs.read_str("std/cli.ferro"))
+    let drv: str = "namespace c19_cli_drv;\npub fn main() -> u8 {\n    if stdout_error_exit_code(false, false) != 0u8 { return 1u8 }\n    if stdout_error_exit_code(false, true) != 0u8 { return 2u8 }\n    if stdout_error_exit_code(true, true) != 0u8 { return 3u8 }\n    if stdout_error_exit_code(true, false) != 1u8 { return 4u8 }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/main.ferro", drv)
+
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' run '${dir}' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert rc == 0i32
+}
+
+test "c19_03_std_core_v028_signed_refinement_ranges" {
+    let bin: str = c19_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    assert std.sys.Process.exec_sh("'${bin}' test std/core.ferro >/dev/null 2>&1") == 0i32
+
+    let dir: str = "/tmp/c19_v028_core_probe"
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}' && mkdir -p '${dir}'")
+    assert std.sys.Fs.write_str("${dir}/core.ferro", std.sys.Fs.read_str("std/core.ferro"))
+    let drv: str = "namespace c19_core_drv;\npub fn main() -> u8 {\n    let imax: i64 = 9223372036854775807i64\n    let imin: i64 = 0i64 - 9223372036854775807i64 - 1i64\n    if !i64_in_range(0i64, -10i64, 10i64) { return 1u8 }\n    if !i64_in_range(-10i64, -10i64, 10i64) { return 2u8 }\n    if !i64_in_range(10i64, -10i64, 10i64) { return 3u8 }\n    if i64_in_range(-11i64, -10i64, 10i64) { return 4u8 }\n    if i64_in_range(11i64, -10i64, 10i64) { return 5u8 }\n    if i64_in_range(5i64, 10i64, 0i64) { return 6u8 }\n    if !i64_in_range(imin, imin, imax) { return 7u8 }\n    if !i64_in_range(imax, imin, imax) { return 8u8 }\n    if !i64_ranges_disjoint(0i64, 5i64, 6i64, 10i64) { return 9u8 }\n    if i64_ranges_disjoint(0i64, 5i64, 5i64, 10i64) { return 10u8 }\n    if !i64_ranges_disjoint(-10i64, -5i64, -4i64, -1i64) { return 11u8 }\n    if i64_ranges_disjoint(-10i64, -5i64, -6i64, -1i64) { return 12u8 }\n    if !i64_ranges_disjoint(imin, -1i64, 0i64, imax) { return 13u8 }\n    if i64_ranges_disjoint(imin, 0i64, 0i64, imax) { return 14u8 }\n    if !i64_ranges_disjoint(5i64, 1i64, 0i64, 10i64) { return 15u8 }\n    0u8\n}\n"
+    assert std.sys.Fs.write_str("${dir}/main.ferro", drv)
+
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' run '${dir}' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert rc == 0i32
+}
+
+test "c19_04_v028_std_and_http_tls_linux_x86_64_elf" {
+    let bin: str = c19_resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    let dir: str = "/tmp/c19_v028_combo_probe"
+    let obj: str = "/tmp/c19_v028_combo_x64.o"
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}' && mkdir -p '${dir}/src'")
+    let pkg: str = "Package {\n    name: \"c19_v028_combo_probe\"\n    src: \"src\"\n    entry: \"c19_v028_combo_probe.main\"\n    deps: [\n        Dep { name: \"http\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"tls\", caps: [.Fs] }\n    ]\n}\n"
+    assert std.sys.Fs.write_str("${dir}/package.ferro", pkg)
+    assert std.sys.Fs.write_str("${dir}/src/mime.ferro", std.sys.Fs.read_str("std/mime.ferro"))
+    assert std.sys.Fs.write_str("${dir}/src/cli.ferro", std.sys.Fs.read_str("std/cli.ferro"))
+    assert std.sys.Fs.write_str("${dir}/src/core.ferro", std.sys.Fs.read_str("std/core.ferro"))
+    let src: str = "namespace c19_v028_combo_probe;\n\npriv fn v028_work() -> u8 needs { http.Client, tls.Tls } {\n    if from_extension(\"glb\") != \"model/gltf-binary\" { return 1u8 }\n    if stdout_error_exit_code(true, false) != 1u8 { return 2u8 }\n    if !i64_ranges_disjoint(-10i64, -1i64, 0i64, 10i64) { return 3u8 }\n    0u8\n}\n\npub fn main() -> u8 {\n    provide { tls.Disabled, http.DnsLookup } {\n        v028_work()\n    }\n}\n"
+    assert std.sys.Fs.write_str("${dir}/src/main.ferro", src)
+
+    let rc_run: i32 = std.sys.Process.exec_sh("'${bin}' run '${dir}' >/dev/null 2>&1")
+    let rc_x64: i32 = std.sys.Process.exec_sh("'${bin}' build --target linux-x86_64 '${dir}' -o '${obj}' >/dev/null 2>&1")
+    let ft: str = std.sys.Process.capture_sh("file '${obj}'")
+    let nm: str = std.sys.Process.capture_sh("nm -u '${obj}' 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}' '${obj}'")
+
+    assert rc_run == 0i32
+    assert rc_x64 == 0i32
+    assert c19_has_substr(ft, "ELF 64-bit")
+    assert c19_has_substr(ft, "x86-64")
+    assert !c19_has_substr(nm, "kqueue")
+    assert !c19_has_substr(nm, "kevent")
+    assert !c19_has_substr(nm, "__error")
+    assert !c19_has_substr(nm, "clock_gettime_nsec_np")
+    assert !c19_has_substr(nm, "CC_SHA256")
+}

@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.3.0] — 2026-12-30
+
+Dedicated to the **Blood team (`anomalyco/blood`)** for creating the original Blood programming language and compiler design that inspired Ferro.
+
+### Added
+
+- **100% `.ferro` Root Layout & Monotonic `.blood`-Free Ratchet:**
+  - Promoted all pure-Ferro directories (`compiler/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) directly to the repository root and migrated all 307 `.blood` files to `.ferro` (**0 `.blood` files** anywhere in `Helms-AI/ferro`).
+  - Removed the embedded `blood/` directory from `main` (preserved in sibling `Helms-AI/blood` via `../blood` / `FERRO_BLOOD_REPO` and on `origin/upstream-blood`).
+  - Enforced `count_blood_ext_in_dir` inside `ferro ratchet` (`total_debt` fails if any `.blood` file enters the repo), updated `ferro new` to scaffold `package.ferro` + `src/main.ferro`, and added `tests/real_app_parity/c20_dot_ferro_ratchet_and_v030.ferro`.
+- **Native Linux Host-Target Auto-Detection & Self-Hosting (`#3`):**
+  - Added zero-syscall `detect_host_target()` (`macos-arm64`, `linux-x86_64`, `linux-aarch64`) across `check`, `build`, `run`, `test`, and `fmt`.
+  - Enabled native Linux executable linking (`-lpthread -lm`, zero `-mcpu=native` warning) and cross-compile `.o` emission with explicit `aarch64-apple-darwin` fallback triple, achieving a **0-byte 3-stage self-hosting fixed point** natively on Linux `x86_64` (`c16_linux_native_host_target.ferro`).
+- **Blood `v0.0.26` Parity (`#4`):**
+  - `pkg/tls`: added `Overflow`, `Malformed`, `Tls`, and RFC 5280 `issuer_has_ca_constraint(has_basic_constraints, is_ca, depth, max_path_len)`.
+  - `std/math`: eliminated near-zero cancellation in `sinh`/`tanh` (`|x| < 1e-5` Taylor path) and added pure-Ferro (zero-libm) `asinh`, `acosh`, and `atanh`; added `std.f64.from_bits` (`bitcast i64 to double`) compiler intrinsic (`c17_blood_v026_parity.ferro`).
+- **Blood `v0.0.27` Parity (`#5`):**
+  - `pkg/tls`: added `Disabled` provider struct unblocking unmodified `v0.0.27` `llm-gateway` and `easyracer`.
+  - `pkg/http`: added `is_safe_static_path(path, allow_dotfiles)` refusing dot-prefixed segments by default plus `..`, `\`, and NUL, and `is_sensitive_auth_header` / `should_strip_auth_on_redirect` for cross-origin redirect header stripping (`c18_blood_v027_parity.ferro`).
+- **Blood `v0.0.28` Parity (`#6`):**
+  - `std/mime`: added `.glb` (`model/gltf-binary`), `.gltf` (`model/gltf+json`, compressible), and `.ferro` (`text/plain; charset=utf-8`) with leading-dot and ASCII case folding.
+  - `std/cli`: added `stdout_error_exit_code(had_err, is_broken_pipe)` returning `1` on non-BrokenPipe stdout errors and declared `NotFound` so `ferro test std/cli.ferro` executes natively.
+  - `std/core`: added overflow-safe signed range bounds helpers `i64_in_range` and `i64_ranges_disjoint` (`c19_blood_v028_parity.ferro`).
+
+---
+
 ## [0.2.0] — 2026-12-28
 
 First public self-hosted pure-Ferro release (`379 KB` macOS ARM64 compiler binary, **121× smaller** than Blood `0.0.25`'s `46 MB` binary, with `1,440 ms` cold self-build and **0-byte 3-stage self-hosting fixed point**).

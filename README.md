@@ -1,20 +1,26 @@
+> Dedicated to the **Blood team ([`anomalyco/blood`](https://github.com/anomalyco/blood))** for creating the original Blood programming language and compiler design that inspired Ferro.
+
 # Helms-AI / ferro
 
-**Ferro** is an AI-native, zero-GC, self-hosted systems programming language and multi-target compiler (`379 KB` binary, `1.44 s` self-build, 0-byte 3-stage fixed point) written in 100% pure Ferro.
+**Ferro** is an AI-native, zero-GC, self-hosted systems programming language and multi-target compiler (`379 KB` binary, `~1.1 s` self-build, 0-byte 3-stage fixed point) written in 100% pure Ferro (`.ferro`).
 
 ## Quick Start
 
-### Install from Release (`v0.2.0`)
+### Install from Release (`v0.3.0`)
 
 Download the prebuilt binary for your platform from [GitHub Releases](https://github.com/Helms-AI/ferro/releases/latest):
 
 ```sh
 # macOS (Apple Silicon)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.2.0/ferro-v0.2.0-macos-arm64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-macos-arm64.tar.gz | tar -xz
+./ferro --version
+
+# Linux (x86_64)
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-linux-x86_64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (ARM64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.2.0/ferro-v0.2.0-linux-aarch64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.3.0/ferro-v0.3.0-linux-aarch64.tar.gz | tar -xz
 ./ferro --version
 ```
 
@@ -27,6 +33,7 @@ ferro build path/to/app.ferro -o app && ./app
 
 # Cross-compile (macOS ARM64, Linux x86_64/aarch64, Windows x86_64 COFF, freestanding WASM32)
 ferro build --target linux-x86_64 path/to/app.ferro -o app_linux.o
+ferro build --target linux-aarch64 path/to/app.ferro -o app_linux_arm64.o
 ferro build --target windows-x86_64 path/to/app.ferro -o app_win64.obj
 ferro build --target wasm32 path/to/app.ferro -o app.wasm
 
@@ -37,25 +44,32 @@ ferro build --plugger plugger.lock --target macos-arm64 examples/hello_shell/mai
 ### Self-Host Bootstrap from Source
 
 ```sh
-./ferro/target/release/ferro build ferro/compiler/drive -o /tmp/ferro-stage1
-/tmp/ferro-stage1 build ferro/compiler/drive --emit-llvm /tmp/s2.ll -o /tmp/ferro-stage2
-/tmp/ferro-stage2 build ferro/compiler/drive --emit-llvm /tmp/s3.ll -o ferro/target/release/ferro
+./target/release/ferro build compiler/drive -o /tmp/ferro-stage1
+/tmp/ferro-stage1 build compiler/drive --emit-llvm /tmp/s2.ll -o /tmp/ferro-stage2
+/tmp/ferro-stage2 build compiler/drive --emit-llvm /tmp/s3.ll -o target/release/ferro
 cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 ```
 
-## Highlights (`v0.2.0`)
+## Highlights (`v0.3.0`)
 
-- **379 KB pure-Ferro compiler** (`121×` smaller than Blood `0.0.25`'s `46 MB` binary), `1.44 s` cold self-build, exact 0-byte 3-stage fixed point.
+- **100% `.ferro` root layout & monotonic enforcement:** Clean root layout (`compiler/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) with **0 `.blood` files** anywhere in the repository (`ferro ratchet --metric == 0`).
+- **379 KB pure-Ferro compiler & native Linux self-hosting:** Auto-detects host target (`macos-arm64`, `linux-x86_64`, `linux-aarch64`), links native executables directly on macOS and Linux, and achieves a **0-byte 3-stage self-hosting fixed point** on both macOS ARM64 (`~1.1 s`) and Linux `x86_64`.
 - **4-OS + WebAssembly backend:** `macos-arm64` (`kqueue`), `linux-x86_64`/`linux-aarch64` (`epoll`), `windows-x86_64` (zero-POSIX Win32 COFF), and freestanding `wasm32`.
-- **Static soundness & AI-native tooling:** Single-pass type, arity, exhaustiveness (`PatCover`), branch-sensitive use-after-move, and `needs`/`fails` capability checks with `file:line:col` + RFC 8259 `--json` diagnostics (`schema_version: 1`).
-- **Zero-vtable generics & traits + zero-C FFI:** Monomorphized generic functions, `trait`/`impl` static dispatch, `extern fn`/`@link_name`/`Ptr`, and compile-time `--plugger <plugger.lock>` provider binding (powering [Helms-AI/ferro-plugger](https://github.com/Helms-AI/ferro-plugger)).
-- **Verified real-app parity (`24 / 24`):** Compiles and runs unmodified `blood/examples/llm-gateway` (`1,024` concurrent SSE streams, `430–526 ms` build, `102 KB` binary) and `blood/examples/easyracer` (`539–632 ms` build, `118 KB` binary).
+- **Blood `v0.0.26`–`v0.0.28` chronological parity:** `pkg/tls` `Tls`/`Disabled` + `basicConstraints CA:TRUE` guard, `std/math` cancellation-free `sinh`/`tanh` + pure-Ferro `asinh`/`acosh`/`atanh` + `std.f64.from_bits`, `pkg/http` static dotfile denial + cross-origin redirect auth stripping, `std/mime` `.glb`/`.gltf`/`.ferro`, `std/cli` non-BrokenPipe stdout exit code, and `std/core` overflow-safe signed range helpers.
+- **Static soundness, zero-vtable generics/traits & zero-C FFI:** Single-pass type, arity, exhaustiveness (`PatCover`), branch-sensitive use-after-move, `needs`/`fails` checks with `file:line:col` + RFC 8259 `--json` diagnostics (`schema_version: 1`), and compile-time `--plugger <plugger.lock>` provider binding (powering [Helms-AI/ferro-plugger](https://github.com/Helms-AI/ferro-plugger)).
+- **Verified real-app parity (`24 / 24`):** Compiles and passes unmodified upstream `llm-gateway` (`1,024` concurrent SSE streams) and `easyracer` against sibling [`Helms-AI/blood`](https://github.com/Helms-AI/blood) (`../blood` or `FERRO_BLOOD_REPO`).
 
 ## Repository Layout
 
-| Directory | Role | Policy |
-|---|---|---|
-| [`ferro/`](ferro/) | **Pure-Ferro compiler, runtime, stdlib, `pkg/http`, tests, benchmarks & examples** (`0` `.rs`/`.c`/`.h`/`.ll`/`.sh`/`.py` files; `ferro ratchet --metric == 0`) | Active clean-room development |
-| [`blood/`](blood/) | **Frozen reference & benchmark oracle** (`v0.0.25` snapshot `6abc157`, also preserved on `upstream-blood`) | **Read-only — never modified** |
+| Directory | Role |
+|---|---|
+| [`compiler/`](compiler/) | Pure-Ferro self-hosted compiler driver, frontend, static verifier & multi-target LLVM IR backend |
+| [`std/`](std/) | Pure-Ferro standard library (`math`, `mime`, `cli`, `core`, `bytes`, `text`, `sys`, `sync`, `tasks`, …) |
+| [`pkg/`](pkg/) | Pure-Ferro core packages (`http`, `tls`, …) |
+| [`tests/`](tests/) | Compiler, runtime, cross-target & real-app parity suites (`tests/real_app_parity/`) |
+| [`bench/`](bench/) | Conformance/performance kernels, receipts & evolution ledger |
+| [`examples/`](examples/) | Showcase Ferro programs (`helios_raytracer.ferro`, `helios_showcase.ferro`, `helios_visualizer.ferro`) |
+| [`docs/`](docs/) | Architecture & LOC budget documentation ([`docs/architecture.md`](docs/architecture.md)) |
+| [`apps/`](apps/) & [`tools/`](tools/) | Pure-Ferro CLI utilities & developer tools |
 
-See [CHANGELOG.md](CHANGELOG.md), [ferro/bench/swarm_perf_ledger.tsv](ferro/bench/swarm_perf_ledger.tsv), and [ferro/bench/swarm_evolution_log.md](ferro/bench/swarm_evolution_log.md) for the full release history and benchmark ledger.
+See [CHANGELOG.md](CHANGELOG.md), [bench/swarm_perf_ledger.tsv](bench/swarm_perf_ledger.tsv), and [bench/swarm_evolution_log.md](bench/swarm_evolution_log.md) for the full release history and benchmark ledger.

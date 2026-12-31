@@ -1,0 +1,176 @@
+namespace c11neg;
+
+priv fn has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+priv fn must_fail(bin: str, tag: str, src: str, want: str) {
+    let src_p: str = "/tmp/ferro_neg_${tag}.ferro"
+    let out_p: str = "/tmp/ferro_neg_${tag}.out"
+    assert std.sys.Fs.write_str(src_p, src)
+    let rc: i32 = std.sys.Process.exec_sh("'${bin}' check '${src_p}' >'${out_p}' 2>&1")
+    let out: str = std.sys.Fs.read_str(out_p)
+    let _ = std.sys.Fs.remove(src_p)
+    let _ = std.sys.Fs.remove(out_p)
+    assert rc != 0i32
+    assert has_substr(out, want)
+}
+
+test "c11_neg_01_arity_mismatch" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "arity_few",
+        "namespace n;\npriv fn add(a: u64, b: u64) -> u64 { a + b }\npub fn main() -> u8 { let _ = add(1u64); 0u8 }\n",
+        "argument count mismatch")
+    must_fail(bin, "arity_many",
+        "namespace n;\npriv fn add(a: u64, b: u64) -> u64 { a + b }\npub fn main() -> u8 { let _ = add(1u64, 2u64, 3u64); 0u8 }\n",
+        "argument count mismatch")
+    must_fail(bin, "arity_method",
+        "namespace n;\npub struct S { pub x: u64 }\npub fn S.inc(s: S, d: u64) -> u64 { s.x + d }\npub fn main() -> u8 { let s: S = S { x: 1u64 }; let _ = s.inc(); 0u8 }\n",
+        "argument count mismatch")
+}
+
+test "c11_neg_02_arg_and_return_types" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "arg_type",
+        "namespace n;\npriv fn take(x: u64) -> u64 { x }\npub fn main() -> u8 { let _ = take(\"bad\"); 0u8 }\n",
+        "type mismatch")
+    must_fail(bin, "ret_tail",
+        "namespace n;\npriv fn bad() -> u64 { \"nope\" }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "type mismatch")
+    must_fail(bin, "ret_stmt",
+        "namespace n;\npriv fn bad() -> u64 { return \"nope\" }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "type mismatch")
+    must_fail(bin, "void_ret_val",
+        "namespace n;\npriv fn bad() { return 1u64 }\npub fn main() -> u8 { bad(); 0u8 }\n",
+        "void function")
+    must_fail(bin, "bare_ret_nonvoid",
+        "namespace n;\npriv fn bad() -> u64 { return }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "missing return value")
+}
+
+test "c11_neg_03_let_assign_and_unknown_field" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "let_type",
+        "namespace n;\npub fn main() -> u8 { let x: u64 = \"bad\"; let _ = x; 0u8 }\n",
+        "type mismatch")
+    must_fail(bin, "assign_type",
+        "namespace n;\npub fn main() -> u8 { let x: u64 = 1u64; x = \"bad\"; let _ = x; 0u8 }\n",
+        "type mismatch")
+    must_fail(bin, "unknown_field",
+        "namespace n;\npub struct P { pub x: u64 }\npub fn main() -> u8 { let p: P = P { nope: 1u64 }; let _ = p.x; 0u8 }\n",
+        "unknown struct field")
+}
+
+test "c11_neg_04_non_bool_conditions" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "if_nonbool",
+        "namespace n;\npub fn main() -> u8 { if 42u64 { return 1u8 }; 0u8 }\n",
+        "condition must be bool")
+    must_fail(bin, "while_nonbool",
+        "namespace n;\npub fn main() -> u8 { while 1u64 { break }; 0u8 }\n",
+        "condition must be bool")
+    must_fail(bin, "assert_nonbool",
+        "namespace n;\npub fn main() -> u8 { assert 1u64; 0u8 }\n",
+        "condition must be bool")
+    must_fail(bin, "logic_nonbool",
+        "namespace n;\npub fn main() -> u8 { let b: bool = true && 1u64; if b { 1u8 } else { 0u8 } }\n",
+        "condition must be bool")
+    must_fail(bin, "not_nonbool",
+        "namespace n;\npub fn main() -> u8 { let b: bool = !1u64; if b { 1u8 } else { 0u8 } }\n",
+        "condition must be bool")
+}
+
+test "c11_neg_05_non_exhaustive_enum_and_option" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "enum_missing",
+        "namespace n;\npub enum C { R, G, B }\npub fn main() -> u8 { let c: C = C.R; match c { .R => 1u8, .G => 2u8 } }\n",
+        "non-exhaustive match")
+    must_fail(bin, "enum_refutable_field",
+        "namespace n;\npub enum E { Lit { v: i64 }, Zero }\npub fn main() -> u8 { let e: E = E.Zero; match e { .Lit { v: 1i64 } => 1u8, .Zero => 0u8 } }\n",
+        "non-exhaustive match")
+    must_fail(bin, "opt_missing",
+        "namespace n;\npub fn main() -> u8 { let o: Option<u64> = .None; match o { .Some(_) => 1u8 } }\n",
+        "non-exhaustive match")
+}
+
+test "c11_neg_06_non_exhaustive_tuple_and_prim" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "opt_tuple_3of4",
+        "namespace n;\npub fn main() -> u8 { let a: Option<u64> = .None; let b: Option<u64> = .None; match (a, b) { (.Some(_), .Some(_)) => 1u8, (.Some(_), .None) => 2u8, (.None, .None) => 0u8 } }\n",
+        "non-exhaustive match")
+    must_fail(bin, "prim_missing_wild",
+        "namespace n;\npub fn main() -> u8 { let x: u64 = 1u64; match x { 0u64 => 0u8, 1u64 => 1u8 } }\n",
+        "non-exhaustive match")
+}
+
+test "c11_neg_07_straight_line_and_double_move" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "use_after_move",
+        "namespace n;\npub struct H { pub id: u64 }\npriv fn drop_h(move h: H) { let _ = h.id }\npub fn main() -> u8 { let h: H = H { id: 1u64 }; drop_h(move h); let _ = h.id; 0u8 }\n",
+        "use of moved local")
+    must_fail(bin, "double_move",
+        "namespace n;\npub struct H { pub id: u64 }\npriv fn drop_h(move h: H) { let _ = h.id }\npub fn main() -> u8 { let h: H = H { id: 1u64 }; drop_h(move h); drop_h(move h); 0u8 }\n",
+        "use of moved local")
+}
+
+test "c11_neg_08_branch_use_after_move" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "if_branch_move",
+        "namespace n;\npub struct H { pub id: u64 }\npriv fn drop_h(move h: H) { let _ = h.id }\npub fn main() -> u8 { let h: H = H { id: 1u64 }; if true { drop_h(move h) }; let _ = h.id; 0u8 }\n",
+        "use of moved local")
+    must_fail(bin, "match_branch_move",
+        "namespace n;\npub struct H { pub id: u64 }\npriv fn drop_h(move h: H) { let _ = h.id }\npub fn main() -> u8 { let h: H = H { id: 1u64 }; match true { true => drop_h(move h), false => () }; let _ = h.id; 0u8 }\n",
+        "use of moved local")
+}
+
+test "c11_neg_09_undeclared_fail_and_qmark" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "undeclared_fail",
+        "namespace n;\npub struct E { pub c: u32 }\npriv fn bad() -> u64 { fail E { c: 1u32 } }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "unhandled fail")
+    must_fail(bin, "unhandled_qmark",
+        "namespace n;\npub struct E { pub c: u32 }\npriv fn f() -> u64 fails { E } { 1u64 }\npriv fn bad() -> u64 { f()? }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "unhandled ?")
+}
+
+test "c11_neg_10_missing_service_capability" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+    must_fail(bin, "missing_svc_direct",
+        "namespace n;\npub service Svc { fn ping() -> u64 }\npub layer Impl : Svc { fn ping() -> u64 { 1u64 } }\npriv fn bad() -> u64 { Svc.ping() }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "missing capability")
+    must_fail(bin, "missing_svc_transitive",
+        "namespace n;\npub service Svc { fn ping() -> u64 }\npub layer Impl : Svc { fn ping() -> u64 { 1u64 } }\npriv fn helper() -> u64 needs { Svc } { Svc.ping() }\npriv fn bad() -> u64 { helper() }\npub fn main() -> u8 { let _ = bad(); 0u8 }\n",
+        "missing capability")
+}
