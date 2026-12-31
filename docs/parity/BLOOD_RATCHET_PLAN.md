@@ -1,6 +1,6 @@
-# Blood → Ferro Upstream Parity Ratchet Plan (Waves 6–10 Verified)
+# Blood → Ferro Upstream Parity Ratchet Plan (Waves 1–3 & 6–10 Verified)
 
-> **Ratchet Score:** **68.4%** verified baseline floor (**26 / 38** in-scope items `parity_verified` or `ferro_superset`; **12** `partial` across Waves 1b, 2b, 3b, 4b & 5b in `Helms-AI/ferro`; **0** `missing`; **4** `explicitly_excluded`)
+> **Ratchet Score:** **84.2%** verified baseline floor (**32 / 38** in-scope items `parity_verified` or `ferro_superset`; **6** `partial` across Waves 4b & 5b in `Helms-AI/ferro`; **0** `missing`; **4** `explicitly_excluded`)
 > **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)
 > **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`440 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
 
@@ -12,7 +12,7 @@ All upstream mirrors are public GitHub forks under `Helms-AI/*`. Active Ferro in
 
 | Upstream (`anomalyco`) | Mirror (`Helms-AI`) | Branch | `mirror_sha` | `last_analyzed_sha` | `last_integrated_sha` | Target Ferro Repo (`develop`) | Target Path | License / Mode |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `anomalyco/blood` | `Helms-AI/blood` | `dev` | `7f31da17b82a` | `7f31da17b82a` | `6abc15715459` | `Helms-AI/ferro` | `.` | MIT (1,871 delta commits; Waves 1b–5b closing 12 `partial` items) |
+| `anomalyco/blood` | `Helms-AI/blood` | `dev` | `7f31da17b82a` | `7f31da17b82a` | `6abc15715459` | `Helms-AI/ferro` | `.` | MIT (1,871 delta commits; Waves 1–3 verified, Waves 4b–5b closing final 6 `partial` items) |
 | `anomalyco/blood-web` | `Helms-AI/blood-web` | `dev` | `d911f71ef430` | `d911f71ef430` | `d911f71ef430` | `Helms-AI/ferro-web` | `pkg/framework.*` | MIT (Wave 6 PR #3 `0817dae0`, 23/23 tests) |
 | `anomalyco/blood-p2p` | `Helms-AI/blood-p2p` | `dev` | `42208d502f35` | `42208d502f35` | `42208d502f35` | `Helms-AI/ferro-net` | `pkg/p2p*` | MIT (Wave 7 PR #1 `bae2a593`, 10/10 tests; hardened crypto) |
 | `anomalyco/thorn` | `Helms-AI/thorn` | `dev` | `495057a4337e` | `495057a4337e` | `495057a4337e` | `Helms-AI/rivet` | `pkg/rivet*` | **`NONE` (clean-room spec-only; Wave 8 PR #1 `2b715fe6`, 6/6 tests)** |
@@ -63,9 +63,9 @@ Every wave targets **one** Ferro repository (session-per-repo handoff), runs on 
 
 | Wave | Target Repo (`develop`) | Focus | Disjoint Worker Tracks |
 | :---: | :--- | :--- | :--- |
-| **1** | `Helms-AI/ferro` | Core Ownership, Package System & Capabilities *(Wave 1a `partial`, 1b pending)* | `track-a`: `Grant.source` + `Ffi.archives` SHA-256 & `--frozen`/`--offline`; `track-b`: `Box<T: ?Discard>` + `into_inner` + `T: Clone` repeat-fill; `track-c`: default service params + `BirOp.Fork` + `std.ffi` ptr origin |
-| **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing *(2 `parity_verified`, 1 `partial`)* | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + `zstd` scratch API *(custom LZ77+CRC-32)* |
-| **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets *(2 `parity_verified`, 1 `partial`)* | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, buffer shrink *(awaits uniqueness)*; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
+| **1** | `Helms-AI/ferro` | Core Ownership, Package System & Capabilities *(`parity_verified`)* | `track-a`: `Grant.source` + `Ffi.archives` SHA-256 & `--frozen`/`--offline`; `track-b`: `Box<T: ?Discard>` + `into_inner` + `T: Clone` repeat-fill; `track-c`: default service params + `BirOp.Fork` + `std.ffi` ptr origin |
+| **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing *(`parity_verified`)* | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + RFC 8878 `zstd` scratch API + `xxh64` |
+| **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets *(`parity_verified`)* | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, ownership-aware buffer shrink; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
 | **4** | `Helms-AI/ferro` | Data, Storage, gRPC, Regex & Compression *(Wave 4a `partial`, 4b pending)* | `track-a`: `bsqlite` OpenBytes/FTS5/ChaCha20; `track-b`: `parquet` writer; `track-c`: `grpc` codecs/64 KiB cap; `track-d`: `regex` `max_ops` + `xz` table CRC-64/Delta/BCJ |
 | **5** | `Helms-AI/ferro` | AWS-LC Contract, OTel/MCP/S3 & New Pkgs *(1 `parity_verified`, 2 `partial`, 5b pending)* | `track-a`: `crypto`/`tls` AWS-LC trait adapter; `track-b`: `otel`/`mcp`/`s3.sigv4`; `track-c`: `text.font`/`bibtex`/`epub` |
 | **6** | `Helms-AI/ferro-web` | Unified Web Framework (`pkg/framework.*`) *(`parity_verified`, PR #3)* | `track-a`: `framework.sync*`; `track-b`: SSG/SSR/streaming/islands/live/SPA; `track-c`: `auth`/`http`/`dev`/`build` wired to `connectors.oauth` |

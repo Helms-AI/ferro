@@ -176,3 +176,38 @@ test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
     assert !c25_has(syms, "clock_gettime_nsec_np")
     assert !c25_has(syms, "CC_SHA256")
 }
+
+test "c25_06_buf_shrink_and_empty_pkg_flag" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_shr_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c25_shr;\npub fn main() -> u8 {\n    let u: Bytes = Bytes.with_capacity(8192u64)\n    u.push_byte(65u8)\n    if u.cap() <= 4096u64 { return 1u8 }\n    u.clear()\n    if u.len() != 0u64 || u.cap() > 4096u64 { return 2u8 }\n    let u2: Bytes = Bytes.with_capacity(8192u64)\n    u2.push_byte(66u8)\n    u2.shrink_to_fit()\n    if u2.len() != 1u64 || u2.cap() > 4096u64 || u2.byte(0u64) != 66u8 { return 3u8 }\n    let a: Bytes = Bytes.with_capacity(8192u64)\n    a.push_byte(88u8)\n    let b: Bytes = a\n    a.clear()\n    if a.len() != 0u64 || b.len() != 1u64 || b.byte(0u64) != 88u8 { return 4u8 }\n    b.push_byte(89u8)\n    b.shrink_to_fit()\n    if b.len() != 2u64 || b.byte(1u64) != 89u8 { return 5u8 }\n    let v: Vec<u64> = Vec.with_capacity(8192u64)\n    v.push(42u64)\n    if v.cap() <= 4096u64 { return 6u8 }\n    v.clear()\n    if v.len() != 0u64 || v.cap() > 4096u64 { return 7u8 }\n    0u8\n}\n"
+    let w: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let b_rc: i32 = if w { std.sys.Process.exec_sh("'${bin}' build '${dir}/main.ferro' -o '${dir}/shr' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("'${dir}/shr' >/dev/null 2>&1") } else { 1i32 }
+    let pkg_out: str = std.sys.Process.capture_sh("'${bin}' test --pkg= '${dir}' 2>&1")
+    let pkg_rc: i32 = std.sys.Process.exec_sh("'${bin}' test --pkg= '${dir}' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w && b_rc == 0i32 && r_rc == 0i32
+    assert pkg_rc != 0i32 && c25_has(pkg_out, "ferro test: missing value for --pkg")
+}
+
+test "c25_07_buf_aliasing_and_loop_clear_regressions" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_alias_XXXXXX").trim()
+    assert dir.len() > 0u64
+
+    // Exercises closure capture, if-branch alias, loop clear before copy,
+    // tuple destructure alias, shorthand struct alias, and borrow() alias.
+    let src: str = "namespace c25_alias;\nstruct Hold { b: Bytes }\npriv fn call1(x: u64, f: fn(u64) -> u8) -> u8 { f(x) }\npriv fn get_buf(h: Hold) -> Bytes { h.b }\npriv fn ret_buf(f: fn(u64) -> Bytes) -> Bytes { f(0u64) }\npriv fn loop_clr(mut lp: Bytes) -> u8 {\n    let keep: Bytes = Bytes.new()\n    let k: u64 = 0u64\n    while k < 2u64 {\n        lp.clear()\n        lp.push_byte((70u64 + k).to_u8())\n        if k == 0u64 {\n            lp.push_byte(71u8)\n            keep = lp\n        }\n        k = k + 1u64\n    }\n    if keep.len() != 2u64 || keep.byte(1u64) != 71u8 { return 3u8 }\n    0u8\n}\npub fn main() -> u8 {\n    // 1. Closure capture + outer clear must stay UAF-safe\n    let a: Bytes = Bytes.with_capacity(8192u64)\n    a.push_byte(65u8)\n    let r1: u8 = call1(0u64) { i => a.byte(i) }\n    a.clear()\n    if r1 != 65u8 || a.len() != 0u64 { return 1u8 }\n    // 2. If-expression branch alias + clear\n    let i1: Bytes = Bytes.with_capacity(8192u64)\n    i1.push_byte(66u8)\n    let i2: Bytes = if true { i1 } else { let _t: Bytes = Bytes.new(); Bytes.new() }\n    i2.clear()\n    if i1.len() != 1u64 || i1.byte(0u64) != 66u8 { return 2u8 }\n    // 3. Loop clear before aliasing must not UAF across back-edge\n    let lp: Bytes = Bytes.with_capacity(8192u64)\n    let lrc: u8 = loop_clr(mut lp)\n    if lrc != 0u8 { return lrc }\n    // 4. Tuple destructure alias + clear\n    let t0: Bytes = Bytes.with_capacity(8192u64)\n    t0.push_byte(77u8)\n    let (t1, _n) = (t0, 0u64)\n    t1.clear()\n    if t0.len() != 1u64 || t0.byte(0u64) != 77u8 { return 4u8 }\n    // 5. Shorthand struct field alias + clear\n    let b: Bytes = Bytes.with_capacity(8192u64)\n    b.push_byte(88u8)\n    let _h: Hold = Hold { b }\n    b.clear()\n    if _h.b.len() != 1u64 || _h.b.byte(0u64) != 88u8 { return 5u8 }\n    // 6. Borrow/view alias + clear\n    let v0: Bytes = Bytes.with_capacity(8192u64)\n    v0.push_byte(90u8)\n    let vw: [u8] = v0.view_of()\n    v0.clear()\n    if vw.len() != 1u64 || vw[0u64] != 90u8 { return 6u8 }\n    // 7. User fn returning %Buf from struct param + clear\n    let g0: Bytes = Bytes.with_capacity(8192u64)\n    g0.push_byte(42u8)\n    let gh: Hold = Hold { b: g0 }\n    let g1: Bytes = get_buf(gh)\n    g1.clear()\n    if g0.len() != 1u64 || g0.byte(0u64) != 42u8 { return 7u8 }\n    // 8. Closure returning captured %Buf + clear\n    let c0: Bytes = Bytes.with_capacity(8192u64)\n    c0.push_byte(55u8)\n    let c1: Bytes = ret_buf() { _ => c0 }\n    c1.clear()\n    if c0.len() != 1u64 || c0.byte(0u64) != 55u8 { return 8u8 }\n    // 9. Task.join_ok returning captured %Buf + clear\n    let j0: Bytes = Bytes.with_capacity(8192u64)\n    j0.push_byte(66u8)\n    let jt = fork { j0 }\n    let j1: Bytes = jt.join_ok()\n    j1.clear()\n    if j0.len() != 1u64 || j0.byte(0u64) != 66u8 { return 9u8 }\n    0u8\n}\n"
+    let w: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let b_rc: i32 = if w { std.sys.Process.exec_sh("'${bin}' build '${dir}/main.ferro' --emit-llvm '${dir}/alias.ll' -o '${dir}/alias' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("'${dir}/alias' >/dev/null 2>&1") } else { 1i32 }
+    let ir: str = if b_rc == 0i32 { std.sys.Fs.read_str("${dir}/alias.ll") } else { "" }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w && b_rc == 0i32 && r_rc == 0i32
+    assert !c25_has(ir, "call void @sh_vec_clear_shrink")
+    assert !c25_has(ir, "call void @sh_str_clear_shrink")
+}

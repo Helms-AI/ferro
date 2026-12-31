@@ -307,6 +307,7 @@ pub fn grant_matches_locked(g: Grant, d: LockedDep) -> bool {
 pub struct ResolveCtx {
     pub cache: str,
     pub offline: bool,
+    pub frozen: bool,
     pub read_only: bool,
     pub sticky_prior: bool,
     pub prior: PackageLock,
@@ -523,8 +524,8 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
     let rfai: u64 = 0u64
     while rfai < root.ffi_archives.len() {
         let rfa: FfiArchive = root.ffi_archives[rfai]
-        let rfa_cached: bool = std.sys.Fs.exists(p_path_join(ctx.cache, "native/${rfa.sha256}"))
-        let rfa_err: str = validate_ffi_archive(rfa, !ctx.offline, rfa_cached)
+        let rfa_err: str = ""
+        let _ = pkg_fetch_and_verify_ffi_archive(ctx.cache, rfa, ctx.offline || ctx.read_only, ctx.frozen, mut rfa_err)
         if rfa_err.len() > 0u64 {
             return ResolveResult { ok: false, exit_code: 3u8, err: "root package Ffi.archives check failed: ${rfa_err}", lock: empty_lk, hints: empty_hints }
         }
@@ -667,8 +668,8 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
         let fai: u64 = 0u64
         while fai < pr.pkg.ffi_archives.len() {
             let fa: FfiArchive = pr.pkg.ffi_archives[fai]
-            let fa_cached: bool = std.sys.Fs.exists(p_path_join(ctx.cache, "native/${fa.sha256}"))
-            let fa_err: str = validate_ffi_archive(fa, !ctx.offline, fa_cached)
+            let fa_err: str = ""
+            let _ = pkg_fetch_and_verify_ffi_archive(ctx.cache, fa, ctx.offline || ctx.read_only, ctx.frozen, mut fa_err)
             if fa_err.len() > 0u64 {
                 return ResolveResult { ok: false, exit_code: 3u8, err: "dependency '${resolved.name}' Ffi.archives check failed: ${fa_err}", lock: empty_lk, hints: empty_hints }
             }

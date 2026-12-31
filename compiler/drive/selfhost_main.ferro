@@ -284,6 +284,10 @@ pub fn main() -> u8 {
                 i = i + 2u64
             } else if a.starts_with("--pkg=") {
                 pkg_scope = str_slice(a, 6u64, a.len())
+                if pkg_scope.len() == 0u64 {
+                    std.sys.Stdio.write_err("ferro test: missing value for --pkg\n")
+                    return 1u8
+                }
                 i = i + 1u64
             } else if a == "--json" {
                 json_mode = true
