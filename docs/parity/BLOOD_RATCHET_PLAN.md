@@ -1,6 +1,6 @@
-# Blood → Ferro Upstream Parity Ratchet Plan (Wave 4a Partial)
+# Blood → Ferro Upstream Parity Ratchet Plan (Wave 5a Partial)
 
-> **Ratchet Score:** **28.9%** verified baseline floor (**11 / 38** in-scope items `parity_verified` or `ferro_superset`; **10** `partial` across Wave 1a, Wave 2 Zstd, Wave 3 shrink & Wave 4a; **17** `missing`; **4** `explicitly_excluded`)
+> **Ratchet Score:** **31.6%** verified baseline floor (**12 / 38** in-scope items `parity_verified` or `ferro_superset`; **12** `partial` across Wave 1a, Wave 2 Zstd, Wave 3 shrink, Wave 4a & Wave 5a; **14** `missing`; **4** `explicitly_excluded`)
 > **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)
 > **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`440 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
 
@@ -67,7 +67,7 @@ Every wave targets **one** Ferro repository (session-per-repo handoff), runs on 
 | **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing *(2 `parity_verified`, 1 `partial`)* | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + `zstd` scratch API *(custom LZ77+CRC-32)* |
 | **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets *(2 `parity_verified`, 1 `partial`)* | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, buffer shrink *(awaits uniqueness)*; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
 | **4** | `Helms-AI/ferro` | Data, Storage, gRPC, Regex & Compression *(Wave 4a `partial`, 4b pending)* | `track-a`: `bsqlite` OpenBytes/FTS5/ChaCha20; `track-b`: `parquet` writer; `track-c`: `grpc` codecs/64 KiB cap; `track-d`: `regex` `max_ops` + `xz` table CRC-64/Delta/BCJ |
-| **5** | `Helms-AI/ferro` | AWS-LC Contract, OTel/MCP/S3 & New Pkgs | `track-a`: `crypto`/`tls` AWS-LC trait adapter; `track-b`: `otel`/`mcp`/`s3.sigv4`; `track-c`: `text.font`/`bibtex`/`epub` |
+| **5** | `Helms-AI/ferro` | AWS-LC Contract, OTel/MCP/S3 & New Pkgs *(1 `parity_verified`, 2 `partial`, 5b pending)* | `track-a`: `crypto`/`tls` AWS-LC trait adapter; `track-b`: `otel`/`mcp`/`s3.sigv4`; `track-c`: `text.font`/`bibtex`/`epub` |
 | **6** | `Helms-AI/ferro-web` | Unified Web Framework (`pkg/framework.*`) | `track-a`: `framework.sync*`; `track-b`: SSG/SSR/streaming/islands/live/SPA; `track-c`: `auth`/`http`/`dev`/`build` wired to `connectors.oauth` |
 | **7** | `Helms-AI/ferro-net` | P2P Transport (`pkg/p2p.*`, hardened) | `track-a`: `core`/`stun`/`ice`; `track-b`: `dtls`/`sctp` (audited crypto only); `track-c`: `relay`/`conn`/`pair`/`verify` |
 | **8** | `Helms-AI/rivet` | Clean-Room Package Manager & Build System | `track-a`: `model`/`lock`/`store`; `track-b`: `recipe` (`@ferro/js-runtime@1`); `track-c`: `cli` `--json` |

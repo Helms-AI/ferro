@@ -1,0 +1,46 @@
+// Wave 5 parity & Python hashlib/hmac cross-verification tests for crypto, tls, otel, mcp,
+// s3/sigv4, text/font, bibtex, and epub.
+namespace c27;
+
+priv fn c27_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c27_01_wave5_package_suites" {
+    let bin: str = c27_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/crypto/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/tls/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/otel/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/mcp/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/s3/sigv4/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/text/font/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/bibtex/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/epub/lib.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c27_02_python_hmac_pbkdf2_and_sigv4_interop" {
+    let bin: str = c27_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c27_w5_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let csrc: str = std.sys.Fs.read_str("pkg/crypto/lib.ferro")
+    let ssrc: str = std.sys.Fs.read_str("pkg/s3/sigv4/lib.ferro")
+    let cm: str = "${csrc}\npub fn main() -> u8 {\n    let pw: Bytes = std.bytes.from_str(\"ferro-pass\")\n    let sa: Bytes = std.bytes.from_str(\"ferro-salt-2026\")\n    let mac: [u8; 32] = hmac_sha256(pw.view_of(), sa.view_of())\n    let dk: Bytes = try { pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 5u64, 48u64)? } catch { _ => return 1u8 }\n    let out: str = \"\${arr32_to_hex(mac)}\\n\${bytes_to_hex(dk.view_of())}\\n\"\n    if !std.sys.Fs.write_str(\"${dir}/crypto.out\", out) { return 2u8 }\n    0u8\n}\n"
+    let sm: str = "${ssrc}\npub fn main() -> u8 {\n    let qk: Vec<str> = [\"prefix\", \"list-type\"]\n    let qv: Vec<str> = [\"a/b c\", \"2\"]\n    let hn: Vec<str> = [\"Host\", \"X-Amz-Date\"]\n    let hv: Vec<str> = [\"bucket.s3.us-west-2.amazonaws.com\", \"20261231T120000Z\"]\n    let auth: str = try { sigv4_sign_authorization(\"AKIA123\", \"secretXYZ\", \"GET\", \"/my file.txt\", qk, qv, hn, hv, std.bytes.from_str(\"body\").view_of(), \"20261231T120000Z\", \"us-west-2\", \"s3\")? } catch { _ => return 1u8 }\n    if !std.sys.Fs.write_str(\"${dir}/sigv4.out\", auth) { return 2u8 }\n    0u8\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/c.ferro", cm)
+    let w2: bool = std.sys.Fs.write_str("${dir}/s.ferro", sm)
+    let b1: i32 = if w1 { std.sys.Process.exec_sh("'${bin}' build '${dir}/c.ferro' -o '${dir}/c' >/dev/null 2>&1") } else { 1i32 }
+    let b2: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/s.ferro' -o '${dir}/s' >/dev/null 2>&1") } else { 1i32 }
+    let r1: i32 = if b1 == 0i32 { std.sys.Process.exec_sh("'${dir}/c' >/dev/null 2>&1") } else { 1i32 }
+    let r2: i32 = if b2 == 0i32 { std.sys.Process.exec_sh("'${dir}/s' >/dev/null 2>&1") } else { 1i32 }
+    let py_rc: i32 = if r1 == 0i32 && r2 == 0i32 {
+        std.sys.Process.exec_sh("python3 -c 'import hashlib, hmac; d=\"${dir}\"; lines=open(f\"{d}/crypto.out\").read().strip().split(\"\\n\"); assert lines[0]==hmac.new(b\"ferro-pass\",b\"ferro-salt-2026\",hashlib.sha256).hexdigest(); assert lines[1]==hashlib.pbkdf2_hmac(\"sha256\",b\"ferro-pass\",b\"ferro-salt-2026\",5,48).hex(); h=lambda k,m: hmac.new(k,m.encode(),hashlib.sha256).digest(); sk=h(h(h(h(b\"AWS4secretXYZ\",\"20261231\"),\"us-west-2\"),\"s3\"),\"aws4_request\"); ph=hashlib.sha256(b\"body\").hexdigest(); cr=f\"GET\\n/my%20file.txt\\nlist-type=2&prefix=a%2Fb%20c\\nhost:bucket.s3.us-west-2.amazonaws.com\\nx-amz-date:20261231T120000Z\\n\\nhost;x-amz-date\\n{ph}\"; sts=\"AWS4-HMAC-SHA256\\n20261231T120000Z\\n20261231/us-west-2/s3/aws4_request\\n\"+hashlib.sha256(cr.encode()).hexdigest(); exp=\"AWS4-HMAC-SHA256 Credential=AKIA123/20261231/us-west-2/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=\"+hmac.new(sk,sts.encode(),hashlib.sha256).hexdigest(); assert open(f\"{d}/sigv4.out\").read()==exp'")
+    } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w1 && w2 && b1 == 0i32 && b2 == 0i32 && r1 == 0i32 && r2 == 0i32 && py_rc == 0i32
+}

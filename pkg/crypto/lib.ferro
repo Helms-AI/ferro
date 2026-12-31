@@ -1,5 +1,25 @@
-// Ferro pkg.crypto: domain-separated BLAKE3 key derivation, XOR stream & constant-time MAC check.
+// Ferro pkg.crypto: domain-separated BLAKE3 KDF, stream XOR, constant-time compare,
+// RFC 2104 HMAC-SHA256, RFC 8018 PBKDF2-HMAC-SHA256 (<= INT_MAX), Argon2id & AWS-LC backend contract.
 namespace pkg.crypto;
+
+pub struct InvalidParam {}
+pub struct UnauditedRejected {}
+
+pub const BACKEND_AWSLC: u8 = 1u8
+pub const BACKEND_OPENSSL: u8 = 2u8
+pub const BACKEND_UNAUDITED: u8 = 3u8
+pub const CURVE_P256: u8 = 1u8
+pub const CURVE_P384: u8 = 2u8
+pub const MAX_PBKDF2_ITERS: u64 = 2147483647u64
+pub const MAX_PBKDF2_DK_LEN: u64 = 1048576u64
+
+@derive(Copy)
+pub struct Argon2Params {
+    pub mem_kib: u32,
+    pub time_cost: u32,
+    pub lanes: u32,
+    pub out_len: u32,
+}
 
 pub fn derive_key(domain: [u8], ikm: [u8]) -> [u8; 32] {
     let buf: Bytes = Bytes.with_capacity(domain.len() + 1u64 + ikm.len())
@@ -37,6 +57,143 @@ pub fn ct_eq_32(a: [u8; 32], b: [u8; 32]) -> bool {
     diff == 0u64
 }
 
+pub fn ct_eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u64 = 0u64
+    let i: u64 = 0u64
+    while i < a.len() {
+        diff = diff | (a[i].to_u64() ^ b[i].to_u64())
+        i = i + 1u64
+    }
+    diff == 0u64
+}
+
+pub fn select_audited_backend(backend_id: u8) -> u8 fails { UnauditedRejected, InvalidParam } {
+    if backend_id == BACKEND_AWSLC { return BACKEND_AWSLC }
+    if backend_id == BACKEND_UNAUDITED { fail UnauditedRejected {} }
+    fail InvalidParam {}
+}
+
+pub fn validate_argon2id_params(p: Argon2Params) -> bool {
+    if p.lanes == 0u32 || p.lanes > 16u32 { return false }
+    let min_mem: u64 = p.lanes.to_u64() * 8u64
+    if p.mem_kib.to_u64() < min_mem || p.mem_kib > 4194304u32 { return false }
+    if p.time_cost == 0u32 || p.time_cost > 1024u32 { return false }
+    if p.out_len < 16u32 || p.out_len > 1024u32 { return false }
+    true
+}
+
+pub fn validate_ecdsa_sig_len(curve: u8, sig_len: u64) -> bool {
+    if curve == CURVE_P256 { return sig_len >= 8u64 && sig_len <= 72u64 }
+    if curve == CURVE_P384 { return sig_len >= 8u64 && sig_len <= 104u64 }
+    false
+}
+
+priv fn parse_der_int_ok(sig: [u8], mut p: u64, end: u64, max_scalar: u64) -> bool {
+    if p + 2u64 > end || sig[p] != 0x02u8 { return false }
+    let ilen: u64 = sig[p + 1u64].to_u64()
+    if ilen == 0u64 || (ilen & 0x80u64) != 0u64 { return false }
+    p = p + 2u64
+    if ilen > end - p { return false }
+    let first: u8 = sig[p]
+    // Reject negative integers (high bit set)
+    if (first & 0x80u8) != 0u8 { return false }
+    // Reject non-minimal leading zero padding
+    if first == 0u8 {
+        if ilen == 1u64 { return false }
+        if (sig[p + 1u64] & 0x80u8) == 0u8 { return false }
+        if ilen - 1u64 > max_scalar { return false }
+    } else {
+        if ilen > max_scalar { return false }
+    }
+    p = p + ilen
+    true
+}
+
+// Strict ASN.1 DER ECDSA signature validator (SEQUENCE { r INTEGER, s INTEGER }), no trailing bytes.
+pub fn validate_ecdsa_der(curve: u8, sig: [u8]) -> bool {
+    let max_scalar: u64 = if curve == CURVE_P256 { 32u64 } else if curve == CURVE_P384 { 48u64 } else { return false }
+    let n: u64 = sig.len()
+    if !validate_ecdsa_sig_len(curve, n) || sig[0] != 0x30u8 { return false }
+    let seq_len: u64 = sig[1].to_u64()
+    if (seq_len & 0x80u64) != 0u64 { return false }
+    if seq_len + 2u64 != n { return false }
+    let p: u64 = 2u64
+    if !parse_der_int_ok(sig, mut p, n, max_scalar) { return false }
+    if !parse_der_int_ok(sig, mut p, n, max_scalar) { return false }
+    p == n
+}
+
+pub fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
+    let kblk: Bytes = Bytes.with_capacity(64u64)
+    if key.len() > 64u64 {
+        let kh: [u8; 32] = std.hash.sha256(key)
+        for i in 0..32u64 { kblk.push_byte(kh[i]) }
+    } else {
+        for i in 0..key.len() { kblk.push_byte(key[i]) }
+    }
+    while kblk.len() < 64u64 { kblk.push_byte(0u8) }
+    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
+    for i in 0..64u64 { inner.push_byte(kblk.byte(i) ^ 0x36u8) }
+    for i in 0..msg.len() { inner.push_byte(msg[i]) }
+    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
+    let outer: Bytes = Bytes.with_capacity(96u64)
+    for i in 0..64u64 { outer.push_byte(kblk.byte(i) ^ 0x5cu8) }
+    for i in 0..32u64 { outer.push_byte(ih[i]) }
+    std.hash.sha256(outer.view_of())
+}
+
+pub fn pbkdf2_hmac_sha256(password: [u8], salt: [u8], iterations: u64, dk_len: u64) -> Bytes fails { InvalidParam } {
+    if iterations == 0u64 || iterations > MAX_PBKDF2_ITERS { fail InvalidParam {} }
+    if dk_len == 0u64 || dk_len > MAX_PBKDF2_DK_LEN { fail InvalidParam {} }
+    let blocks: u64 = (dk_len + 31u64) / 32u64
+    let out: Bytes = Bytes.with_capacity(dk_len)
+    let bi: u64 = 1u64
+    while bi <= blocks {
+        let msg: Bytes = Bytes.with_capacity(salt.len() + 4u64)
+        for i in 0..salt.len() { msg.push_byte(salt[i]) }
+        msg.push_byte(((bi >> 24u64) & 255u64).to_u8())
+        msg.push_byte(((bi >> 16u64) & 255u64).to_u8())
+        msg.push_byte(((bi >> 8u64) & 255u64).to_u8())
+        msg.push_byte((bi & 255u64).to_u8())
+        let u: [u8; 32] = hmac_sha256(password, msg.view_of())
+        let t: Vec<u8> = Vec.with_capacity(32u64)
+        for i in 0..32u64 { t.push(u[i]) }
+        let it: u64 = 1u64
+        while it < iterations {
+            let ub: Bytes = Bytes.with_capacity(32u64)
+            for i in 0..32u64 { ub.push_byte(u[i]) }
+            u = hmac_sha256(password, ub.view_of())
+            for i in 0..32u64 { t[i] = t[i] ^ u[i] }
+            it = it + 1u64
+        }
+        let j: u64 = 0u64
+        while j < 32u64 && out.len() < dk_len {
+            out.push_byte(t[j])
+            j = j + 1u64
+        }
+        bi = bi + 1u64
+    }
+    out
+}
+
+priv fn bytes_to_hex(data: [u8]) -> str {
+    let lut: str = "0123456789abcdef"
+    let out: Bytes = Bytes.with_capacity(data.len() * 2u64)
+    for i in 0..data.len() {
+        let b: u64 = data[i].to_u64()
+        out.push_byte(lut.byte(b >> 4u64))
+        out.push_byte(lut.byte(b & 15u64))
+    }
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn arr32_to_hex(a: [u8; 32]) -> str {
+    let b: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { b.push_byte(a[i]) }
+    bytes_to_hex(b.view_of())
+}
+
 test "pkg_crypto_kdf_and_stream_roundtrip" {
     let k1: [u8; 32] = derive_key(std.bytes.from_str("ferro.enc.v1").view_of(), std.bytes.from_str("secret").view_of())
     let k2: [u8; 32] = derive_key(std.bytes.from_str("ferro.mac.v1").view_of(), std.bytes.from_str("secret").view_of())
@@ -46,4 +203,61 @@ test "pkg_crypto_kdf_and_stream_roundtrip" {
     assert !std.bytes.eq(pt.view_of(), ct.view_of())
     let dec: Bytes = stream_xor(k1, 42u64, ct.view_of())
     assert std.bytes.eq(pt.view_of(), dec.view_of())
+}
+
+test "pkg_crypto_hmac_pbkdf2_argon2_ecdsa_and_backend_guard" {
+    // RFC 4231 Test Case 1 & 2
+    let k1: Bytes = Bytes.with_capacity(20u64)
+    for _i in 0..20u64 { k1.push_byte(0x0bu8) }
+    assert arr32_to_hex(hmac_sha256(k1.view_of(), std.bytes.from_str("Hi There").view_of()))
+        == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert arr32_to_hex(hmac_sha256(std.bytes.from_str("Jefe").view_of(), std.bytes.from_str("what do ya want for nothing?").view_of()))
+        == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    // RFC 6070 PBKDF2-HMAC-SHA256 vectors (c=1, c=2)
+    let pw: Bytes = std.bytes.from_str("password")
+    let sa: Bytes = std.bytes.from_str("salt")
+    let dk1: Bytes = try { pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 1u64, 32u64)? } catch { _ => Bytes.new() }
+    assert bytes_to_hex(dk1.view_of()) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    let dk2: Bytes = try { pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 2u64, 32u64)? } catch { _ => Bytes.new() }
+    assert bytes_to_hex(dk2.view_of()) == "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+    // RFC 4231 Test Case 6 (key > 64 B -> SHA-256 hashed)
+    let k6: Bytes = Bytes.with_capacity(131u64)
+    for _i in 0..131u64 { k6.push_byte(0xaau8) }
+    assert arr32_to_hex(hmac_sha256(k6.view_of(), std.bytes.from_str("Test Using Larger Than Block-Size Key - Hash Key First").view_of()))
+        == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    // PBKDF2 bounds: reject 0, INT_MAX + 1, dk_len == 0, dk_len > MAX_PBKDF2_DK_LEN
+    let r0: bool = try { let _ = pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 0u64, 32u64)?; false } catch { _ => true }
+    let rov: bool = try { let _ = pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 2147483648u64, 32u64)?; false } catch { _ => true }
+    let dk0: bool = try { let _ = pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 1u64, 0u64)?; false } catch { _ => true }
+    let dkbig: bool = try { let _ = pbkdf2_hmac_sha256(pw.view_of(), sa.view_of(), 1u64, MAX_PBKDF2_DK_LEN + 1u64)?; false } catch { _ => true }
+    assert r0 && rov && dk0 && dkbig
+    // Argon2id params, ECDSA DER structural validation & AWS-LC backend guard
+    assert validate_argon2id_params(Argon2Params { mem_kib: 65536u32, time_cost: 3u32, lanes: 4u32, out_len: 32u32 })
+    assert !validate_argon2id_params(Argon2Params { mem_kib: 16u32, time_cost: 3u32, lanes: 4u32, out_len: 32u32 })
+    assert validate_ecdsa_sig_len(CURVE_P256, 70u64) && !validate_ecdsa_sig_len(CURVE_P256, 80u64)
+    assert validate_ecdsa_sig_len(CURVE_P384, 104u64) && !validate_ecdsa_sig_len(CURVE_P384, 105u64)
+    // Valid minimal P-256 DER: 30 06 02 01 01 02 02 00 80 (9 bytes)
+    let der_ok: Bytes = Bytes.new()
+    der_ok.push_byte(0x30u8); der_ok.push_byte(0x07u8)
+    der_ok.push_byte(0x02u8); der_ok.push_byte(0x01u8); der_ok.push_byte(0x01u8)
+    der_ok.push_byte(0x02u8); der_ok.push_byte(0x02u8); der_ok.push_byte(0x00u8); der_ok.push_byte(0x80u8)
+    assert validate_ecdsa_der(CURVE_P256, der_ok.view_of())
+    // Reject trailing byte, negative integer, and redundant zero pad
+    der_ok.push_byte(0x00u8)
+    assert !validate_ecdsa_der(CURVE_P256, der_ok.view_of())
+    let der_neg: Bytes = Bytes.new()
+    der_neg.push_byte(0x30u8); der_neg.push_byte(0x06u8)
+    der_neg.push_byte(0x02u8); der_neg.push_byte(0x01u8); der_neg.push_byte(0x80u8)
+    der_neg.push_byte(0x02u8); der_neg.push_byte(0x01u8); der_neg.push_byte(0x01u8)
+    assert !validate_ecdsa_der(CURVE_P256, der_neg.view_of())
+    let der_pad: Bytes = Bytes.new()
+    der_pad.push_byte(0x30u8); der_pad.push_byte(0x07u8)
+    der_pad.push_byte(0x02u8); der_pad.push_byte(0x02u8); der_pad.push_byte(0x00u8); der_pad.push_byte(0x01u8)
+    der_pad.push_byte(0x02u8); der_pad.push_byte(0x01u8); der_pad.push_byte(0x01u8)
+    assert !validate_ecdsa_der(CURVE_P256, der_pad.view_of())
+    let ok_b: u8 = try { select_audited_backend(BACKEND_AWSLC)? } catch { _ => 0u8 }
+    let bad_u: bool = try { let _ = select_audited_backend(BACKEND_UNAUDITED)?; false } catch { _ => true }
+    let bad_o: bool = try { let _ = select_audited_backend(BACKEND_OPENSSL)?; false } catch { _ => true }
+    assert ok_b == BACKEND_AWSLC && bad_u && bad_o
+    assert ct_eq_bytes(dk1.view_of(), dk1.view_of()) && !ct_eq_bytes(dk1.view_of(), dk2.view_of())
 }

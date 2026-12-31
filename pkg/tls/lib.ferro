@@ -1,17 +1,32 @@
-// Ferro pkg.tls: TLS 1.3 record layer framing, max-fragment guard, CA constraint & cipher taxonomy.
+// Ferro pkg.tls: TLS 1.3 record framing, max-fragment guard, CA & leaf guards,
+// SAN-only / no-IP-SNI policy, 32-record idle & 864 B KeyUpdate caps, and AWS-LC backend guard.
 namespace pkg.tls;
 
 pub struct Overflow {}
 pub struct Malformed {}
+pub struct PolicyViolation {}
+pub struct TooManyIdleRecords {}
 pub struct Tls { pub unused: u8 = 0u8 }
 pub struct Disabled { pub unused: u8 = 0u8 }
 
 pub const CT_HANDSHAKE: u8 = 22u8
 pub const CT_APP_DATA: u8 = 23u8
 pub const MAX_RECORD_LEN: u64 = 16384u64
+pub const MAX_CONSECUTIVE_NON_APP_RECORDS: u64 = 32u64
+pub const MAX_KEY_UPDATE_BYTES: u64 = 864u64
+pub const TLS_BACKEND_AWSLC: u8 = 1u8
+pub const TLS_BACKEND_OPENSSL: u8 = 2u8
+pub const TLS_BACKEND_UNAUDITED: u8 = 3u8
 pub const TLS_AES_128_GCM_SHA256: u16 = 0x1301u16
 pub const TLS_AES_256_GCM_SHA384: u16 = 0x1302u16
 pub const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303u16
+
+pub struct TlsSessionGuard {
+    pub non_app_streak: u64,
+    pub key_update_bytes: u64,
+    pub backend: u8,
+    pub failed: bool,
+}
 
 pub fn frame_record(content_type: u8, payload: [u8]) -> Bytes fails { Overflow } {
     let n: u64 = payload.len()
@@ -41,6 +56,159 @@ pub fn issuer_has_ca_constraint(has_basic_constraints: bool, is_ca: bool, depth:
     has_basic_constraints && is_ca && (max_path_len < 0i64 || depth <= max_path_len.to_u64())
 }
 
+// Reject CA:TRUE leaf certificates and certificates without SAN entries.
+pub fn leaf_cert_allowed(is_ca: bool, has_san: bool) -> bool {
+    !is_ca && has_san
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_dns_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8
+}
+
+priv fn is_hex_digit(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
+}
+
+priv fn label_is_numeric_or_hex(s: str, a: u64, b: u64) -> bool {
+    if b <= a { return false }
+    if b - a >= 3u64 && s.byte(a) == 48u8 && (s.byte(a + 1u64) == 120u8 || s.byte(a + 1u64) == 88u8) {
+        let i: u64 = a + 2u64
+        while i < b {
+            if !is_hex_digit(s.byte(i)) { return false }
+            i = i + 1u64
+        }
+        return true
+    }
+    let i: u64 = a
+    while i < b {
+        if s.byte(i) < 48u8 || s.byte(i) > 57u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn is_ip_literal(host: str) -> bool {
+    let n: u64 = host.len()
+    if n == 0u64 { return false }
+    if host.byte(0u64) == 91u8 || host.byte(n - 1u64) == 93u8 { return true }
+    let last_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = host.byte(i)
+        if c == 58u8 { return true }
+        if c == 46u8 { last_start = i + 1u64 }
+        i = i + 1u64
+    }
+    label_is_numeric_or_hex(host, last_start, n)
+}
+
+pub fn validate_sni_hostname(host: str) -> bool {
+    let n: u64 = host.len()
+    if n == 0u64 || n > 253u64 { return false }
+    if is_ip_literal(host) { return false }
+    if host.byte(0u64) == 46u8 || host.byte(n - 1u64) == 46u8 { return false }
+    let lbl_len: u64 = 0u64
+    let prev: u8 = 46u8
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = host.byte(i)
+        if c == 46u8 {
+            if lbl_len == 0u64 || prev == 45u8 { return false }
+            lbl_len = 0u64
+        } else {
+            if !is_dns_char(c) { return false }
+            if lbl_len == 0u64 && c == 45u8 { return false }
+            lbl_len = lbl_len + 1u64
+            if lbl_len > 63u64 { return false }
+        }
+        prev = c
+        i = i + 1u64
+    }
+    lbl_len > 0u64 && prev != 45u8
+}
+
+priv fn str_eq_ci_range(a: str, a0: u64, b: str, b0: u64) -> bool {
+    if a.len() - a0 != b.len() - b0 { return false }
+    let i: u64 = 0u64
+    let n: u64 = a.len() - a0
+    while i < n {
+        if ascii_lower(a.byte(a0 + i)) != ascii_lower(b.byte(b0 + i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+// Strict RFC 6125 single leftmost wildcard matching (never matches CN).
+pub fn match_san_dns_name(san: str, host: str) -> bool {
+    if !validate_sni_hostname(host) || san.len() == 0u64 { return false }
+    if san.len() >= 2u64 && san.byte(0u64) == 42u8 && san.byte(1u64) == 46u8 {
+        // Must have at least 2 labels after "*."
+        let dots_in_suffix: u64 = 0u64
+        let i: u64 = 2u64
+        while i < san.len() {
+            let c: u8 = san.byte(i)
+            if c == 42u8 { return false }
+            if c == 46u8 { dots_in_suffix = dots_in_suffix + 1u64 }
+            i = i + 1u64
+        }
+        if dots_in_suffix == 0u64 { return false }
+        // Host must have exactly one non-empty leftmost label followed by '.' + suffix
+        let first_dot: u64 = 0u64
+        let found: bool = false
+        while first_dot < host.len() {
+            if host.byte(first_dot) == 46u8 { found = true; break }
+            first_dot = first_dot + 1u64
+        }
+        if !found || first_dot == 0u64 { return false }
+        return str_eq_ci_range(san, 2u64, host, first_dot + 1u64)
+    }
+    // Reject non-leftmost or partial wildcards
+    for i in 0..san.len() { if san.byte(i) == 42u8 { return false } }
+    str_eq_ci_range(san, 0u64, host, 0u64)
+}
+
+pub fn verify_san_hostname(san_entries: Vec<str>, host: str) -> bool {
+    if !validate_sni_hostname(host) { return false }
+    let i: u64 = 0u64
+    while i < san_entries.len() {
+        if match_san_dns_name(san_entries[i], host) { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn tls_guard_new(backend: u8) -> TlsSessionGuard fails { PolicyViolation } {
+    if backend != TLS_BACKEND_AWSLC { fail PolicyViolation {} }
+    TlsSessionGuard { non_app_streak: 0u64, key_update_bytes: 0u64, backend: backend, failed: false }
+}
+
+pub fn tls_guard_on_record(mut g: TlsSessionGuard, content_type: u8) fails { TooManyIdleRecords, PolicyViolation } {
+    if g.backend != TLS_BACKEND_AWSLC { g.failed = true; fail PolicyViolation {} }
+    if g.failed { fail TooManyIdleRecords {} }
+    if content_type == CT_APP_DATA {
+        g.non_app_streak = 0u64
+        return
+    }
+    if g.non_app_streak >= MAX_CONSECUTIVE_NON_APP_RECORDS {
+        g.failed = true
+        fail TooManyIdleRecords {}
+    }
+    g.non_app_streak = g.non_app_streak + 1u64
+}
+
+pub fn tls_guard_on_key_update(mut g: TlsSessionGuard, nbytes: u64) fails { Overflow, PolicyViolation } {
+    if g.backend != TLS_BACKEND_AWSLC { g.failed = true; fail PolicyViolation {} }
+    if g.failed || g.key_update_bytes > MAX_KEY_UPDATE_BYTES || nbytes > MAX_KEY_UPDATE_BYTES - g.key_update_bytes {
+        g.failed = true
+        fail Overflow {}
+    }
+    g.key_update_bytes = g.key_update_bytes + nbytes
+}
+
 test "tls_13_record_framing_and_ciphers" {
     let body: Bytes = std.bytes.from_str("encrypted-app-payload")
     let rec: Bytes = try { frame_record(CT_APP_DATA, body.view_of())? } catch { _ => Bytes.new() }
@@ -67,4 +235,45 @@ test "tls_issuer_ca_constraint_guard" {
     assert !issuer_has_ca_constraint(true, true, 1u64, 0i64)
     assert issuer_has_ca_constraint(true, true, 2u64, 2i64)
     assert !issuer_has_ca_constraint(true, true, 3u64, 2i64)
+}
+
+test "tls_san_sni_leaf_idle_keyupdate_and_backend_guards" {
+    assert !validate_sni_hostname("127.0.0.1")
+    assert !validate_sni_hostname("2130706433")
+    assert !validate_sni_hostname("0x7f000001")
+    assert !validate_sni_hostname("0x7f.0.0.1")
+    assert !validate_sni_hostname("::1")
+    assert !validate_sni_hostname("[::1]")
+    assert !validate_sni_hostname("")
+    assert validate_sni_hostname("api.example.com")
+    assert !leaf_cert_allowed(true, true) && !leaf_cert_allowed(false, false) && leaf_cert_allowed(false, true)
+    assert match_san_dns_name("API.Example.COM", "api.example.com")
+    assert match_san_dns_name("*.example.com", "api.example.com")
+    assert !match_san_dns_name("*.example.com", "a.b.example.com")
+    assert !match_san_dns_name("*.example.com", "example.com")
+    assert !match_san_dns_name("*.com", "example.com")
+    assert !match_san_dns_name("*.127.0.0.1", "a.127.0.0.1")
+    let sans: Vec<str> = ["*.ferro.dev"]
+    assert verify_san_hostname(sans, "docs.ferro.dev") && !verify_san_hostname(sans, "127.0.0.1")
+    // Backend guard: AWS-LC only
+    let bad_u: bool = try { let _ = tls_guard_new(TLS_BACKEND_UNAUDITED)?; false } catch { _ => true }
+    let bad_o: bool = try { let _ = tls_guard_new(TLS_BACKEND_OPENSSL)?; false } catch { _ => true }
+    assert bad_u && bad_o
+    // App data resets streak before reaching limit
+    let g_ok: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => TlsSessionGuard { non_app_streak: 99u64, key_update_bytes: 999u64, backend: 0u8, failed: true } }
+    let pre_rst: bool = try { tls_guard_on_record(mut g_ok, CT_HANDSHAKE)?; tls_guard_on_record(mut g_ok, CT_APP_DATA)?; true } catch { _ => false }
+    assert pre_rst && g_ok.non_app_streak == 0u64 && !g_ok.failed
+    let ku_ok: bool = try { tls_guard_on_key_update(mut g_ok, 864u64)?; true } catch { _ => false }
+    let ku_ov: bool = try { tls_guard_on_key_update(mut g_ok, 1u64)?; false } catch { _ => true }
+    assert ku_ok && ku_ov && g_ok.failed
+    // 32 consecutive non-app records pass; 33rd latches fatal (app data cannot un-latch)
+    let g: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => TlsSessionGuard { non_app_streak: 99u64, key_update_bytes: 999u64, backend: 0u8, failed: true } }
+    let ok32: bool = true
+    for _i in 0..32u64 {
+        let r: bool = try { tls_guard_on_record(mut g, CT_HANDSHAKE)?; true } catch { _ => false }
+        if !r { ok32 = false }
+    }
+    let fail33: bool = try { tls_guard_on_record(mut g, CT_HANDSHAKE)?; false } catch { _ => true }
+    let latched: bool = try { tls_guard_on_record(mut g, CT_APP_DATA)?; false } catch { _ => true }
+    assert ok32 && fail33 && latched && g.failed
 }
