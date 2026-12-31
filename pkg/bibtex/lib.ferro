@@ -113,7 +113,7 @@ priv fn parse_quoted_value(src: str, mut pos: u64) -> str fails { Malformed, Too
 
 priv fn parse_value_expr(src: str, mut pos: u64, mkeys: Vec<str>, mvals: Vec<str>, max_len: u64, mut total_expanded: u64) -> str fails { Malformed, TooLarge } {
     let out: str = ""
-    let first: bool = true
+    let expect_operand: bool = true
     let parts: u64 = 0u64
     while true {
         skip_ws(src, mut pos)
@@ -133,7 +133,7 @@ priv fn parse_value_expr(src: str, mut pos: u64, mkeys: Vec<str>, mvals: Vec<str
             let (found, expanded): (bool, str) = lookup_macro(mkeys, mvals, low)
             piece = if found { expanded } else { slice_raw(src, s, pos) }
         } else {
-            if first { fail Malformed {} }
+            if expect_operand { fail Malformed {} }
             break
         }
         if piece.len() > max_len || out.len() > max_len - piece.len() { fail TooLarge {} }
@@ -142,10 +142,11 @@ priv fn parse_value_expr(src: str, mut pos: u64, mkeys: Vec<str>, mvals: Vec<str
         }
         total_expanded = total_expanded + piece.len()
         out.push(piece)
-        first = false
+        expect_operand = false
         skip_ws(src, mut pos)
         if pos < src.len() && src.byte(pos) == 35u8 {
             pos = pos + 1u64
+            expect_operand = true
             continue
         }
         break
@@ -261,8 +262,11 @@ test "bibtex_parse_macros_concat_nested_and_bounds" {
     let bomb: str = "@string{a = \"AAAAAAAAAA\"}\n@string{b = a#a#a#a#a#a#a#a#a#a}\n@string{c = b#b#b#b#b#b#b#b#b#b}\n@string{d = c#c#c#c#c#c#c#c#c#c}\n@string{e = d#d#d#d#d#d#d#d#d#d}\n"
     let bomb_rej: bool = try { let _ = parse_bibtex(bomb)?; false } catch { _ => true }
     assert bomb_rej
-    // Reject unclosed brace & empty cite key
+    // Reject unclosed brace, empty cite key & dangling '#'
     let unc_rej: bool = try { let _ = parse_bibtex("@book{k, title = {unclosed")?; false } catch { _ => true }
     let ekey_rej: bool = try { let _ = parse_bibtex("@book{, title = {x}}")?; false } catch { _ => true }
-    assert unc_rej && ekey_rej
+    let tr_hash: bool = try { let _ = parse_bibtex("@book{k, title = \"a\" # }")?; false } catch { _ => true }
+    let ld_hash: bool = try { let _ = parse_bibtex("@book{k, title = # \"a\"}")?; false } catch { _ => true }
+    let dbl_hash: bool = try { let _ = parse_bibtex("@book{k, title = \"a\" # # \"b\"}")?; false } catch { _ => true }
+    assert unc_rej && ekey_rej && tr_hash && ld_hash && dbl_hash
 }

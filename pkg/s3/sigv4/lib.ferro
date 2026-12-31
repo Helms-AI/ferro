@@ -109,8 +109,8 @@ pub fn sigv4_canonical_query(keys: Vec<str>, vals: Vec<str>) -> str fails { Malf
     if keys.len() != vals.len() || keys.len() > MAX_QUERY_PARAMS { fail Malformed {} }
     let n: u64 = keys.len()
     if n == 0u64 { return "" }
-    let ek: Vec<str> = Vec.with_capacity(n)
-    let ev: Vec<str> = Vec.with_capacity(n)
+    let ek: Vec<str> = Vec.new<str>()
+    let ev: Vec<str> = Vec.new<str>()
     for i in 0..n {
         ek.push(sigv4_uri_encode(keys[i], true))
         ev.push(sigv4_uri_encode(vals[i], true))
@@ -177,8 +177,8 @@ priv fn clean_header_value(v: str) -> str fails { Malformed } {
 pub fn sigv4_canonical_headers(names: Vec<str>, vals: Vec<str>) -> (str, str) fails { Malformed } {
     if names.len() != vals.len() || names.len() == 0u64 || names.len() > MAX_HEADERS { fail Malformed {} }
     let n: u64 = names.len()
-    let ln: Vec<str> = Vec.with_capacity(n)
-    let cv: Vec<str> = Vec.with_capacity(n)
+    let ln: Vec<str> = Vec.new<str>()
+    let cv: Vec<str> = Vec.new<str>()
     for i in 0..n {
         let raw_n: str = names[i]
         if raw_n.len() == 0u64 { fail Malformed {} }
@@ -222,24 +222,38 @@ priv fn dig2(s: str, off: u64) -> u64 {
     (s.byte(off) - 48u8).to_u64() * 10u64 + (s.byte(off + 1u64) - 48u8).to_u64()
 }
 
+priv fn sigv4_days_in_month(yr: u64, mo: u64) -> u64 {
+    if mo == 1u64 || mo == 3u64 || mo == 5u64 || mo == 7u64 || mo == 8u64 || mo == 10u64 || mo == 12u64 { return 31u64 }
+    if mo == 4u64 || mo == 6u64 || mo == 9u64 || mo == 11u64 { return 30u64 }
+    if mo == 2u64 {
+        let leap: bool = ((yr % 4u64) == 0u64 && (yr % 100u64) != 0u64) || ((yr % 400u64) == 0u64)
+        return if leap { 29u64 } else { 28u64 }
+    }
+    0u64
+}
+
 priv fn is_valid_date8(d: str) -> bool {
     if d.len() != 8u64 { return false }
     for i in 0..8u64 { if !is_digit(d.byte(i)) { return false } }
+    let yr: u64 = dig2(d, 0u64) * 100u64 + dig2(d, 2u64)
     let mo: u64 = dig2(d, 4u64)
     let dy: u64 = dig2(d, 6u64)
-    mo >= 1u64 && mo <= 12u64 && dy >= 1u64 && dy <= 31u64
+    let max_d: u64 = sigv4_days_in_month(yr, mo)
+    max_d > 0u64 && dy >= 1u64 && dy <= max_d
 }
 
 priv fn is_valid_amz_date(d: str) -> bool {
     if d.len() != 16u64 || d.byte(8u64) != 84u8 || d.byte(15u64) != 90u8 { return false }
     for i in 0..8u64 { if !is_digit(d.byte(i)) { return false } }
     for i in 9..15u64 { if !is_digit(d.byte(i)) { return false } }
+    let yr: u64 = dig2(d, 0u64) * 100u64 + dig2(d, 2u64)
     let mo: u64 = dig2(d, 4u64)
     let dy: u64 = dig2(d, 6u64)
+    let max_d: u64 = sigv4_days_in_month(yr, mo)
     let hh: u64 = dig2(d, 9u64)
     let mm: u64 = dig2(d, 11u64)
     let ss: u64 = dig2(d, 13u64)
-    mo >= 1u64 && mo <= 12u64 && dy >= 1u64 && dy <= 31u64 && hh <= 23u64 && mm <= 59u64 && ss <= 60u64
+    max_d > 0u64 && dy >= 1u64 && dy <= max_d && hh <= 23u64 && mm <= 59u64 && ss <= 60u64
 }
 
 pub fn sigv4_derive_signing_key(secret_key: str, date_yyyymmdd: str, region: str, svc: str) -> [u8; 32] fails { Malformed } {
@@ -352,4 +366,12 @@ test "s3_sigv4_official_get_vanilla_vector_and_guards" {
     let m_rej: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET\nX", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20150830T123600Z", "us-east-1", "s3")?; false } catch { _ => true }
     let p_rej: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "relative/path", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20150830T123600Z", "us-east-1", "s3")?; false } catch { _ => true }
     assert crlf_rej && semi_rej && ctl_rej && dup_rej && reg_rej && date_rej && m_rej && p_rej
+    // Gregorian leap-year & month-length checks
+    let d_f31: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20260231T000000Z", "us-east-1", "s3")?; false } catch { _ => true }
+    let d_f29: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20260229T000000Z", "us-east-1", "s3")?; false } catch { _ => true }
+    let d_a31: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20260431T000000Z", "us-east-1", "s3")?; false } catch { _ => true }
+    let d_1900: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "19000229T000000Z", "us-east-1", "s3")?; false } catch { _ => true }
+    let d_2024: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20240229T120000Z", "us-east-1", "s3")?; true } catch { _ => false }
+    let d_2000: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20000229T120000Z", "us-east-1", "s3")?; true } catch { _ => false }
+    assert d_f31 && d_f29 && d_a31 && d_1900 && d_2024 && d_2000
 }
