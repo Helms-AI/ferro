@@ -31,25 +31,41 @@ pub fn is_valid_mime(s: str) -> bool {
     slash > 0u64 && slash + 1u64 < n
 }
 
+priv fn norm_ext(ext: str) -> str {
+    let n: u64 = ext.len()
+    let i: u64 = if n > 0u64 && ext.byte(0u64) == 46u8 { 1u64 } else { 0u64 }
+    let out: str = ""
+    while i < n {
+        let b: u8 = ext.byte(i)
+        out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+        i += 1u64
+    }
+    out
+}
+
 pub fn from_extension(ext: str) -> str {
-    if ext == "html" || ext == "htm" { "text/html; charset=utf-8" }
-    else if ext == "css" { "text/css; charset=utf-8" }
-    else if ext == "js" || ext == "mjs" { "text/javascript; charset=utf-8" }
-    else if ext == "json" { "application/json" }
-    else if ext == "wasm" { "application/wasm" }
-    else if ext == "svg" { "image/svg+xml" }
-    else if ext == "png" { "image/png" }
-    else if ext == "jpg" || ext == "jpeg" { "image/jpeg" }
-    else if ext == "webp" { "image/webp" }
-    else if ext == "txt" || ext == "blood" { "text/plain; charset=utf-8" }
-    else if ext == "xml" { "application/xml" }
-    else if ext == "pdf" { "application/pdf" }
+    let e: str = norm_ext(ext)
+    if e == "html" || e == "htm" { "text/html; charset=utf-8" }
+    else if e == "css" { "text/css; charset=utf-8" }
+    else if e == "js" || e == "mjs" { "text/javascript; charset=utf-8" }
+    else if e == "json" { "application/json" }
+    else if e == "wasm" { "application/wasm" }
+    else if e == "svg" { "image/svg+xml" }
+    else if e == "png" { "image/png" }
+    else if e == "jpg" || e == "jpeg" { "image/jpeg" }
+    else if e == "webp" { "image/webp" }
+    else if e == "glb" { "model/gltf-binary" }
+    else if e == "gltf" { "model/gltf+json" }
+    else if e == "txt" || e == "blood" || e == "ferro" { "text/plain; charset=utf-8" }
+    else if e == "xml" { "application/xml" }
+    else if e == "pdf" { "application/pdf" }
     else { "application/octet-stream" }
 }
 
 pub fn is_compressible(mime: str) -> bool {
     mime == "application/json" || mime == "application/wasm" || mime == "application/xml"
-        || mime == "image/svg+xml" || mime == "text/html; charset=utf-8"
+        || mime == "image/svg+xml" || mime == "model/gltf+json"
+        || mime == "text/html; charset=utf-8"
         || mime == "text/css; charset=utf-8" || mime == "text/javascript; charset=utf-8"
         || mime == "text/plain; charset=utf-8"
 }
@@ -57,8 +73,13 @@ pub fn is_compressible(mime: str) -> bool {
 test "mime_validation_and_extension_lookup" {
     assert is_valid_token("json") && is_valid_token("svg+xml") && !is_valid_token("") && !is_valid_token("a b")
     assert is_valid_mime("application/json") && is_valid_mime("image/svg+xml") && is_valid_mime("text/html; charset=utf-8")
+    assert is_valid_mime("model/gltf-binary") && is_valid_mime("model/gltf+json")
     assert !is_valid_mime("noslash") && !is_valid_mime("/bad") && !is_valid_mime("bad/")
     assert from_extension("wasm") == "application/wasm" && from_extension("blood") == "text/plain; charset=utf-8"
+    assert from_extension("ferro") == "text/plain; charset=utf-8" && from_extension(".ferro") == "text/plain; charset=utf-8"
+    assert from_extension("glb") == "model/gltf-binary" && from_extension(".GLB") == "model/gltf-binary"
+    assert from_extension("gltf") == "model/gltf+json" && from_extension(".gltf") == "model/gltf+json"
     assert from_extension("bin") == "application/octet-stream"
-    assert is_compressible(from_extension("json")) && is_compressible(from_extension("wasm")) && !is_compressible(from_extension("png"))
+    assert is_compressible(from_extension("json")) && is_compressible(from_extension("wasm"))
+    assert is_compressible(from_extension("gltf")) && !is_compressible(from_extension("glb")) && !is_compressible(from_extension("png"))
 }

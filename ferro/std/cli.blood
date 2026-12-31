@@ -1,6 +1,8 @@
 // Ferro CLI flag parser, option splitter & Levenshtein edit-distance typo suggestions (<= 4549 prod LOC).
 namespace std.cli;
 
+pub struct NotFound {}
+
 pub fn is_long_flag(arg: str) -> bool { arg.len() >= 3u64 && arg.byte(0u64) == 45u8 && arg.byte(1u64) == 45u8 }
 pub fn is_short_flag(arg: str) -> bool { arg.len() >= 2u64 && arg.byte(0u64) == 45u8 && arg.byte(1u64) != 45u8 }
 pub fn is_double_dash(arg: str) -> bool { arg == "--" }
@@ -30,8 +32,8 @@ pub fn edit_distance(a: str, b: str) -> u64 {
     if na == 0u64 { return nb }
     if nb == 0u64 { return na }
     let prev: Vec<u64> = Vec.with_capacity<u64>(nb + 1u64)
-    let cur: Vec<u64> = Vec.filled<u64>(nb + 1u64, 0u64)
-    for j in 0..(nb + 1u64) { prev.push(j) }
+    let cur: Vec<u64> = Vec.with_capacity<u64>(nb + 1u64)
+    for j in 0..(nb + 1u64) { prev.push(j); cur.push(0u64) }
     for i in 1..(na + 1u64) {
         cur[0] = i
         for j in 1..(nb + 1u64) {
@@ -47,6 +49,11 @@ pub fn edit_distance(a: str, b: str) -> u64 {
     prev[nb]
 }
 
+// Exit 1 on any stdout error other than BrokenPipe (SIGPIPE / closed reader).
+pub fn stdout_error_exit_code(had_err: bool, is_broken_pipe: bool) -> u8 {
+    if had_err && !is_broken_pipe { 1u8 } else { 0u8 }
+}
+
 test "cli_flags_and_typo_distance" {
     assert is_long_flag("--release") && !is_long_flag("--") && is_double_dash("--")
     assert is_short_flag("-o") && !is_short_flag("--out")
@@ -54,4 +61,5 @@ test "cli_flags_and_typo_distance" {
     let val: Bytes = try { flag_value_bytes("--target=wasm32")? } catch { _ => Bytes.new() }
     assert std.bytes.eq(val.view_of(), std.bytes.from_str("wasm32").view_of())
     assert edit_distance("check", "check") == 0u64 && edit_distance("chek", "check") == 1u64 && edit_distance("ratchet", "rachet") == 1u64
+    assert stdout_error_exit_code(false, false) == 0u8 && stdout_error_exit_code(true, true) == 0u8 && stdout_error_exit_code(true, false) == 1u8
 }
