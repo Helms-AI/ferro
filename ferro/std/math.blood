@@ -269,13 +269,60 @@ pub fn asin(x: f64) -> f64 {
 
 pub fn acos(x: f64) -> f64 { HALF_PI - asin(x) }
 
-pub fn sinh(x: f64) -> f64 { 0.5 * (exp(x) - exp(0.0 - x)) }
+pub fn sinh(x: f64) -> f64 {
+    if is_nan(x) || is_infinite(x) || x == 0.0 { return x }
+    if abs(x) < 1.0e-5 { return x + (x * x * x) / 6.0 }
+    0.5 * (exp(x) - exp(0.0 - x))
+}
+
 pub fn cosh(x: f64) -> f64 { 0.5 * (exp(x) + exp(0.0 - x)) }
+
 pub fn tanh(x: f64) -> f64 {
+    if is_nan(x) { return nan() }
+    if x == 0.0 { return x }
     if x > 20.0 { return 1.0 }
     if x < -20.0 { return -1.0 }
+    if abs(x) < 1.0e-5 { return x - (x * x * x) / 3.0 }
     let e2: f64 = exp(2.0 * x)
     (e2 - 1.0) / (e2 + 1.0)
+}
+
+pub fn asinh(x: f64) -> f64 {
+    if is_nan(x) || is_infinite(x) || x == 0.0 { return x }
+    let ax: f64 = abs(x)
+    let res: f64 = if ax < 1.0e-5 {
+        ax - (ax * ax * ax) / 6.0
+    } else if ax > 1.0e8 {
+        ln(ax) + LN_2
+    } else if ax < 1.0 {
+        log1p(ax + (ax * ax) / (1.0 + (1.0 + ax * ax).sqrt()))
+    } else {
+        ln(ax + (ax * ax + 1.0).sqrt())
+    }
+    copysign(res, x)
+}
+
+pub fn acosh(x: f64) -> f64 {
+    if is_nan(x) || x < 1.0 { return nan() }
+    if is_infinite(x) { return infinity() }
+    if x == 1.0 { return 0.0 }
+    if x > 1.0e8 { return ln(x) + LN_2 }
+    if x < 2.0 {
+        let t: f64 = x - 1.0
+        return log1p(t + (2.0 * t + t * t).sqrt())
+    }
+    ln(x + (x * x - 1.0).sqrt())
+}
+
+pub fn atanh(x: f64) -> f64 {
+    if is_nan(x) { return nan() }
+    let ax: f64 = abs(x)
+    if ax > 1.0 { return nan() }
+    if ax == 1.0 { return copysign(infinity(), x) }
+    if ax == 0.0 { return x }
+    if ax < 1.0e-5 { return x + (x * x * x) / 3.0 }
+    if ax < 0.5 { return copysign(0.5 * log1p((2.0 * ax) / (1.0 - ax)), x) }
+    0.5 * ln((1.0 + x) / (1.0 - x))
 }
 
 test "math_ieee_classify_and_round" {
@@ -301,4 +348,9 @@ test "math_trig_and_hyperbolic" {
     assert abs(atan(1.0) - (HALF_PI * 0.5)) < 1.0e-12 && abs(atan2(1.0, -1.0) - (3.0 * HALF_PI * 0.5)) < 1.0e-12
     assert abs(asin(0.5) - (PI / 6.0)) < 1.0e-12 && abs(acos(0.5) - (PI / 3.0)) < 1.0e-12
     assert abs(cosh(0.0) - 1.0) < 1.0e-12 && abs(sinh(0.0)) < 1.0e-12 && abs(tanh(0.0)) < 1.0e-12
+    assert abs(sinh(1.0e-9) - 1.0e-9) < 1.0e-23 && abs(tanh(1.0e-9) - 1.0e-9) < 1.0e-23
+    assert abs(asinh(1.0e-9) - 1.0e-9) < 1.0e-23 && abs(atanh(1.0e-9) - 1.0e-9) < 1.0e-23
+    assert abs(sinh(asinh(2.5)) - 2.5) < 1.0e-12 && abs(sinh(asinh(-1.75)) + 1.75) < 1.0e-12
+    assert abs(acosh(1.0)) < 1.0e-15 && abs(cosh(acosh(3.25)) - 3.25) < 1.0e-11 && is_nan(acosh(0.5))
+    assert abs(tanh(atanh(0.6)) - 0.6) < 1.0e-12 && is_infinite(atanh(1.0)) && is_nan(atanh(1.5))
 }

@@ -1372,16 +1372,25 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             return Val { reg: r, ty: TY_U64, elem: TY_VOID }
         }
     }
-    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "f64") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "clamp") {
-        let xv: Val = emit_coerce(mut c, args[0u64], TY_F64)
-        let lv: Val = emit_coerce(mut c, args[1u64], TY_F64)
-        let hv: Val = emit_coerce(mut c, args[2u64], TY_F64)
-        let c1: u32 = fresh_reg(mut c); let s1: u32 = fresh_reg(mut c); let c2: u32 = fresh_reg(mut c); let r: u32 = fresh_reg(mut c)
-        c.fn_body.push("  %v"); c.fn_body.push_u64(c1.to_u64()); c.fn_body.push(" = fcmp olt double %v"); c.fn_body.push_u64(xv.reg.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(lv.reg.to_u64()); c.fn_body.push("\n")
-        c.fn_body.push("  %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(" = select i1 %v"); c.fn_body.push_u64(c1.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(lv.reg.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(xv.reg.to_u64()); c.fn_body.push("\n")
-        c.fn_body.push("  %v"); c.fn_body.push_u64(c2.to_u64()); c.fn_body.push(" = fcmp ogt double %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(hv.reg.to_u64()); c.fn_body.push("\n")
-        c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = select i1 %v"); c.fn_body.push_u64(c2.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(hv.reg.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push("\n")
-        return Val { reg: r, ty: TY_F64, elem: TY_VOID }
+    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "f64") {
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "from_bits") {
+            let bv: Val = emit_coerce(mut c, args[0u64], TY_U64)
+            let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64())
+            c.fn_body.push(" = bitcast i64 %v"); c.fn_body.push_u64(bv.reg.to_u64()); c.fn_body.push(" to double\n")
+            return Val { reg: r, ty: TY_F64, elem: TY_VOID }
+        }
+        if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "clamp") {
+            let xv: Val = emit_coerce(mut c, args[0u64], TY_F64)
+            let lv: Val = emit_coerce(mut c, args[1u64], TY_F64)
+            let hv: Val = emit_coerce(mut c, args[2u64], TY_F64)
+            let c1: u32 = fresh_reg(mut c); let s1: u32 = fresh_reg(mut c); let c2: u32 = fresh_reg(mut c); let r: u32 = fresh_reg(mut c)
+            c.fn_body.push("  %v"); c.fn_body.push_u64(c1.to_u64()); c.fn_body.push(" = fcmp olt double %v"); c.fn_body.push_u64(xv.reg.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(lv.reg.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(" = select i1 %v"); c.fn_body.push_u64(c1.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(lv.reg.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(xv.reg.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(c2.to_u64()); c.fn_body.push(" = fcmp ogt double %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(hv.reg.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("  %v"); c.fn_body.push_u64(r.to_u64()); c.fn_body.push(" = select i1 %v"); c.fn_body.push_u64(c2.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(hv.reg.to_u64()); c.fn_body.push(", double %v"); c.fn_body.push_u64(s1.to_u64()); c.fn_body.push("\n")
+            return Val { reg: r, ty: TY_F64, elem: TY_VOID }
+        }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "text") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "join") {
         let vp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
