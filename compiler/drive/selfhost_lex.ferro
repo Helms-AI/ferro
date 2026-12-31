@@ -536,7 +536,7 @@ priv fn extract_ws_members_block(wtxt: str) -> str {
         if i + 7u64 < n && wtxt.byte(i) == 109u8 && str_starts_with(str_slice(wtxt, i, i + 7u64), "members") {
             let p: u64 = i + 7u64
             while p < n && (wtxt.byte(p) == 32u8 || wtxt.byte(p) == 9u8) { p = p + 1u64 }
-            if p < n && wtxt.byte(p) == 58u8 {
+            if p < n && (wtxt.byte(p) == 58u8 || wtxt.byte(p) == 61u8) {
                 p = p + 1u64
                 while p < n && (wtxt.byte(p) == 32u8 || wtxt.byte(p) == 9u8 || wtxt.byte(p) == 10u8 || wtxt.byte(p) == 13u8) { p = p + 1u64 }
                 if p < n && wtxt.byte(p) == 91u8 {
@@ -561,7 +561,29 @@ priv fn extract_ws_members_block(wtxt: str) -> str {
         }
         i = i + 1u64
     }
-    ""
+    // Legacy workspace.ferro without `members:` / `members =` (bare quoted directory list).
+    let stripped: str = ""
+    let j: u64 = 0u64
+    while j < n {
+        let b: u8 = wtxt.byte(j)
+        if b == 47u8 && j + 1u64 < n && wtxt.byte(j + 1u64) == 47u8 {
+            while j < n && wtxt.byte(j) != 10u8 { j = j + 1u64 }
+            continue
+        }
+        if b == 34u8 {
+            let qs: u64 = j
+            j = j + 1u64
+            while j < n && wtxt.byte(j) != 34u8 {
+                if wtxt.byte(j) == 92u8 && j + 1u64 < n { j = j + 2u64 } else { j = j + 1u64 }
+            }
+            if j < n { j = j + 1u64 }
+            stripped.push(str_slice(wtxt, qs, j))
+            continue
+        }
+        stripped.push_byte(b)
+        j = j + 1u64
+    }
+    stripped
 }
 
 priv fn collect_ws_dirs_rec(ws_root: str, prefix: str, pattern: str, mut dirs: Vec<str>, depth: u64) {
@@ -621,17 +643,14 @@ priv fn collect_ws_member_dirs(ws_root: str, wtxt: str, mut dirs: Vec<str>) {
                 } else {
                     let mp: str = path_join(ws_root, m)
                     if std.sys.Fs.is_dir(mp) {
-                        let pf: str = path_join(mp, "package.ferro")
-                        if !std.sys.Fs.exists(pf) { pf = path_join(mp, "package.blood") }
-                        if std.sys.Fs.exists(pf) {
-                            let dup: bool = false
-                            let di: u64 = 0u64
-                            while di < dirs.len() {
-                                if dirs[di] == mp { dup = true; break }
-                                di = di + 1u64
-                            }
-                            if !dup { dirs.push(mp) }
+                        let nmp: str = norm_path_simple(abs_path_from_cwd(mp))
+                        let dup: bool = false
+                        let di: u64 = 0u64
+                        while di < dirs.len() {
+                            if norm_path_simple(abs_path_from_cwd(dirs[di])) == nmp { dup = true; break }
+                            di = di + 1u64
                         }
+                        if !dup { dirs.push(mp) }
                     }
                 }
             }
@@ -1024,6 +1043,8 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
                 if has_c {
                     cap_scopes.push(PkgCapScope { start: s0, end: e0, pkg_name: pname, has_cap_limit: true, cap_mask: cm, allow_ffi: true, is_external: false })
                 }
+            } else if pkg_scope.len() == 0u64 {
+                cnt = cnt + load_dir_blood_files_into(mut out, mut files, mp, include_tests)
             }
             mi = mi + 1u64
         }
