@@ -1179,10 +1179,17 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                 let nx: LexTok = bump_tok(mut c)
                 ne = nx.end
             }
+            let is_std_unsafe: bool = src_eq_lit(c.src, ns, ne, "std.Unsafe")
             let li: i64 = find_layer_by_name(mut c, ns, ne)
             if li >= 0i64 {
                 let ly0: LayerInfo = c.layers[li.to_u64()]
+                if c.in_fork_depth > 0u32 && ly0.cap_count > 0u32 {
+                    record_err_tok(mut c, "cannot provide stateful layer inside fork block", LexTok { kind: TK_IDENT, start: ns, end: ne })
+                }
                 c.active_services.push(NameSpan { s: ly0.svc_s, e: ly0.svc_e })
+            } else if is_std_unsafe {
+                // Allow std.Unsafe beside sibling providers in the same provide { ... } block (#12323).
+                c.active_services.push(NameSpan { s: ns, e: ne })
             }
             if eat_kind(mut c, TK_LPAREN) {
                 let ci: u64 = 0u64
@@ -1497,7 +1504,10 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     }
 
     let sv_mv_fk: u64 = c.moved_mask
+    let sv_fork_d: u32 = c.in_fork_depth
+    c.in_fork_depth = sv_fork_d + 1u32
     let body_v: Val = emit_block(mut c, true)
+    c.in_fork_depth = sv_fork_d
     c.moved_mask = sv_mv_fk
     let res_ty: u32 = body_v.ty
     if !c.terminated && res_ty != TY_VOID {
@@ -1679,7 +1689,10 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         c.try_catch_lbl = l_err
         c.try_block_depth = 0u32
 
+        let sv_fork_ra: u32 = c.in_fork_depth
+        c.in_fork_depth = sv_fork_ra + 1u32
         let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        c.in_fork_depth = sv_fork_ra
         c.in_try = sv_in_try
         c.try_catch_lbl = sv_tcl
         c.try_block_depth = sv_tbd

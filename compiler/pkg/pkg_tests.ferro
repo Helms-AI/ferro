@@ -185,3 +185,46 @@ test "pkg_workspace_root_synthesis" {
     assert cerr.len() > 0u64 && p_contains(cerr, "conflicting")
     sys_remove_tree(dir)
 }
+
+test "pkg_ffi_archives_sha256_and_offline" {
+    let sha: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let good_manifest: str = "Package {\n  name: \"crypto.awslc\"\n  caps: []\n  ffi: Ffi {\n    archives: [\n      Archive { target: \"linux-x64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib.a\", sha256: \"${sha}\" }\n      Archive { target: \"macos-arm64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib-mac.a\", sha256: \"${sha}\" }\n    ]\n  }\n}\n"
+    let pr: ParsePkgResult = parse_package_manifest(good_manifest)
+    assert pr.ok && pr.pkg.has_ffi && pr.pkg.ffi_archives.len() == 2u64
+    assert pr.pkg.ffi_archives[0u64].target == "linux-x64"
+    assert pr.pkg.ffi_archives[1u64].target == "macos-arm64"
+    // Offline / --frozen cache miss must fail closed.
+    assert validate_ffi_archive(pr.pkg.ffi_archives[0u64], false, false).len() > 0u64
+    assert validate_ffi_archive(pr.pkg.ffi_archives[0u64], false, true).len() == 0u64
+    // Round-trip render preserves Ffi.archives.
+    let rendered: str = render_package_manifest(pr.pkg)
+    let pr2: ParsePkgResult = parse_package_manifest(rendered)
+    assert pr2.ok && pr2.pkg.ffi_archives.len() == 2u64 && pr2.pkg.ffi_archives[0u64].sha256 == sha
+    // Reject HTTP URL, unallowlisted host, userinfo, query, bad/zero SHA-256, unknown target.
+    let zero_sha: str = "0000000000000000000000000000000000000000000000000000000000000000"
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"http://github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://evil.example.com/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://u:p@github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz?x=1\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"bad\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"${zero_sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"plan9-mips\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    // Reject duplicate targets, duplicate fields, duplicate ffi/archives keys, non-Ffi payload, unknown Ffi field.
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.a\", sha256: \"${sha}\" }, Archive { target: \"linux-x64\", url: \"https://github.com/o/r/b.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", target: \"linux-x64\", url: \"https://github.com/o/r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [], archives: [] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi {}, ffi: Ffi {} }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: { archives: [] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archves: [] } }").ok
+    // Root package Ffi.archives is enforced by pkg_resolve_and_validate when offline.
+    let cache_dir: str = p_path_join("/tmp", "ferro_ffi_root_test_${getpid()}_${std.perf.now_ns()}")
+    sys_remove_tree(cache_dir)
+    assert sys_mkdir_all(p_path_join(cache_dir, "native"), 448u32)
+    let off_ctx: ResolveCtx = ResolveCtx { cache: cache_dir, offline: true, read_only: true, sticky_prior: false, prior: lock_empty() }
+    let r_miss: ResolveResult = pkg_resolve_and_validate(pr.pkg, cache_dir, off_ctx)
+    assert !r_miss.ok && r_miss.exit_code == 3u8 && p_contains(r_miss.err, "root package Ffi.archives check failed")
+    assert sys_write_atomic_str(p_path_join(cache_dir, "native/${sha}"), "dummy", 420u32)
+    let r_hit: ResolveResult = pkg_resolve_and_validate(pr.pkg, cache_dir, off_ctx)
+    sys_remove_tree(cache_dir)
+    assert r_hit.ok
+}
