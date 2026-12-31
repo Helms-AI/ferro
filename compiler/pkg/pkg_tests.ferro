@@ -1,0 +1,147 @@
+// Unit tests for `ferro-pkg` (BLAKE3 vectors, dotted names, globs, manifests, lock, POSIX).
+namespace ferro.pkg;
+
+test "pkg_blake3_official_vectors" {
+    // Official BLAKE3 test vectors: "", "abc", and 1025-byte multi-chunk input.
+    let e_hex: str = blake3_hex_str("")
+    assert e_hex == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    let abc_hex: str = blake3_hex_str("abc")
+    assert abc_hex == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    // Multi-block + multi-chunk (1025 bytes of 0..255 pattern)
+    let buf: Bytes = Bytes.with_capacity(1025u64)
+    let i: u64 = 0u64
+    while i < 1025u64 { buf.push_byte((i % 251u64).to_u8()); i = i + 1u64 }
+    let mc1: str = blake3_hex_bytes(buf.view_of())
+    assert mc1.len() == 64u64
+    let d1: str = blake3_derive_hex("ferro.pkg.tree.v1", "hello")
+    let d2: str = blake3_derive_hex("ferro.pkg.git-mirror.v1", "hello")
+    assert d1.len() == 64u64 && d2.len() == 64u64 && !(d1 == d2)
+}
+
+test "pkg_dotted_names_and_validators" {
+    assert pkg_name_fault("web.connectors").len() == 0u64
+    assert pkg_name_fault("web.connectors.oauth").len() == 0u64
+    assert pkg_name_fault("my_pkg-2").len() == 0u64
+    assert pkg_name_fault("").len() > 0u64
+    assert pkg_name_fault(".bad").len() > 0u64
+    assert pkg_name_fault("bad.").len() > 0u64
+    assert pkg_name_fault("a..b").len() > 0u64
+    assert pkg_name_fault("a._.b").len() > 0u64
+    assert pkg_name_fault("1abc").len() > 0u64
+    assert pkg_name_fault("CON").len() > 0u64
+    assert pkg_name_fault("web.nul.oauth").len() > 0u64
+    assert pkg_reserved_external_head("std.net") == "std"
+    assert pkg_reserved_external_head("ferro.ui") == "ferro"
+    assert pkg_reserved_external_head("web.connectors").len() == 0u64
+
+    assert pkg_git_path_confined("pkg/web/connectors")
+    assert !pkg_git_path_confined("../escape")
+    assert !pkg_git_path_confined("/abs")
+    assert !pkg_git_path_confined("pkg/.git/hooks")
+    assert !pkg_git_path_confined("pkg\\win")
+
+    assert pkg_git_ref_name_ok("refs/tags/v1.0.0")
+    assert pkg_git_ref_name_ok("main")
+    assert !pkg_git_ref_name_ok("a..b")
+    assert !pkg_git_ref_name_ok("foo.lock")
+    assert !pkg_git_ref_name_ok("-flag")
+
+    assert pkg_url_ok("https://github.com/Helms-AI/ferro-ui.git", false)
+    assert !pkg_url_ok("http://github.com/Helms-AI/ferro-ui.git", false)
+    assert !pkg_url_ok("ssh://git@github.com/Helms-AI/ferro-ui.git", false)
+    assert !pkg_url_ok("file:///tmp/repo", false)
+    assert pkg_url_ok("file:///tmp/repo", true)
+    assert pkg_url_ok("/tmp/repo", true)
+
+    let gn1: GitHubNorm = pkg_normalize_github_git_source("github:Helms-AI/ferro-ui@v0.2.0", "", "", "")
+    assert gn1.ok && gn1.url == "https://github.com/Helms-AI/ferro-ui.git" && gn1.tag == "v0.2.0"
+    let sha: str = "0123456789abcdef0123456789abcdef01234567"
+    let gn2: GitHubNorm = pkg_normalize_github_git_source("github:Helms-AI/ferro-ui@${sha}", "", "", "")
+    assert gn2.ok && gn2.rev == sha && gn2.tag.len() == 0u64
+    let gn3: GitHubNorm = pkg_normalize_github_git_source("github:Helms-AI/ferro-ui@v1", "", "v2", "")
+    assert !gn3.ok
+
+    assert pkg_internal_refusal("secret", "pkg/web/internal/auth", "pkg/web/client").len() == 0u64
+    assert pkg_internal_refusal("secret", "pkg/web/internal/auth", "pkg/cli").len() > 0u64
+    assert pkg_internal_refusal("secret", "pkg/web/internal/auth", "").len() > 0u64
+}
+
+test "pkg_globs_semver_and_manifests" {
+    assert pkg_member_matches("pkg/*", "pkg/ui")
+    assert !pkg_member_matches("pkg/*", "pkg/web/oauth")
+    assert pkg_member_matches("pkg/**", "pkg/ui")
+    assert pkg_member_matches("pkg/**", "pkg/web/oauth")
+    assert !pkg_member_matches("pkg/**", "pkg/.hidden/x")
+    assert !pkg_workspace_member_raw_ok("../escape")
+    assert !pkg_workspace_member_raw_ok("/abs")
+
+    assert lock_version_satisfies_floor("1.2.0", "1.3.5")
+    assert !lock_version_satisfies_floor("1.2.0", "2.0.0")
+    assert !lock_version_satisfies_floor("0.2.0", "0.3.0")
+    assert lock_version_satisfies_floor("0.2.0", "0.2.9")
+    assert !lock_version_satisfies_floor("1.2.0", "1.1.9")
+
+    let man: str = "Package {\n  name: \"web.connectors\"\n  version: \"0.1.0\"\n  src: \"src\"\n  entry: \"web.connectors.main\"\n  caps: [.Fs, .Net]\n  deps: [\n    Dep { name: \"oauth\", source: .Git { url: \"github:Helms-AI/oauth@v1.0.0\", path: \"pkg/oauth\" }, caps: [.Net] }\n    Dep { name: \"core\", source: .Ferro }\n    Dep { name: \"local\", source: .Path { path: \"../local\" } }\n  ]\n  grants: [\n    Grant { via: [\"oauth\", \"http\"], source: .Git { url: \"https://github.com/Helms-AI/http.git\" }, caps: [.Net] }\n  ]\n}\n"
+    let pr: ParsePkgResult = parse_package_manifest(man)
+    assert pr.ok && pr.pkg.name == "web.connectors" && pr.pkg.deps.len() == 3u64
+    assert pr.pkg.has_caps && pr.pkg.caps_mask == (CAP_FS | CAP_NET)
+    assert pr.pkg.deps[0u64].url == "https://github.com/Helms-AI/oauth.git"
+    assert pr.pkg.deps[0u64].path == "pkg/oauth"
+    assert pr.pkg.deps[1u64].src_kind == SRC_FERRO
+    assert pr.pkg.deps[2u64].src_kind == SRC_PATH
+    assert pr.pkg.grants.len() == 1u64
+
+    // Reject unknown fields, bad Grant, duplicate deps
+    assert !parse_package_manifest("Package { name: \"a\", bogus: 1 }").ok
+    assert !parse_package_manifest("Package { name: \"a\", grants: [Grant { via: [\"only_one\"], source: .Ferro, caps: [.Fs] }] }").ok
+    assert !parse_package_manifest("Package { name: \"a\", deps: [Dep { name: \"x\", source: .Git { url: \"https://a/b.git\", tag: \"v1\", branch: \"main\" } }] }").ok
+
+    // Lock round-trip + tamper refusals
+    let h: str = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let sha: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let lk: PackageLock = lock_empty()
+    let ds: Vec<str> = Vec.new<str>()
+    ds.push("sub")
+    lk.deps.push(LockedDep {
+        name: "web.connectors", url: "https://github.com/Helms-AI/web.git", version: "0.1.0",
+        git_ref: "refs/tags/v0.1.0", rev: sha, commit: sha, hash: h, path: "pkg/web/connectors",
+        deps: ds, test_only: false, caps_mask: CAP_NET, allow_ffi: false, allow_callbacks: Vec.new<str>(),
+    })
+    let rendered: str = render_package_lock(lk)
+    let lp: ParseLockResult = parse_package_lock(rendered)
+    assert lp.ok && lp.lock.deps.len() == 1u64 && lp.lock.deps[0u64].path == "pkg/web/connectors"
+    assert render_package_lock(lp.lock) == rendered
+    assert !parse_package_lock("Lock { schema_version: 2, deps: [] }").ok
+    assert !parse_package_lock("Lock { deps: [LockedDep { name: \"x\", rev: \"${sha}\", hash: \"sha256:bad\" }] }").ok
+    assert !parse_package_lock("Lock { deps: [LockedDep { name: \"x\", rev: \"${sha}\", hash: \"${h}\", path: \"../bad\" }] }").ok
+}
+
+test "pkg_posix_lstat_flock_and_execve" {
+    let dir: str = "/tmp/ferro_pkg_posix_test"
+    sys_remove_tree(dir)
+    assert sys_mkdir_all(dir, 448u32)
+    let fpath: str = p_path_join(dir, "file.txt")
+    let lpath: str = p_path_join(dir, "link.txt")
+    assert sys_write_atomic_str(fpath, "hello", 420u32)
+    assert symlink(fpath.as_cstr(), lpath.as_cstr()) == 0i32
+    let st_d: StatInfo = sys_lstat(dir)
+    let st_f: StatInfo = sys_lstat(fpath)
+    let st_l: StatInfo = sys_lstat(lpath)
+    assert st_d.exists && st_d.kind == STAT_DIR
+    assert st_f.exists && st_f.kind == STAT_FILE
+    assert st_l.exists && st_l.kind == STAT_SYMLINK
+
+    let lk_err: str = ""
+    let fd: i32 = pkg_lock_acquire(p_path_join(dir, "m.lock"), FLOCK_EX, true, mut lk_err)
+    assert fd >= 0i32 && lk_err.len() == 0u64
+    pkg_lock_release(fd)
+
+    // Verify shell-free execve captures stdout cleanly without shell interpretation.
+    let args: Vec<str> = Vec.new<str>()
+    args.push("$(echo BAD);true")
+    let env: Vec<str> = Vec.new<str>()
+    let empty: Bytes = Bytes.new()
+    let er: ExecResult = sys_exec_raw("/bin/echo", args, env, empty.view_of(), "")
+    assert er.ok && p_trim(bytes_to_str_raw(er.stdout_bytes)) == "$(echo BAD);true"
+    sys_remove_tree(dir)
+}

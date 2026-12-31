@@ -1,0 +1,921 @@
+// Core package data model, capability flags, name/path/ref/URL validators, SemVer 2.0,
+// workspace member glob matching, and string/path helpers (exact Blood package parity).
+namespace ferro.pkg;
+
+pub fn official_repo_url() -> str { "https://github.com/Helms-AI/ferro.git" }
+pub fn ferro_version() -> str { "0.3.0" }
+pub fn lock_schema_version() -> u64 { 1u64 }
+pub fn pkg_name_max() -> u64 { 128u64 }
+
+// ── Capability bitmask (closed 10-bit vocabulary matching Blood's Cap enum) ──────────────────
+pub const CAP_FS: u32 = 1u32
+pub const CAP_NET: u32 = 2u32
+pub const CAP_PROCESS: u32 = 4u32
+pub const CAP_ENV: u32 = 8u32
+pub const CAP_STDIO: u32 = 16u32
+pub const CAP_TTY: u32 = 32u32
+pub const CAP_CLOCK: u32 = 64u32
+pub const CAP_RANDOM: u32 = 128u32
+pub const CAP_DB: u32 = 256u32
+pub const CAP_SCHEDULER: u32 = 512u32
+pub const CAP_ALL_LOCAL: u32 = 1023u32
+
+pub fn cap_from_word(w: str) -> u32 {
+    if w == "Fs" { return CAP_FS }
+    if w == "Net" { return CAP_NET }
+    if w == "Process" { return CAP_PROCESS }
+    if w == "Env" { return CAP_ENV }
+    if w == "Stdio" { return CAP_STDIO }
+    if w == "Tty" { return CAP_TTY }
+    if w == "Clock" { return CAP_CLOCK }
+    if w == "Random" { return CAP_RANDOM }
+    if w == "Db" { return CAP_DB }
+    if w == "Scheduler" { return CAP_SCHEDULER }
+    0u32
+}
+
+pub fn cap_word(bit: u32) -> str {
+    if bit == CAP_CLOCK { return "Clock" }
+    if bit == CAP_DB { return "Db" }
+    if bit == CAP_ENV { return "Env" }
+    if bit == CAP_FS { return "Fs" }
+    if bit == CAP_NET { return "Net" }
+    if bit == CAP_PROCESS { return "Process" }
+    if bit == CAP_RANDOM { return "Random" }
+    if bit == CAP_SCHEDULER { return "Scheduler" }
+    if bit == CAP_STDIO { return "Stdio" }
+    if bit == CAP_TTY { return "Tty" }
+    ""
+}
+
+// Canonical alphabetical word order (matches Blood lock_caps_sorted).
+pub fn cap_mask_to_words(mask: u32) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    if (mask & CAP_CLOCK) != 0u32 { out.push("Clock") }
+    if (mask & CAP_DB) != 0u32 { out.push("Db") }
+    if (mask & CAP_ENV) != 0u32 { out.push("Env") }
+    if (mask & CAP_FS) != 0u32 { out.push("Fs") }
+    if (mask & CAP_NET) != 0u32 { out.push("Net") }
+    if (mask & CAP_PROCESS) != 0u32 { out.push("Process") }
+    if (mask & CAP_RANDOM) != 0u32 { out.push("Random") }
+    if (mask & CAP_SCHEDULER) != 0u32 { out.push("Scheduler") }
+    if (mask & CAP_STDIO) != 0u32 { out.push("Stdio") }
+    if (mask & CAP_TTY) != 0u32 { out.push("Tty") }
+    out
+}
+
+pub fn cap_mask_to_bracket(mask: u32) -> str {
+    let words: Vec<str> = cap_mask_to_words(mask)
+    if words.len() == 0u64 { return "[]" }
+    let out: str = "["
+    let i: u64 = 0u64
+    while i < words.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(".")
+        out.push(words[i])
+        i = i + 1u64
+    }
+    out.push("]")
+    out
+}
+
+// ── Dependency / Grant / Manifest / Lock types ───────────────────────────────────────────────
+pub const SRC_WORKSPACE: u8 = 0u8
+pub const SRC_FERRO: u8 = 1u8
+pub const SRC_PATH: u8 = 2u8
+pub const SRC_GIT: u8 = 3u8
+
+pub struct DepSpec {
+    pub name: str,
+    pub src_kind: u8,
+    pub url: str,
+    pub rev: str,
+    pub tag: str,
+    pub branch: str,
+    pub version: str,
+    pub hash: str,
+    pub path: str,
+    pub caps_mask: u32,
+    pub allow_ffi: bool,
+    pub allow_callbacks: Vec<str>,
+}
+
+pub fn dep_empty(name: str) -> DepSpec {
+    DepSpec {
+        name: name, src_kind: SRC_WORKSPACE,
+        url: "", rev: "", tag: "", branch: "", version: "", hash: "", path: "",
+        caps_mask: 0u32, allow_ffi: false, allow_callbacks: Vec.new<str>(),
+    }
+}
+
+pub fn dep_is_external(d: DepSpec) -> bool {
+    if d.src_kind == SRC_FERRO { return true }
+    if d.src_kind == SRC_GIT {
+        return d.url.len() > 0u64 || d.rev.len() > 0u64 || d.tag.len() > 0u64 || d.branch.len() > 0u64 || d.hash.len() > 0u64
+    }
+    false
+}
+
+pub fn dep_is_builtin_std(d: DepSpec) -> bool {
+    d.src_kind == SRC_WORKSPACE && d.name == "std"
+}
+
+pub const GSRC_FERRO: u8 = 1u8
+pub const GSRC_GIT: u8 = 3u8
+
+pub struct Grant {
+    pub via: Vec<str>,
+    pub src_kind: u8,
+    pub url: str,
+    pub path: str,
+    pub caps_mask: u32,
+    pub allow_ffi: bool,
+    pub allow_callbacks: Vec<str>,
+}
+
+pub struct PackageManifest {
+    pub name: str,
+    pub version: str,
+    pub src: str,
+    pub entry: str,
+    pub has_caps: bool,
+    pub caps_mask: u32,
+    pub has_test_caps: bool,
+    pub test_caps_mask: u32,
+    pub has_ffi: bool,
+    pub deps: Vec<DepSpec>,
+    pub test_deps: Vec<DepSpec>,
+    pub grants: Vec<Grant>,
+}
+
+pub fn pkg_manifest_empty() -> PackageManifest {
+    PackageManifest {
+        name: "", version: "", src: "", entry: "",
+        has_caps: false, caps_mask: 0u32,
+        has_test_caps: false, test_caps_mask: 0u32,
+        has_ffi: false,
+        deps: Vec.new<DepSpec>(),
+        test_deps: Vec.new<DepSpec>(),
+        grants: Vec.new<Grant>(),
+    }
+}
+
+pub struct WorkspaceManifest {
+    pub members: Vec<str>,
+    pub grants: Vec<Grant>,
+    pub toolchain: str,
+}
+
+pub struct LockedDep {
+    pub name: str,
+    pub url: str,
+    pub version: str,
+    pub git_ref: str,
+    pub rev: str,
+    pub commit: str,
+    pub hash: str,
+    pub path: str,
+    pub deps: Vec<str>,
+    pub test_only: bool,
+    pub caps_mask: u32,
+    pub allow_ffi: bool,
+    pub allow_callbacks: Vec<str>,
+}
+
+pub fn locked_dep_effective_rev(d: LockedDep) -> str {
+    if d.commit.len() > 0u64 { d.commit } else { d.rev }
+}
+
+pub struct PackageLock {
+    pub schema_version: u64,
+    pub root_digest: str,
+    pub deps: Vec<LockedDep>,
+}
+
+pub fn lock_empty() -> PackageLock {
+    PackageLock { schema_version: 1u64, root_digest: "", deps: Vec.new<LockedDep>() }
+}
+
+// ── String, ASCII & Path helpers ─────────────────────────────────────────────────────────────
+pub fn p_sub(s: str, start: u64, end: u64) -> str {
+    let out: str = ""
+    let lim: u64 = if end < s.len() { end } else { s.len() }
+    let i: u64 = start
+    while i < lim {
+        out.push_byte(s.byte(i))
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn p_starts_with(s: str, pat: str) -> bool {
+    if s.len() < pat.len() { return false }
+    let i: u64 = 0u64
+    while i < pat.len() {
+        if s.byte(i) != pat.byte(i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn p_ends_with(s: str, suf: str) -> bool {
+    if s.len() < suf.len() { return false }
+    let off: u64 = s.len() - suf.len()
+    let i: u64 = 0u64
+    while i < suf.len() {
+        if s.byte(off + i) != suf.byte(i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn p_find_byte(s: str, from: u64, ch: u8) -> u64 {
+    let i: u64 = from
+    let n: u64 = s.len()
+    while i < n {
+        if s.byte(i) == ch { return i }
+        i = i + 1u64
+    }
+    n
+}
+
+pub fn p_contains(s: str, pat: str) -> bool {
+    if pat.len() == 0u64 { return true }
+    if s.len() < pat.len() { return false }
+    let lim: u64 = s.len() - pat.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < pat.len() {
+            if s.byte(i + j) != pat.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn p_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn p_ascii_lower(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        out.push_byte(p_ascii_lower_byte(s.byte(i)))
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn p_eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if p_ascii_lower_byte(a.byte(i)) != p_ascii_lower_byte(b.byte(i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn p_is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+pub fn p_is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+pub fn p_is_alnum(b: u8) -> bool { p_is_alpha(b) || p_is_digit(b) }
+
+pub fn p_trim(s: str) -> str {
+    let lo: u64 = 0u64
+    let hi: u64 = s.len()
+    while lo < hi && (s.byte(lo) == 32u8 || s.byte(lo) == 9u8 || s.byte(lo) == 10u8 || s.byte(lo) == 13u8) {
+        lo = lo + 1u64
+    }
+    while hi > lo && (s.byte(hi - 1u64) == 32u8 || s.byte(hi - 1u64) == 9u8 || s.byte(hi - 1u64) == 10u8 || s.byte(hi - 1u64) == 13u8) {
+        hi = hi - 1u64
+    }
+    p_sub(s, lo, hi)
+}
+
+pub fn p_split(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i <= n {
+        let e: u64 = p_find_byte(s, i, sep)
+        out.push(p_sub(s, i, e))
+        if e >= n { break }
+        i = e + 1u64
+    }
+    out
+}
+
+pub fn p_join(xs: Vec<str>, sep: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(xs[i])
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn p_str_gt(a: str, b: str) -> bool {
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    let m: u64 = if la < lb { la } else { lb }
+    let i: u64 = 0u64
+    while i < m {
+        if a.byte(i) != b.byte(i) { return a.byte(i) > b.byte(i) }
+        i = i + 1u64
+    }
+    la > lb
+}
+
+pub fn p_sort_dedup_strs(xs: Vec<str>) -> Vec<str> {
+    let tmp: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < xs.len() { tmp.push(xs[i]); i = i + 1u64 }
+    let si: u64 = 1u64
+    while si < tmp.len() {
+        let key: str = tmp[si]
+        let sj: u64 = si
+        while sj > 0u64 && p_str_gt(tmp[sj - 1u64], key) {
+            tmp[sj] = tmp[sj - 1u64]
+            sj = sj - 1u64
+        }
+        tmp[sj] = key
+        si = si + 1u64
+    }
+    let out: Vec<str> = Vec.new<str>()
+    let k: u64 = 0u64
+    while k < tmp.len() {
+        if out.len() == 0u64 || !(out[out.len() - 1u64] == tmp[k]) {
+            out.push(tmp[k])
+        }
+        k = k + 1u64
+    }
+    out
+}
+
+pub fn p_vec_contains(xs: Vec<str>, val: str) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == val { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn p_trim_trailing_seps(p: str) -> str {
+    let n: u64 = p.len()
+    while n > 1u64 && (p.byte(n - 1u64) == 47u8 || p.byte(n - 1u64) == 92u8) {
+        n = n - 1u64
+    }
+    p_sub(p, 0u64, n)
+}
+
+pub fn p_path_join(a: str, b: str) -> str {
+    if a.len() == 0u64 || a == "." { return b }
+    if b.len() == 0u64 || b == "." { return a }
+    let out: str = ""
+    out.push(a)
+    if a.byte(a.len() - 1u64) != 47u8 { out.push("/") }
+    out.push(b)
+    out
+}
+
+pub fn p_path_parent(p: str) -> str {
+    let clean: str = p_trim_trailing_seps(p)
+    let i: u64 = clean.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if clean.byte(i) == 47u8 {
+            if i == 0u64 { return "/" }
+            return p_sub(clean, 0u64, i)
+        }
+    }
+    ""
+}
+
+pub fn p_path_basename(p: str) -> str {
+    let clean: str = p_trim_trailing_seps(p)
+    let i: u64 = clean.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if clean.byte(i) == 47u8 { return p_sub(clean, i + 1u64, clean.len()) }
+    }
+    clean
+}
+
+pub fn p_path_norm_posix(p: str) -> str {
+    let abs: bool = p.len() > 0u64 && p.byte(0u64) == 47u8
+    let parts: Vec<str> = p_split(p, 47u8)
+    let stk: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let seg: str = parts[i]
+        if seg.len() == 0u64 || seg == "." {
+        } else if seg == ".." {
+            if stk.len() > 0u64 && !(stk[stk.len() - 1u64] == "..") {
+                let _ = stk.pop()
+            } else if !abs {
+                stk.push("..")
+            }
+        } else {
+            stk.push(seg)
+        }
+        i = i + 1u64
+    }
+    let body: str = p_join(stk, "/")
+    if abs {
+        let r: str = "/"
+        r.push(body)
+        return r
+    }
+    body
+}
+
+pub fn p_path_is_drive_prefix(p: str) -> bool {
+    p.len() >= 2u64 && p_is_alpha(p.byte(0u64)) && p.byte(1u64) == 58u8
+}
+
+// ── Validators (exact Blood parity) ──────────────────────────────────────────────────────────
+pub fn p_lower_hex_span(s: str, start: u64, count: u64) -> bool {
+    if s.len() != start + count { return false }
+    let i: u64 = start
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn pkg_commit_sha_ok(s: str) -> bool {
+    p_lower_hex_span(s, 0u64, 40u64) || p_lower_hex_span(s, 0u64, 64u64)
+}
+
+pub fn pkg_pin_hash_ok(h: str) -> bool {
+    p_starts_with(h, "blake3:") && p_lower_hex_span(h, 7u64, 64u64)
+}
+
+pub fn win_reserved_device(seg: str) -> str {
+    let end: u64 = 0u64
+    while end < seg.len() && seg.byte(end) != 46u8 { end = end + 1u64 }
+    while end > 0u64 && seg.byte(end - 1u64) == 32u8 { end = end - 1u64 }
+    let stem: str = p_sub(seg, 0u64, end)
+    if p_eq_ci(stem, "CON") { return "CON" }
+    if p_eq_ci(stem, "PRN") { return "PRN" }
+    if p_eq_ci(stem, "AUX") { return "AUX" }
+    if p_eq_ci(stem, "NUL") { return "NUL" }
+    if p_eq_ci(stem, "CONIN$") { return "CONIN$" }
+    if p_eq_ci(stem, "CONOUT$") { return "CONOUT$" }
+    if p_eq_ci(stem, "CLOCK$") { return "CLOCK$" }
+    if stem.len() == 4u64 && (p_eq_ci(p_sub(stem, 0u64, 3u64), "COM") || p_eq_ci(p_sub(stem, 0u64, 3u64), "LPT")) {
+        let d: u8 = stem.byte(3u64)
+        if d >= 48u8 && d <= 57u8 { return p_sub(stem, 0u64, 4u64) }
+    }
+    ""
+}
+
+pub fn pkg_name_fault(name: str) -> str {
+    if name.len() == 0u64 || name.len() > pkg_name_max() {
+        return "must be 1 to 128 ASCII characters"
+    }
+    let i: u64 = 0u64
+    while i < name.len() {
+        let b: u8 = name.byte(i)
+        if !p_is_alnum(b) && b != 95u8 && b != 45u8 && b != 46u8 {
+            return "must contain only ASCII letters, digits, '_', '-', and '.'"
+        }
+        i = i + 1u64
+    }
+    if name.byte(0u64) == 46u8 || name.byte(name.len() - 1u64) == 46u8 {
+        return "cannot start or end with '.'"
+    }
+    let segs: Vec<str> = p_split(name, 46u8)
+    let si: u64 = 0u64
+    while si < segs.len() {
+        let seg: str = segs[si]
+        if seg.len() == 0u64 { return "cannot contain an empty '.' segment" }
+        if seg == "_" { return "'_' is reserved as a wildcard" }
+        let f: u8 = seg.byte(0u64)
+        if !p_is_alpha(f) && f != 95u8 {
+            return "each '.' segment must start with an ASCII letter or '_'"
+        }
+        let dev: str = win_reserved_device(seg)
+        if dev.len() > 0u64 { return "'${seg}' is a reserved Windows device name" }
+        si = si + 1u64
+    }
+    ""
+}
+
+pub fn pkg_reserved_external_head(name: str) -> str {
+    let dot: u64 = p_find_byte(name, 0u64, 46u8)
+    let head: str = p_sub(name, 0u64, dot)
+    if head == "std" || head == "ferro" || head == "blood" || head == "core" || head == "compiler" {
+        return head
+    }
+    ""
+}
+
+pub fn pkg_export_name_ok(cb: str) -> bool {
+    if cb.len() == 0u64 { return false }
+    let b0: u8 = cb.byte(0u64)
+    if !p_is_alpha(b0) && b0 != 95u8 { return false }
+    let i: u64 = 1u64
+    while i < cb.len() {
+        let b: u8 = cb.byte(i)
+        if !p_is_alnum(b) && b != 95u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn pkg_arg_ok(s: str) -> bool {
+    if s.len() == 0u64 || s.byte(0u64) == 45u8 { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b <= 32u8 || b == 127u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn pkg_git_ref_name_ok(rev: str) -> bool {
+    if !pkg_arg_ok(rev) { return false }
+    if rev == "@" { return false }
+    if rev.byte(0u64) == 47u8 || rev.byte(rev.len() - 1u64) == 47u8 { return false }
+    if rev.byte(0u64) == 46u8 || rev.byte(rev.len() - 1u64) == 46u8 { return false }
+    if p_contains(rev, "..") || p_contains(rev, "//") || p_contains(rev, "@{") || p_contains(rev, "/.") {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < rev.len() {
+        let b: u8 = rev.byte(i)
+        if b == 58u8 || b == 92u8 || b == 42u8 || b == 63u8 || b == 91u8 || b == 126u8 || b == 94u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    let parts: Vec<str> = p_split(rev, 47u8)
+    let pi: u64 = 0u64
+    while pi < parts.len() {
+        let seg: str = parts[pi]
+        if seg.len() == 0u64 || p_ends_with(seg, ".lock") { return false }
+        pi = pi + 1u64
+    }
+    true
+}
+
+pub fn pkg_has_dot_git_segment(path: str) -> bool {
+    let parts: Vec<str> = p_split(path, 47u8)
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if p_eq_ci(parts[i], ".git") { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn pkg_git_path_confined(subpath: str) -> bool {
+    if subpath.len() == 0u64 { return false }
+    if subpath.byte(0u64) == 47u8 || subpath.byte(0u64) == 45u8 { return false }
+    if p_path_is_drive_prefix(subpath) { return false }
+    if p_contains(subpath, "\\") { return false }
+    let i: u64 = 0u64
+    while i < subpath.len() {
+        if subpath.byte(i) == 0u8 { return false }
+        i = i + 1u64
+    }
+    let parts: Vec<str> = p_split(subpath, 47u8)
+    let pi: u64 = 0u64
+    while pi < parts.len() {
+        let seg: str = parts[pi]
+        if seg.len() == 0u64 || seg == "." || seg == ".." || p_eq_ci(seg, ".git") {
+            return false
+        }
+        pi = pi + 1u64
+    }
+    true
+}
+
+pub fn pkg_git_subpath_ok(subpath: str) -> bool {
+    if subpath.len() == 0u64 { return true }
+    pkg_git_path_confined(subpath)
+}
+
+pub fn pkg_local_target(s: str) -> bool {
+    if s.len() > 0u64 && s.byte(0u64) == 47u8 {
+        if s.len() >= 2u64 && (s.byte(1u64) == 47u8 || s.byte(1u64) == 92u8) { return false }
+        return true
+    }
+    if !p_starts_with(s, "file://") { return false }
+    let rest: str = p_sub(s, 7u64, s.len())
+    let i: u64 = 0u64
+    while i < rest.len() {
+        let b: u8 = rest.byte(i)
+        if b == 37u8 || b == 63u8 || b == 35u8 || b == 92u8 { return false }
+        i = i + 1u64
+    }
+    if p_starts_with(rest, "localhost/") {
+        rest = p_sub(rest, 9u64, rest.len())
+    }
+    if rest.len() == 0u64 || rest.byte(0u64) != 47u8 { return false }
+    if rest.len() >= 2u64 && rest.byte(1u64) == 47u8 { return false }
+    true
+}
+
+pub fn pkg_url_ok(url: str, allow_local: bool) -> bool {
+    if !pkg_arg_ok(url) { return false }
+    if p_starts_with(url, "https://") { return true }
+    allow_local && pkg_local_target(url)
+}
+
+pub fn pkg_is_official_url(url: str) -> bool {
+    url == official_repo_url()
+}
+
+pub fn pkg_github_segment_ok(seg: str) -> bool {
+    if seg.len() == 0u64 { return false }
+    let f: u8 = seg.byte(0u64)
+    let l: u8 = seg.byte(seg.len() - 1u64)
+    if f == 45u8 || f == 46u8 || l == 46u8 { return false }
+    if p_contains(seg, "..") { return false }
+    let i: u64 = 0u64
+    while i < seg.len() {
+        let b: u8 = seg.byte(i)
+        if !p_is_alnum(b) && b != 46u8 && b != 95u8 && b != 45u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub struct GitHubNorm {
+    pub ok: bool,
+    pub err: str,
+    pub url: str,
+    pub rev: str,
+    pub tag: str,
+    pub branch: str,
+    pub repo: str,
+}
+
+pub fn pkg_normalize_github_git_source(spec: str, rev: str, tag: str, branch: str) -> GitHubNorm {
+    if !p_starts_with(spec, "github:") {
+        return GitHubNorm { ok: false, err: "expected `github:owner/repo[@ref]` coordinate", url: "", rev: "", tag: "", branch: "", repo: "" }
+    }
+    let body: str = p_sub(spec, 7u64, spec.len())
+    let at_pos: u64 = p_find_byte(body, 0u64, 64u8)
+    let coord: str = body
+    let spec_ref: str = ""
+    if at_pos < body.len() {
+        spec_ref = p_sub(body, at_pos + 1u64, body.len())
+        if !pkg_git_ref_name_ok(spec_ref) {
+            return GitHubNorm { ok: false, err: "invalid GitHub revision in coordinate: ${spec}", url: "", rev: "", tag: "", branch: "", repo: "" }
+        }
+        coord = p_sub(body, 0u64, at_pos)
+    }
+    let slash: u64 = p_find_byte(coord, 0u64, 47u8)
+    if slash >= coord.len() {
+        return GitHubNorm { ok: false, err: "expected `github:owner/repo[@ref]` coordinate", url: "", rev: "", tag: "", branch: "", repo: "" }
+    }
+    let owner: str = p_sub(coord, 0u64, slash)
+    let raw_repo: str = p_sub(coord, slash + 1u64, coord.len())
+    if !pkg_github_segment_ok(owner) || !pkg_github_segment_ok(raw_repo) {
+        return GitHubNorm { ok: false, err: "invalid GitHub owner or repository in coordinate: ${spec}", url: "", rev: "", tag: "", branch: "", repo: "" }
+    }
+    let repo: str = if p_ends_with(raw_repo, ".git") { p_sub(raw_repo, 0u64, raw_repo.len() - 4u64) } else { raw_repo }
+    if !pkg_github_segment_ok(repo) {
+        return GitHubNorm { ok: false, err: "invalid GitHub repository name in coordinate: ${spec}", url: "", rev: "", tag: "", branch: "", repo: "" }
+    }
+    let out_rev: str = rev
+    let out_tag: str = tag
+    let out_branch: str = branch
+    if spec_ref.len() > 0u64 {
+        if rev.len() > 0u64 || tag.len() > 0u64 || branch.len() > 0u64 {
+            return GitHubNorm { ok: false, err: "at most one of @ref, rev, tag, or branch", url: "", rev: "", tag: "", branch: "", repo: "" }
+        }
+        if pkg_commit_sha_ok(spec_ref) {
+            out_rev = spec_ref
+        } else {
+            out_tag = spec_ref
+        }
+    }
+    let url: str = "https://github.com/${owner}/${repo}.git"
+    GitHubNorm { ok: true, err: "", url: url, rev: out_rev, tag: out_tag, branch: out_branch, repo: repo }
+}
+
+// Enforce Go-style `internal/` path visibility across monorepo siblings.
+pub fn pkg_internal_refusal(dep_name: str, target_path: str, from_path: str) -> str {
+    let segs: Vec<str> = p_split(target_path, 47u8)
+    let int_idx: u64 = segs.len()
+    let i: u64 = 0u64
+    while i < segs.len() {
+        if segs[i] == "internal" { int_idx = i; break }
+        i = i + 1u64
+    }
+    if int_idx >= segs.len() { return "" }
+    if from_path.len() == 0u64 {
+        return "cannot import internal package '${dep_name}' at '${target_path}' from outside its enclosing tree"
+    }
+    let parent_dir: str = if int_idx == 0u64 { "" } else {
+        let p: str = ""
+        let k: u64 = 0u64
+        while k < int_idx {
+            if k > 0u64 { p.push("/") }
+            p.push(segs[k])
+            k = k + 1u64
+        }
+        p
+    }
+    if parent_dir.len() == 0u64 { return "" }
+    if from_path == parent_dir || p_starts_with(from_path, "${parent_dir}/") { return "" }
+    "cannot import internal package '${dep_name}' at '${target_path}' from '${from_path}'"
+}
+
+// ── Workspace member glob matching (`*` single level, `**` recursive) ────────────────────────
+pub fn pkg_workspace_member_raw_ok(member: str) -> bool {
+    if member.len() == 0u64 || member.byte(0u64) == 47u8 || p_contains(member, "\\") { return false }
+    if p_path_is_drive_prefix(member) { return false }
+    let i: u64 = 0u64
+    while i < member.len() {
+        if member.byte(i) == 0u8 { return false }
+        i = i + 1u64
+    }
+    let segs: Vec<str> = p_split(member, 47u8)
+    let si: u64 = 0u64
+    while si < segs.len() {
+        if segs[si] == ".." { return false }
+        si = si + 1u64
+    }
+    true
+}
+
+pub fn pkg_has_dot_segment(rel: str) -> bool {
+    let segs: Vec<str> = p_split(rel, 47u8)
+    let i: u64 = 0u64
+    while i < segs.len() {
+        if segs[i].len() > 0u64 && segs[i].byte(0u64) == 46u8 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn pkg_member_matches(member: str, rel_dir: str) -> bool {
+    if p_ends_with(member, "/**") {
+        let base: str = p_path_norm_posix(p_sub(member, 0u64, member.len() - 3u64))
+        if base.len() == 0u64 || base == "." {
+            return rel_dir.len() > 0u64 && !(rel_dir == ".") && !pkg_has_dot_segment(rel_dir)
+        }
+        let pref: str = "${base}/"
+        if !p_starts_with(rel_dir, pref) { return false }
+        let rest: str = p_sub(rel_dir, pref.len(), rel_dir.len())
+        return rest.len() > 0u64 && !pkg_has_dot_segment(rest)
+    }
+    if member == "**" {
+        return rel_dir.len() > 0u64 && !(rel_dir == ".") && !pkg_has_dot_segment(rel_dir)
+    }
+    if p_ends_with(member, "/*") {
+        let base: str = p_path_norm_posix(p_sub(member, 0u64, member.len() - 2u64))
+        if base.len() == 0u64 || base == "." {
+            return rel_dir.len() > 0u64 && !p_contains(rel_dir, "/") && rel_dir.byte(0u64) != 46u8
+        }
+        let pref: str = "${base}/"
+        if !p_starts_with(rel_dir, pref) { return false }
+        let rest: str = p_sub(rel_dir, pref.len(), rel_dir.len())
+        return rest.len() > 0u64 && !p_contains(rest, "/") && rest.byte(0u64) != 46u8
+    }
+    if member == "*" {
+        return rel_dir.len() > 0u64 && !p_contains(rel_dir, "/") && rel_dir.byte(0u64) != 46u8
+    }
+    let norm: str = p_path_norm_posix(member)
+    let want: str = if norm.len() == 0u64 { "." } else { norm }
+    want == rel_dir
+}
+
+// ── SemVer 2.0 parsing & compatibility ───────────────────────────────────────────────────────
+pub struct Semver {
+    pub ok: bool,
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<str>,
+}
+
+priv fn parse_u64_no_lz(s: str, mut ok: bool) -> u64 {
+    if s.len() == 0u64 { ok = false; return 0u64 }
+    if s.len() > 1u64 && s.byte(0u64) == 48u8 { ok = false; return 0u64 }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { ok = false; return 0u64 }
+        let d: u64 = (b - 48u8).to_u64()
+        if v > (18446744073709551615u64 - d) / 10u64 { ok = false; return 0u64 }
+        v = v * 10u64 + d
+        i = i + 1u64
+    }
+    v
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !p_is_digit(s.byte(i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn pre_ident_ok(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let all_d: bool = true
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        let d: bool = p_is_digit(b)
+        if !d && !p_is_alpha(b) && b != 45u8 { return false }
+        if !d { all_d = false }
+        i = i + 1u64
+    }
+    !(all_d && s.len() > 1u64 && s.byte(0u64) == 48u8)
+}
+
+pub fn lock_semver(text: str) -> Semver {
+    let empty_pre: Vec<str> = Vec.new<str>()
+    let dash: u64 = p_find_byte(text, 0u64, 45u8)
+    let core: str = text
+    let pre: Vec<str> = Vec.new<str>()
+    if dash < text.len() {
+        if dash + 1u64 >= text.len() { return Semver { ok: false, major: 0u64, minor: 0u64, patch: 0u64, pre: empty_pre } }
+        core = p_sub(text, 0u64, dash)
+        let raw_pre: Vec<str> = p_split(p_sub(text, dash + 1u64, text.len()), 46u8)
+        let pi: u64 = 0u64
+        while pi < raw_pre.len() {
+            if !pre_ident_ok(raw_pre[pi]) { return Semver { ok: false, major: 0u64, minor: 0u64, patch: 0u64, pre: empty_pre } }
+            pre.push(raw_pre[pi])
+            pi = pi + 1u64
+        }
+    }
+    let parts: Vec<str> = p_split(core, 46u8)
+    if parts.len() != 3u64 { return Semver { ok: false, major: 0u64, minor: 0u64, patch: 0u64, pre: empty_pre } }
+    let ok: bool = true
+    let maj: u64 = parse_u64_no_lz(parts[0u64], mut ok)
+    let min: u64 = parse_u64_no_lz(parts[1u64], mut ok)
+    let pat: u64 = parse_u64_no_lz(parts[2u64], mut ok)
+    if !ok { return Semver { ok: false, major: 0u64, minor: 0u64, patch: 0u64, pre: empty_pre } }
+    Semver { ok: true, major: maj, minor: min, patch: pat, pre: pre }
+}
+
+pub fn lock_later(a: Semver, b: Semver) -> bool {
+    if a.major != b.major { return a.major > b.major }
+    if a.minor != b.minor { return a.minor > b.minor }
+    if a.patch != b.patch { return a.patch > b.patch }
+    let al: u64 = a.pre.len()
+    let bl: u64 = b.pre.len()
+    if al == 0u64 && bl == 0u64 { return false }
+    if al == 0u64 { return true }
+    if bl == 0u64 { return false }
+    let sh: u64 = if al < bl { al } else { bl }
+    let i: u64 = 0u64
+    while i < sh {
+        let ia: str = a.pre[i]
+        let ib: str = b.pre[i]
+        if !(ia == ib) {
+            let na: bool = is_all_digits(ia)
+            let nb: bool = is_all_digits(ib)
+            if na && nb {
+                if ia.len() != ib.len() { return ia.len() > ib.len() }
+                return p_str_gt(ia, ib)
+            }
+            if na != nb { return !na }
+            return p_str_gt(ia, ib)
+        }
+        i = i + 1u64
+    }
+    al > bl
+}
+
+pub fn lock_semver_compat(a: Semver, b: Semver) -> bool {
+    if a.major != b.major { return false }
+    if a.major == 0u64 && a.minor != b.minor { return false }
+    if a.major == 0u64 && a.minor == 0u64 && a.patch != b.patch { return false }
+    true
+}
+
+pub fn lock_version_satisfies_floor(floor: str, actual: str) -> bool {
+    if actual.len() == 0u64 { return false }
+    let w: Semver = lock_semver(floor)
+    let g: Semver = lock_semver(actual)
+    if !w.ok || !g.ok { return false }
+    if lock_later(w, g) { return false }
+    lock_semver_compat(w, g)
+}

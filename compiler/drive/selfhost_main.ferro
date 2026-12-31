@@ -11,6 +11,7 @@ pub fn print_help() {
     std.sys.Stdio.write_out("  test [--json] <path> [-k <filter>]        Compile and execute embedded test blocks\n")
     std.sys.Stdio.write_out("  fmt [--check] <file.ferro>                Verify/format .ferro/.blood source\n")
     std.sys.Stdio.write_out("  new <dir> [--name <pkg>]                  Create a new Ferro package\n")
+    std.sys.Stdio.write_out("  pkg <add|remove|update|lock|fetch|why|info> Manage zero-registry GitHub packages\n")
     std.sys.Stdio.write_out("  ratchet [--metric]                        Differential parity, <=50% LOC & speed gate\n")
     std.sys.Stdio.write_out("  real-app-ratchet [--metric]               24-check unmodified easyracer + llm-gateway parity gate\n")
     std.sys.Stdio.write_out("  loc                                       Measure pure-Ferro & bootstrap LOC\n")
@@ -34,6 +35,40 @@ pub fn parse_target_arg(t: str) -> i32 {
     if t == "wasm32" || t == "wasm32-unknown-unknown" { return TGT_WASM32.to_i32() }
     if t == "windows-x86_64" || t == "x86_64-pc-windows-msvc" { return TGT_WIN_X64.to_i32() }
     -1i32
+}
+
+pub fn sh_quote_arg(s: str) -> str {
+    let out: str = "'"
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 39u8 { out.push("'\\''") } else { out.push_byte(b) }
+        i = i + 1u64
+    }
+    out.push("'")
+    out
+}
+
+pub fn resolve_ferro_pkg_bin(self_argv0: str) -> str {
+    let helper: str = std.sys.Env.var("FERRO_PKG_BIN")
+    if helper.len() > 0u64 { return helper }
+    let sib: str = path_join(path_dirname(self_argv0), "ferro-pkg")
+    if std.sys.Fs.exists(sib) { return sib }
+    "ferro-pkg"
+}
+
+pub fn check_frozen_if_needed(self_argv0: str, target: str, offline: bool, frozen: bool) -> bool {
+    if !frozen { return true }
+    let dir: str = if std.sys.Fs.is_dir(target) { target } else { path_dirname(target) }
+    let helper: str = resolve_ferro_pkg_bin(self_argv0)
+    let cmd: str = "cd "
+    cmd.push(sh_quote_arg(dir))
+    cmd.push(" && ")
+    cmd.push(sh_quote_arg(helper))
+    cmd.push(" fetch --frozen")
+    if offline { cmd.push(" --offline") }
+    let rc: i32 = std.sys.Process.exec_sh(cmd)
+    rc == 0i32
 }
 
 pub fn main() -> u8 {
@@ -78,9 +113,22 @@ pub fn main() -> u8 {
         if argc >= 5u64 && std.sys.Env.raw_arg(3u64) == "--name" { pkg = std.sys.Env.raw_arg(4u64) }
         return cmd_new(dir, pkg)
     }
+    if cmd == "pkg" {
+        let helper: str = resolve_ferro_pkg_bin(std.sys.Env.raw_arg(0u64))
+        let qcmd: str = sh_quote_arg(helper)
+        let pi: u64 = 2u64
+        while pi < argc {
+            qcmd.push(" ")
+            qcmd.push(sh_quote_arg(std.sys.Env.raw_arg(pi)))
+            pi = pi + 1u64
+        }
+        return std.sys.Process.exec_sh(qcmd).to_u8()
+    }
     if cmd == "check" {
         let target: str = "."
         let json_mode: bool = false
+        let offline_mode: bool = false
+        let frozen_mode: bool = false
         let tgt_id: u8 = detect_host_target()
         let plugger_p: str = ""
         let i: u64 = 2u64
@@ -88,6 +136,12 @@ pub fn main() -> u8 {
             let a: str = std.sys.Env.raw_arg(i)
             if a == "--json" {
                 json_mode = true
+                i = i + 1u64
+            } else if a == "--offline" {
+                offline_mode = true
+                i = i + 1u64
+            } else if a == "--frozen" {
+                frozen_mode = true
                 i = i + 1u64
             } else if a == "--target" && i + 1u64 < argc {
                 let ts: str = std.sys.Env.raw_arg(i + 1u64)
@@ -112,6 +166,7 @@ pub fn main() -> u8 {
                 i = i + 1u64
             }
         }
+        if !check_frozen_if_needed(std.sys.Env.raw_arg(0u64), target, offline_mode, frozen_mode) { return 1u8 }
         return cmd_check(target, json_mode, tgt_id, plugger_p)
     }
     if cmd == "build" {
@@ -121,6 +176,8 @@ pub fn main() -> u8 {
         let tgt_id: u8 = detect_host_target()
         let plugger_p: str = ""
         let json_mode: bool = false
+        let offline_mode: bool = false
+        let frozen_mode: bool = false
         let i: u64 = 2u64
         while i < argc {
             let a: str = std.sys.Env.raw_arg(i)
@@ -157,6 +214,12 @@ pub fn main() -> u8 {
             } else if a == "--json" {
                 json_mode = true
                 i = i + 1u64
+            } else if a == "--offline" {
+                offline_mode = true
+                i = i + 1u64
+            } else if a == "--frozen" {
+                frozen_mode = true
+                i = i + 1u64
             } else if a == "--release" || a == "--dev" {
                 i = i + 1u64
             } else {
@@ -164,6 +227,7 @@ pub fn main() -> u8 {
                 i = i + 1u64
             }
         }
+        if !check_frozen_if_needed(std.sys.Env.raw_arg(0u64), target, offline_mode, frozen_mode) { return 1u8 }
         return cmd_build(target, out_path, emit_ll, false, "", tgt_id, json_mode, plugger_p)
     }
     if cmd == "run" {
