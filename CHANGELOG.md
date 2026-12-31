@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.5.1] — 2026-12-31
+
+### Fixed
+
+- **Workspace `seen_dirs` relative/absolute deduplication (`#25`):**
+  - Canonicalized all 4 `seen_dirs` sites in `compiler/drive/selfhost_lex.ferro` with `norm_path_simple(abs_path_from_cwd(...))` so running `ferro test .` or `ferro check .` at a multi-member `workspace.ferro` root no longer double-loads sibling dependencies (fixing duplicate `ferro_user_main` definitions on `Helms-AI/ferro-web`).
+  - Added regression test `c22_07_workspace_relative_dot_dedups_seen_dirs` in `tests/real_app_parity/c22_pkg_system.ferro`.
+  - Bumped version strings across `VERSION`, compiler/`ferro-pkg` banners, `ferro_version()`, `pkg/otel`, plugin manifests, `README.md`, and parity tests (`c20`, `c22`) to `0.5.1`.
+
+---
+
 ## [0.5.0] — 2026-12-31
 
 ### Added
