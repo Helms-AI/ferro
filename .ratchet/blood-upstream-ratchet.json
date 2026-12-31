@@ -1,0 +1,973 @@
+{
+  "schemaVersion": "blood-upstream-ratchet@1",
+  "generatedAt": "2026-12-31T10:45:00Z",
+  "ratchetMode": "monotonic-wave-parity",
+  "activeWave": 0,
+  "openDependencies": [],
+  "summary": {
+    "total_in_scope": 38,
+    "verified_or_superset": 7,
+    "partial": 0,
+    "missing": 31,
+    "explicitly_excluded": 4,
+    "parity_percent_floor": 18.4,
+    "target_parity_percent": 100.0
+  },
+  "repos": {
+    "blood": {
+      "upstream": "anomalyco/blood",
+      "upstream_branch": "dev",
+      "mirror": "Helms-AI/blood",
+      "mirror_branch": "dev",
+      "target_repo": "Helms-AI/ferro",
+      "target_branch": "develop",
+      "target_path": ".",
+      "license": "MIT",
+      "clean_room_only": false,
+      "security_hardening_required": false,
+      "mirror_sha": "7f31da17b82afb564ce5af3441dab57e642e4d9d",
+      "last_analyzed_sha": "7f31da17b82afb564ce5af3441dab57e642e4d9d",
+      "last_integrated_sha": "6abc15715459a620adc96f45ad45eba83211779d",
+      "delta_commits": 1871,
+      "initial_import": false,
+      "notes": "Partial cherry-picks of v0.0.26-v0.0.28 in PRs #4-#6; PRs #9/#11/#12/#13 (v0.4.2 ferro-pkg + workspace roots) merged and back-merged to develop via PR #14; 701 post-v0.0.28 commits analyzed through 7f31da17b82a."
+    },
+    "blood-web": {
+      "upstream": "anomalyco/blood-web",
+      "upstream_branch": "dev",
+      "mirror": "Helms-AI/blood-web",
+      "mirror_branch": "dev",
+      "target_repo": "Helms-AI/ferro-web",
+      "target_branch": "develop",
+      "target_path": "pkg/framework.*",
+      "license": "MIT",
+      "clean_room_only": false,
+      "security_hardening_required": true,
+      "mirror_sha": "d911f71ef4308dad524a250ea89bcdeea77603f5",
+      "last_analyzed_sha": "d911f71ef4308dad524a250ea89bcdeea77603f5",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "Coexists with existing pkg/connectors.* OAuth 2.1/MCP broker monorepo; excludes legacy examples/blood-lang snapshot."
+    },
+    "blood-p2p": {
+      "upstream": "anomalyco/blood-p2p",
+      "upstream_branch": "dev",
+      "mirror": "Helms-AI/blood-p2p",
+      "mirror_branch": "dev",
+      "target_repo": "Helms-AI/ferro-net",
+      "target_branch": "develop",
+      "target_path": "pkg/p2p*",
+      "license": "MIT",
+      "clean_room_only": false,
+      "security_hardening_required": true,
+      "mirror_sha": "42208d502f3561cc0ec2c1cce0a30532cef41590",
+      "last_analyzed_sha": "42208d502f3561cc0ec2c1cce0a30532cef41590",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "Pure-Ferro ICE/STUN/TURN/DTLS/SCTP/relay/pairing transport; must ban silent crypto.Unaudited fallback."
+    },
+    "thorn": {
+      "upstream": "anomalyco/thorn",
+      "upstream_branch": "dev",
+      "mirror": "Helms-AI/thorn",
+      "mirror_branch": "dev",
+      "target_repo": "Helms-AI/rivet",
+      "target_branch": "develop",
+      "target_path": "pkg/rivet*",
+      "license": "NONE",
+      "clean_room_only": true,
+      "security_hardening_required": true,
+      "mirror_sha": "495057a4337ec8c5060f48488cee2eac86d5a32b",
+      "last_analyzed_sha": "495057a4337ec8c5060f48488cee2eac86d5a32b",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "Upstream reports license=NONE; strictly clean-room spec-only implementation reusing @ferro/js-runtime@1 (zero copied upstream source)."
+    },
+    "blood-benchmarks": {
+      "upstream": "anomalyco/blood-benchmarks",
+      "upstream_branch": "main",
+      "mirror": "Helms-AI/blood-benchmarks",
+      "mirror_branch": "main",
+      "target_repo": "Helms-AI/ferro-benchmarks",
+      "target_branch": "develop",
+      "target_path": "pkg/bench*",
+      "license": "MIT",
+      "clean_room_only": false,
+      "security_hardening_required": false,
+      "mirror_sha": "17d6787d6efe403fbbbd707da2915a4df7327fe7",
+      "last_analyzed_sha": "17d6787d6efe403fbbbd707da2915a4df7327fe7",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "41-suite reproducible benchmark harness (bbench.v1 contract); ignore upstream site/ showcase noise."
+    },
+    "casket": {
+      "upstream": "anomalyco/casket",
+      "upstream_branch": "dev",
+      "mirror": "Helms-AI/casket",
+      "mirror_branch": "dev",
+      "target_repo": "Helms-AI/ferro-sys",
+      "target_branch": "develop",
+      "target_path": "pkg/sandbox*",
+      "license": "NONE",
+      "clean_room_only": true,
+      "security_hardening_required": true,
+      "mirror_sha": "5c27b97f980427ec01ec124ba0d02a4ac550ba6f",
+      "last_analyzed_sha": "5c27b97f980427ec01ec124ba0d02a4ac550ba6f",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "Upstream reports license=NONE and warns prototype is NOT a security boundary for hostile programs; strictly clean-room, fail-closed hardened redesign required."
+    },
+    "bpack": {
+      "upstream": "anomalyco/bpack",
+      "upstream_branch": "main",
+      "mirror": "Helms-AI/bpack",
+      "mirror_branch": "main",
+      "target_repo": "Helms-AI/ferro-sys",
+      "target_branch": "develop",
+      "target_path": "pkg/oci*",
+      "license": "MIT",
+      "clean_room_only": false,
+      "security_hardening_required": true,
+      "mirror_sha": "1b916d47e8befbac98a46b037a7fa7971597f119",
+      "last_analyzed_sha": "1b916d47e8befbac98a46b037a7fa7971597f119",
+      "last_integrated_sha": null,
+      "delta_commits": null,
+      "initial_import": true,
+      "notes": "Daemonless OCI image builder (lib/oci caps: []); enforce digest-pinned layers and path-traversal defenses."
+    }
+  },
+  "org_classifications": {
+    "tracked": [
+      "blood",
+      "blood-web",
+      "blood-p2p",
+      "thorn",
+      "blood-benchmarks",
+      "casket",
+      "bpack"
+    ],
+    "ignored_app": [
+      "switchblade",
+      "bloodshot",
+      "bleed",
+      "crypt",
+      "blood-watch",
+      "blood-discord-bot"
+    ],
+    "ignored_non_blood": [
+      "opencode",
+      "rune",
+      "tear",
+      "isocast",
+      "darkline",
+      "hex",
+      "psychoscript",
+      "baku",
+      "browse",
+      "nightmail",
+      "spaceman",
+      "models.dev",
+      "wrath",
+      "radiant",
+      "thermite",
+      "witness",
+      "openmono",
+      "homebrew-tap"
+    ],
+    "pending_review": [
+      "tree-sitter-blood",
+      "blood-textmate",
+      "awslc",
+      "thorn-packages"
+    ]
+  },
+  "waves": [
+    {
+      "wave": 1,
+      "target_repo": "Helms-AI/ferro",
+      "title": "Core Ownership, Package System & Capability Semantics",
+      "depends_on": [
+        0
+      ],
+      "tracks": [
+        "track-a: Grant.source verification + Ffi.archives SHA-256 & --frozen/--offline enforcement",
+        "track-b: Box<T: ?Discard> + Box.into_inner + repeat-fill T: Clone",
+        "track-c: Default service params + BirOp.Fork + fork layer & std.ffi checks"
+      ]
+    },
+    {
+      "wave": 2,
+      "target_repo": "Helms-AI/ferro",
+      "title": "std/ Math Fast Paths, SIMD/Bit Intrinsics & Test Ergonomics",
+      "depends_on": [
+        1
+      ],
+      "tracks": [
+        "track-a: std/math FMA-free fast paths + single-NaN ord",
+        "track-b: std/simd + std/bits intrinsics w/ scalar fallbacks",
+        "track-c: std/test wait_until + std/compress zstd scratch API"
+      ]
+    },
+    {
+      "wave": 3,
+      "target_repo": "Helms-AI/ferro",
+      "title": "Compiler Perf, LLVM Codegen, WASM Hardening & Targets",
+      "depends_on": [
+        2
+      ],
+      "tracks": [
+        "track-a: LLVM bulk init, const handles, scalar SIMD mask, -Oz helpers",
+        "track-b: Scoped pkg test runs + memoized DAG + RSS buffer shrink",
+        "track-c: WASM post-trap retire + Darwin ObjC guard + android-arm64 staticlib"
+      ]
+    },
+    {
+      "wave": 4,
+      "target_repo": "Helms-AI/ferro",
+      "title": "Data, Storage, gRPC, Regex & Compression Packages",
+      "depends_on": [
+        3
+      ],
+      "tracks": [
+        "track-a: pkg/bsqlite OpenBytes + ChaCha20 RNG + FTS5",
+        "track-b: pkg/parquet streaming writer",
+        "track-c: pkg/grpc compression/Web/64KiB status cap",
+        "track-d: pkg/regex max_ops + pkg/xz CLMUL/Delta/BCJ"
+      ]
+    },
+    {
+      "wave": 5,
+      "target_repo": "Helms-AI/ferro",
+      "title": "AWS-LC Crypto/TLS Contract, OTel/MCP/S3 & New Packages",
+      "depends_on": [
+        4
+      ],
+      "tracks": [
+        "track-a: pkg/crypto + pkg/tls AWS-LC/Argon2/ECDSA trait adapter",
+        "track-b: pkg/otel + pkg/mcp + pkg/s3/sigv4",
+        "track-c: pkg/text/font + pkg/bibtex + pkg/epub"
+      ]
+    },
+    {
+      "wave": 6,
+      "target_repo": "Helms-AI/ferro-web",
+      "title": "Unified Web Framework Parity (pkg/framework.*)",
+      "depends_on": [
+        5
+      ],
+      "tracks": [
+        "track-a: pkg/framework.sync + sync.sql",
+        "track-b: pkg/framework SSG/SSR/streaming/islands/live/SPA",
+        "track-c: pkg/framework.auth/http/dev/build wired to pkg/connectors.oauth"
+      ]
+    },
+    {
+      "wave": 7,
+      "target_repo": "Helms-AI/ferro-net",
+      "title": "P2P Transport Parity (Hardened, No Unaudited Crypto)",
+      "depends_on": [
+        5
+      ],
+      "tracks": [
+        "track-a: pkg/p2p.core/stun/ice + SSRF guards",
+        "track-b: pkg/p2p.dtls/sctp (audited crypto only)",
+        "track-c: pkg/p2p.relay/conn/pair/verify"
+      ]
+    },
+    {
+      "wave": 8,
+      "target_repo": "Helms-AI/rivet",
+      "title": "Rivet Clean-Room Package Manager & Build System",
+      "depends_on": [
+        5
+      ],
+      "tracks": [
+        "track-a: pkg/rivet.model/lock/store (SHA-256 clean-room)",
+        "track-b: pkg/rivet.recipe via @ferro/js-runtime@1",
+        "track-c: pkg/rivet.cli --json"
+      ]
+    },
+    {
+      "wave": 9,
+      "target_repo": "Helms-AI/ferro-sys",
+      "title": "Hardened Build Sandbox (sys.sandbox) & OCI Builder (sys.oci)",
+      "depends_on": [
+        5
+      ],
+      "tracks": [
+        "track-a: pkg/sandbox clean-room fail-closed isolation",
+        "track-b: pkg/oci daemonless caps:[] builder"
+      ]
+    },
+    {
+      "wave": 10,
+      "target_repo": "Helms-AI/ferro-benchmarks",
+      "title": "Reproducible Benchmarks & 100% Ecosystem Conformance Lock",
+      "depends_on": [
+        6,
+        7,
+        8,
+        9
+      ],
+      "tracks": [
+        "track-a: pkg/bench.driver (bbench.v1)",
+        "track-b: pkg/bench.suites (41 zero-unsafe suites)",
+        "track-c: pkg/bench.conformance (100% parity lock)"
+      ]
+    }
+  ],
+  "parity_items": [
+    {
+      "id": "ferro-selfhost-fixed-point",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/drive/",
+      "title": "0-byte 3-stage self-hosting pure-Ferro compiler (379 KB binary, 1.4s cold self-build)",
+      "upstream_refs": [
+        "v0.2.0",
+        "v0.3.0"
+      ],
+      "gate": "FERRO_SUPERSET_KEEP",
+      "status": "ferro_superset",
+      "wave": 0,
+      "security_memory_perf_notes": "121x smaller compiler binary than Blood 0.0.25 (379 KB vs 46 MB); cmp -s stage2.ll stage3.ll == 0 bytes; zero Rust/C bootstrap files."
+    },
+    {
+      "id": "ferro-zero-vtable-generics",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/drive/",
+      "title": "Monomorphized zero-vtable generics, traits, and O(1) compiler overhaul",
+      "upstream_refs": [
+        "Helms-AI/ferro#8"
+      ],
+      "gate": "FERRO_SUPERSET_KEEP",
+      "status": "ferro_superset",
+      "wave": 0,
+      "security_memory_perf_notes": "Static dispatch with zero runtime vtable indirection; preserves Mach-O page budget and mono_cache correctness."
+    },
+    {
+      "id": "ferro-real-app-parity",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "tests/real_app_parity/",
+      "title": "24/24 real-app parity on unmodified llm-gateway and 17-file easyracer",
+      "upstream_refs": [
+        "ferro-real-app-parity.json"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "parity_verified",
+      "wave": 0,
+      "security_memory_perf_notes": "ferro real-app-ratchet --metric == 0; 1,024-stream loopback faster and ~21x smaller binary than Blood 0.0.25."
+    },
+    {
+      "id": "ferro-std-module-coverage",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "std/",
+      "title": "Complete 67/67 std/ module parity plus Ferro prelude",
+      "upstream_refs": [
+        "std/*"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "parity_verified",
+      "wave": 0,
+      "security_memory_perf_notes": "Zero missing top-level std/ modules vs Helms-AI/blood dev; 0 .blood files."
+    },
+    {
+      "id": "ferro-v026-v028-cherrypicks",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/tls,pkg/http,std/",
+      "title": "Prior v0.0.26-v0.0.28 cherry-picks (TLS CA guard, tls.Disabled, dotfile/redirect guards, math, mime, cli, core)",
+      "upstream_refs": [
+        "Helms-AI/ferro#4",
+        "Helms-AI/ferro#5",
+        "Helms-AI/ferro#6"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "parity_verified",
+      "wave": 0,
+      "security_memory_perf_notes": "Strips auth headers on cross-origin redirects; 404 on dotfiles by default; overflow-safe i64 range helpers."
+    },
+    {
+      "id": "ferro-web-connectors",
+      "source_repo": "blood-web",
+      "target_repo": "Helms-AI/ferro-web",
+      "target_path": "pkg/connectors.*",
+      "title": "Externalized OAuth 2.1 / MCP connectors, broker, and ZeroizingBuffer",
+      "upstream_refs": [
+        "Helms-AI/ferro-web@fea94d91"
+      ],
+      "gate": "FERRO_SUPERSET_KEEP",
+      "status": "ferro_superset",
+      "wave": 0,
+      "security_memory_perf_notes": "Opaque account_handle_id boundary, flock-guarded refresh.lock, ZeroizingBuffer scrub-on-drop, secret redaction."
+    },
+    {
+      "id": "ferro-pkg-system-pr9",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/pkg/,compiler/drive/selfhost_caps.ferro",
+      "title": "Zero-registry GitHub package system & compile-time caps/grants (open PR #9)",
+      "upstream_refs": [
+        "Helms-AI/ferro#9",
+        "Helms-AI/ferro#12",
+        "Helms-AI/ferro#13",
+        "Helms-AI/ferro#14"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "parity_verified",
+      "wave": 0,
+      "security_memory_perf_notes": "Merged in v0.4.0-v0.4.2 (split ferro-pkg helper, workspace.ferro-only roots, compile-time caps/grants) and back-merged to develop via PR #14."
+    },
+    {
+      "id": "blood-linear-box-into-inner",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "std/mem.ferro,compiler/drive/",
+      "title": "Linear types in Box<T: ?Discard> and Box.into_inner",
+      "upstream_refs": [
+        "anomalyco/blood#10984"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 1,
+      "security_memory_perf_notes": "Move-out frees backing cell cleanly with zero leaks and zero double-free under moved_mask."
+    },
+    {
+      "id": "blood-ownership-repeat-fill-clone",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/own/,compiler/drive/",
+      "title": "Stricter ownership verification (repeat-fill T: Clone, no implicit interior-mutable copy)",
+      "upstream_refs": [
+        "v0.0.27"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 1,
+      "security_memory_perf_notes": "Closes pre-alpha ownership-checker soundness gaps; must add adversarial must_fail tests rejecting alias/UAF patterns."
+    },
+    {
+      "id": "blood-service-default-params-and-fork-layers",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/check/,compiler/drive/",
+      "title": "Default service-op params, BirOp.Fork lowering, fork cleanup rejection, sibling std.Unsafe, std.ffi ptr origin",
+      "upstream_refs": [
+        "#10374",
+        "#11050",
+        "#12323",
+        "#12333"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 1,
+      "security_memory_perf_notes": "Fail-closed on stateful/cleanup-bearing inner fork layers and non-std.ffi raw pointer origins; prevent capability escalation."
+    },
+    {
+      "id": "blood-grant-source-and-ffi-archives",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/pkg/,compiler/drive/selfhost_caps.ferro",
+      "title": "Grant.source (.Ferro/.Git) & SHA-256 pinned Ffi.archives with offline/--frozen enforcement",
+      "upstream_refs": [
+        "#12066",
+        "v0.0.27",
+        "v0.0.28"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 1,
+      "security_memory_perf_notes": "Dependent on PR #9; require exact SHA-256 verification and strict --frozen/--offline fail-closed behavior; allowlist archive URLs."
+    },
+    {
+      "id": "blood-std-math-fma-free-fastpaths",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "std/math.ferro,std/core.ferro",
+      "title": "FMA-free table-driven f64.{expm1,sinh,cosh,tanh}, f32.{pow,erfc} fast paths, single-NaN float ord",
+      "upstream_refs": [
+        "#12237",
+        "#12298",
+        "#11757",
+        "#12130"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 2,
+      "security_memory_perf_notes": "1.74x-13.27x speedup across 15 finite rows and 1,536 B smaller .text; verify NaN/Inf/subnormal parity."
+    },
+    {
+      "id": "blood-std-simd-and-bit-intrinsics",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "std/simd.ferro,std/bits.ferro",
+      "title": "SIMD Q0.15 mul-high, compress/expand_bits, crc32c_raw_u64, boolx.from_bitmask, sat_usmadd, bitcasts",
+      "upstream_refs": [
+        "#13299",
+        "#13350",
+        "#13351",
+        "#13367",
+        "#13368",
+        "#13397"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 2,
+      "security_memory_perf_notes": "Deterministic cross-target scalar fallbacks for wasm32/targets lacking vector instructions; zero UB."
+    },
+    {
+      "id": "blood-std-test-wait-until-and-zstd-scratch",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "std/test.ferro,std/compress.ferro",
+      "title": "std.test.wait_until + richer assertions; zstd scratch-buffer API with optional checksum skip",
+      "upstream_refs": [
+        "#13312",
+        "#11634"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 2,
+      "security_memory_perf_notes": "Keep checksum verification ON by default; caller must explicitly opt out on trusted internal buffers."
+    },
+    {
+      "id": "blood-llvm-bulk-init-and-oz-helpers",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/llvm/,compiler/drive/selfhost_emit.ferro",
+      "title": "Bulk Vec/struct init, read-only string literal const handles, scalar SIMD shift masks, -Oz buffer helpers",
+      "upstream_refs": [
+        "#12030",
+        "#13328",
+        "#13333",
+        "#10408",
+        "#13385"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 3,
+      "security_memory_perf_notes": "Directly preserves Mach-O compiler_kb budget and reduces emitted binary size & zero-copy rodata churn."
+    },
+    {
+      "id": "blood-compiler-memoization-and-pkg-test-scope",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/drive/,compiler/query/,compiler/own/",
+      "title": "Per-package scoped test runs, memoized evidence DAG walks, shrink oversized retained buffers, skip std catalog walk",
+      "upstream_refs": [
+        "#13233",
+        "#13276",
+        "#13307",
+        "#13339",
+        "#13400",
+        "#12427"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 3,
+      "security_memory_perf_notes": "Reduces compiler peak RSS and incremental check/test latency; must preserve 0-byte stage2.ll == stage3.ll."
+    },
+    {
+      "id": "blood-wasm-trap-retire-and-android-staticlib",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "compiler/link/,compiler/drive/",
+      "title": "WASM post-trap instance retirement, Darwin-only ObjC unwind guard, android-arm64 staticlib emission",
+      "upstream_refs": [
+        "v0.0.27",
+        "#12347",
+        "#13301"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 3,
+      "security_memory_perf_notes": "Retiring trapped WASM instances prevents corrupted linear memory reuse; enforce zero cross-OS symbol bleed."
+    },
+    {
+      "id": "blood-pkg-bsqlite-openbytes-fts5",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/bsqlite/,pkg/sql/",
+      "title": "OpenBytes/export_bytes in-memory SQLite, per-conn seeded ChaCha20 RNG, streamed FTS5 & bounded tombstones",
+      "upstream_refs": [
+        "#11390",
+        "#12474",
+        "#11801",
+        "#12177"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 4,
+      "security_memory_perf_notes": "Cap imported DB size and tombstone memory to avoid OOM; validate SQLite header before parsing."
+    },
+    {
+      "id": "blood-pkg-parquet-writer",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/parquet/",
+      "title": "Streaming & in-memory Parquet writer with bounded gzip stored-block fallback",
+      "upstream_refs": [
+        "#11424",
+        "#12232"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 4,
+      "security_memory_perf_notes": "Respect explicit page_cap to keep streaming RSS bounded under large row groups."
+    },
+    {
+      "id": "blood-pkg-grpc-compression-web-status",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/grpc/,pkg/http/",
+      "title": "gRPC deflate/zstd compression, gRPC-Web codecs, typed status details (64 KiB cap)",
+      "upstream_refs": [
+        "#4847",
+        "#4848",
+        "#4849",
+        "#11300"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 4,
+      "security_memory_perf_notes": "Enforce strict decompression bomb ratio + 64 KiB grpc-status-details-bin cap."
+    },
+    {
+      "id": "blood-pkg-regex-and-xz-perf",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/regex/,pkg/xz/",
+      "title": "Regex CompileOptions.max_ops & cost accessors + Matcher.find_end; xz CLMUL CRC-64 & Delta/BCJ filters",
+      "upstream_refs": [
+        "#13236",
+        "#13292",
+        "#13342",
+        "#13246",
+        "#13248"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 4,
+      "security_memory_perf_notes": "max_ops bounds ReDoS / pathological compile complexity; keep scalar fallback for non-CLMUL CPUs."
+    },
+    {
+      "id": "blood-pkg-crypto-tls-awslc-contract",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/crypto/,pkg/tls/",
+      "title": "AWS-LC/Argon2 backend contract (TLS 1.3 client+server BIO, RSA/P-256/P-384 ECDSA, PBKDF2 cap)",
+      "upstream_refs": [
+        "#12067",
+        "#13352"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 5,
+      "security_memory_perf_notes": "Replace unaudited/OpenSSL paths via optional Ffi.archives trait adapter (preserving 379 KB core compiler); keep SAN-only, no IP SNI, CA:TRUE leaf reject, 32-record idle & 864 B KeyUpdate caps, PBKDF2 <= INT_MAX."
+    },
+    {
+      "id": "blood-pkg-otel-mcp-s3-sigv4",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/otel/,pkg/mcp/,pkg/s3/",
+      "title": "OTLP User-Agent & Sampler.from_env, MCP session/oauth metadata helpers, new pkg/s3/sigv4",
+      "upstream_refs": [
+        "#12518",
+        "#13238",
+        "#12316",
+        "#12324",
+        "#13245"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 5,
+      "security_memory_perf_notes": "Constant-time SigV4 comparisons, strict URL/header canonicalization, secret redaction in OTel/MCP logs."
+    },
+    {
+      "id": "blood-pkg-new-text-font-bibtex-epub",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "pkg/text/,pkg/bibtex/,pkg/epub/",
+      "title": "New pure-Ferro packages: pkg/text/font (TTF/OTF), pkg/bibtex, pkg/epub",
+      "upstream_refs": [
+        "#3534",
+        "#11224",
+        "pkg/bibtex",
+        "pkg/epub"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 5,
+      "security_memory_perf_notes": "Bound parser recursion, zip/epub decompression ratios, and font table sizes against malformed inputs."
+    },
+    {
+      "id": "blood-web-sync-and-sql",
+      "source_repo": "blood-web",
+      "target_repo": "Helms-AI/ferro-web",
+      "target_path": "pkg/framework.sync,pkg/framework.sync.sql",
+      "title": "Real-time sync engine & SQL adapter (mirroring blood-web pkg/sync*)",
+      "upstream_refs": [
+        "Helms-AI/blood-web@d911f71e"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 6,
+      "security_memory_perf_notes": "Pure .ferro, zero vtables, strict grant isolation matching existing pkg/connectors.*."
+    },
+    {
+      "id": "blood-web-ssr-ssg-islands-runtime",
+      "source_repo": "blood-web",
+      "target_repo": "Helms-AI/ferro-web",
+      "target_path": "pkg/framework,pkg/framework.slots,pkg/framework.ui,pkg/framework.runtime",
+      "title": "Unified web framework core (SSG, SSR, streaming, islands, live, SPA)",
+      "upstream_refs": [
+        "Helms-AI/blood-web@d911f71e"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 6,
+      "security_memory_perf_notes": "Auto-escape HTML/attribute contexts by default; minimize JS payload (keep zero user-JS authoring); bound SSR streaming memory."
+    },
+    {
+      "id": "blood-web-auth-http-build",
+      "source_repo": "blood-web",
+      "target_repo": "Helms-AI/ferro-web",
+      "target_path": "pkg/framework.auth,pkg/framework.http,pkg/framework.dev,pkg/framework.build",
+      "title": "Web auth, HTTP adapter, dev & build tooling integrated with pkg/connectors.oauth",
+      "upstream_refs": [
+        "Helms-AI/blood-web@d911f71e"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 6,
+      "security_memory_perf_notes": "Reuse pkg/connectors.oauth ZeroizingBuffer & PKCE/CSRF guards; zero raw tokens in UI or logs."
+    },
+    {
+      "id": "blood-p2p-core-stun-ice",
+      "source_repo": "blood-p2p",
+      "target_repo": "Helms-AI/ferro-net",
+      "target_path": "pkg/p2p.core,pkg/p2p.stun,pkg/p2p.ice",
+      "title": "RFC 7983 demux, SSRF-guarded IPv4/IPv6, STUN/TURN (RFC 5389/8656), dual-stack ICE & SDP",
+      "upstream_refs": [
+        "Helms-AI/blood-p2p@42208d50"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 7,
+      "security_memory_perf_notes": "Block private/loopback/::ffff: SSRF targets, enforce 3x TURN anti-amplification, generation-stamped IDs."
+    },
+    {
+      "id": "blood-p2p-dtls-sctp-audited-crypto",
+      "source_repo": "blood-p2p",
+      "target_repo": "Helms-AI/ferro-net",
+      "target_path": "pkg/p2p.dtls,pkg/p2p.sctp",
+      "title": "RFC 6347 DTLS 1.2 (AES-GCM/ChaCha20) & RFC 9260 SCTP + DCEP 60 KiB chunker",
+      "upstream_refs": [
+        "Helms-AI/blood-p2p@42208d50"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 7,
+      "security_memory_perf_notes": "Reject silent crypto.Unaudited fallback (even on wasm32 unless explicitly marked test-only unsafe flag); enforce stateless HVR cookie & 64-bit replay window."
+    },
+    {
+      "id": "blood-p2p-relay-conn-pair-verify",
+      "source_repo": "blood-p2p",
+      "target_repo": "Helms-AI/ferro-net",
+      "target_path": "pkg/p2p.relay,pkg/p2p.conn,pkg/p2p.pair,pkg/p2p.verify",
+      "title": "Signaling relay, Link.Carrier seamless direct upgrade, Argon2id+SPAKE2 pairing, NAT simulator/model check",
+      "upstream_refs": [
+        "Helms-AI/blood-p2p@42208d50"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 7,
+      "security_memory_perf_notes": "Single-guess claim-before-answer SPAKE2 anti-brute-force; forward-secret ephemeral X25519+Ed25519 relay framing; exhaustive BFS & NAT matrix tests."
+    },
+    {
+      "id": "thorn-cleanroom-model-lock-store",
+      "source_repo": "thorn",
+      "target_repo": "Helms-AI/rivet",
+      "target_path": "pkg/rivet.model,pkg/rivet.lock,pkg/rivet.store",
+      "title": "Clean-room immutable versioned package store, lockfile & SHA-256 fetcher",
+      "upstream_refs": [
+        "Helms-AI/thorn@495057a4"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 8,
+      "security_memory_perf_notes": "Upstream license=NONE: strictly clean-room spec-only (zero copied code). Require SHA-256 digest pinning and safe atomic extraction (no symlink/traversal escape)."
+    },
+    {
+      "id": "thorn-cleanroom-recipe-engine",
+      "source_repo": "thorn",
+      "target_repo": "Helms-AI/rivet",
+      "target_path": "pkg/rivet.recipe",
+      "title": "Capability-sandboxed JS recipe execution engine via @ferro/js-runtime@1",
+      "upstream_refs": [
+        "Helms-AI/thorn@495057a4"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 8,
+      "security_memory_perf_notes": "Confine recipes behind @ferro/js-runtime@1 capabilities (no ambient fs/net/env escape); zero vtables."
+    },
+    {
+      "id": "thorn-cleanroom-cli-json",
+      "source_repo": "thorn",
+      "target_repo": "Helms-AI/rivet",
+      "target_path": "pkg/rivet.cli",
+      "title": "Typed package API & rivet CLI (run/install/update/search) with schema_version: 1 --json",
+      "upstream_refs": [
+        "Helms-AI/thorn@495057a4"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 8,
+      "security_memory_perf_notes": "Deterministic JSON diagnostics; clean-room pure Ferro."
+    },
+    {
+      "id": "casket-hardened-build-sandbox",
+      "source_repo": "casket",
+      "target_repo": "Helms-AI/ferro-sys",
+      "target_path": "pkg/sandbox/",
+      "title": "Clean-room hardened native build isolation (fail-closed successor to casket)",
+      "upstream_refs": [
+        "Helms-AI/casket@5c27b97f"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 9,
+      "security_memory_perf_notes": "Upstream license=NONE & explicitly warns it is NOT a hostile security boundary. Clean-room redesign with fail-closed OS isolation (user/mount/net namespaces on Linux, Seatbelt/sandbox_init on macOS), sanitized env, null stdin, no-replace rename."
+    },
+    {
+      "id": "bpack-daemonless-oci-builder",
+      "source_repo": "bpack",
+      "target_repo": "Helms-AI/ferro-sys",
+      "target_path": "pkg/oci/",
+      "title": "Daemonless pure-Ferro OCI image builder (zero-cap library + Dockerfile subset)",
+      "upstream_refs": [
+        "Helms-AI/bpack@1b916d47"
+      ],
+      "gate": "ADAPT_AND_HARDEN",
+      "status": "missing",
+      "wave": 9,
+      "security_memory_perf_notes": "MIT upstream; keep core pkg/oci at caps: [] with digest-pinned layers and tar-slip path traversal rejection."
+    },
+    {
+      "id": "blood-benchmarks-driver-v1",
+      "source_repo": "blood-benchmarks",
+      "target_repo": "Helms-AI/ferro-benchmarks",
+      "target_path": "pkg/bench.driver",
+      "title": "Reproducible bbench.v1-compatible harness (ABBA/random, >=10 runs, max_load gate, parity check)",
+      "upstream_refs": [
+        "Helms-AI/blood-benchmarks@17d6787d"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 10,
+      "security_memory_perf_notes": "Verify stdout parity before timing; report NOISY rows and host/compiler SHA honestly."
+    },
+    {
+      "id": "blood-benchmarks-41-suites-zero-unsafe",
+      "source_repo": "blood-benchmarks",
+      "target_repo": "Helms-AI/ferro-benchmarks",
+      "target_path": "pkg/bench.suites",
+      "title": "Port 41 zero-unsafe benchmark suites (Ferro vs Blood, Rust, C, C++, Go, Zig)",
+      "upstream_refs": [
+        "Helms-AI/blood-benchmarks@17d6787d"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 10,
+      "security_memory_perf_notes": "Skip upstream site/ showcase HTML noise; keep receipts reproducible under results/."
+    },
+    {
+      "id": "ecosystem-100pct-conformance-lock",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro-benchmarks",
+      "target_path": "pkg/bench.conformance",
+      "title": "End-to-end 100% ecosystem parity lock & performance regression scoreboard",
+      "upstream_refs": [
+        "Wave 1-9 completion"
+      ],
+      "gate": "SAFE_DIRECT_PARITY",
+      "status": "missing",
+      "wave": 10,
+      "security_memory_perf_notes": "Final gate confirming zero remaining missing/partial items across all 7 tracked upstream forks."
+    },
+    {
+      "id": "excl-blood-openssl-removed",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "N/A",
+      "title": "Legacy pkg/crypto/openssl and pkg/tls/openssl backends",
+      "upstream_refs": [
+        "#12067",
+        "v0.0.28"
+      ],
+      "gate": "REJECT_UNSAFE_OR_OUT_OF_SCOPE",
+      "status": "explicitly_excluded",
+      "wave": null,
+      "security_memory_perf_notes": "Removed upstream in Blood v0.0.28 (Linux-only OpenSSL 3); replaced by AWS-LC trait adapter in Wave 5."
+    },
+    {
+      "id": "excl-blood-ui-chrome-segregation",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro-ui",
+      "target_path": "N/A",
+      "title": "pkg/ui iOS/Android chrome, View.editor 2D, and pkg/motion discrete wheel scrolling",
+      "upstream_refs": [
+        "#12326",
+        "#12269",
+        "#12270",
+        "#12447",
+        "#13324",
+        "#13325",
+        "#13326"
+      ],
+      "gate": "REJECT_UNSAFE_OR_OUT_OF_SCOPE",
+      "status": "explicitly_excluded",
+      "wave": null,
+      "security_memory_perf_notes": "Strict repository segregation (AGENTS.md): UI framework/chrome changes belong in Helms-AI/ferro-ui, never Helms-AI/ferro."
+    },
+    {
+      "id": "excl-blood-unaudited-crypto-prod",
+      "source_repo": "blood-p2p",
+      "target_repo": "Helms-AI/ferro-net",
+      "target_path": "N/A",
+      "title": "crypto.Unaudited fallback in production or default wasm32 builds",
+      "upstream_refs": [
+        "Helms-AI/blood-p2p@42208d50"
+      ],
+      "gate": "REJECT_UNSAFE_OR_OUT_OF_SCOPE",
+      "status": "explicitly_excluded",
+      "wave": null,
+      "security_memory_perf_notes": "Violates Ferro security policy: unaudited cryptography must never silently back production transport."
+    },
+    {
+      "id": "excl-upstream-site-marketing",
+      "source_repo": "blood",
+      "target_repo": "Helms-AI/ferro",
+      "target_path": "N/A",
+      "title": "Upstream site/, localized README.*.md, marketing assets, and upstream CI files",
+      "upstream_refs": [
+        "site/",
+        "README.zh*.md",
+        ".github/"
+      ],
+      "gate": "REJECT_UNSAFE_OR_OUT_OF_SCOPE",
+      "status": "explicitly_excluded",
+      "wave": null,
+      "security_memory_perf_notes": "Upstream-only noise; Ferro owns its own website (ferro-website) and centralized ferro-workflows."
+    }
+  ]
+}
