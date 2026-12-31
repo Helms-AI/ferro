@@ -107,11 +107,23 @@ priv fn is_valid_authority(url: str, start: u64) -> bool {
         i = i + 5u64
     } else {
         let host_start: u64 = i
+        let lbl_len: u64 = 0u64
+        let prev: u8 = 46u8
         while i < n && url.byte(i) != 47u8 && url.byte(i) != 63u8 && url.byte(i) != 58u8 {
-            if !is_host_char(url.byte(i)) { return false }
+            let hc: u8 = url.byte(i)
+            if !is_host_char(hc) { return false }
+            if hc == 46u8 {
+                if lbl_len == 0u64 || prev == 45u8 { return false }
+                lbl_len = 0u64
+            } else {
+                if lbl_len == 0u64 && hc == 45u8 { return false }
+                lbl_len = lbl_len + 1u64
+                if lbl_len > 63u64 { return false }
+            }
+            prev = hc
             i = i + 1u64
         }
-        if i == host_start { return false }
+        if i == host_start || lbl_len == 0u64 || prev == 45u8 { return false }
     }
     if i < n && url.byte(i) == 58u8 {
         i = i + 1u64
@@ -288,6 +300,10 @@ test "mcp_session_oauth_metadata_and_bearer_redaction" {
     assert !is_allowed_oauth_url("https://:443/path") && !is_allowed_oauth_url("https://example.com:notaport")
     assert !is_allowed_oauth_url("https://example.com:99999") && !is_allowed_oauth_url("https://evil.com\\foo")
     assert !is_allowed_oauth_url("https://<script>") && !is_allowed_oauth_url("http://localhost.evil.com")
+    assert !is_allowed_oauth_url("https://.") && !is_allowed_oauth_url("https://..")
+    assert !is_allowed_oauth_url("https://.a") && !is_allowed_oauth_url("https://a..b")
+    assert !is_allowed_oauth_url("https://-a.com") && !is_allowed_oauth_url("https://a-.com")
+    assert !is_allowed_oauth_url("https://a.com.")
     let meta: OAuthProtectedResourceMeta = OAuthProtectedResourceMeta {
         resource: "https://mcp.ferro.dev",
         auth_servers: ["https://auth.ferro.dev"],

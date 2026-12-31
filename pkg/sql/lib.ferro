@@ -1,5 +1,7 @@
-// Ferro pkg.sql: SQL statement classifier, token counter & safe parameterized placeholder counter.
+// Ferro pkg.sql: SQL statement parser, classifier, escaped-quote/comment-aware bind counter & binder validation.
 namespace pkg.sql;
+
+pub struct Malformed {}
 
 pub const STMT_UNKNOWN: u8 = 0u8
 pub const STMT_SELECT: u8 = 1u8
@@ -8,37 +10,196 @@ pub const STMT_UPDATE: u8 = 3u8
 pub const STMT_DELETE: u8 = 4u8
 pub const STMT_CREATE: u8 = 5u8
 
-fn up(b: u8) -> u8 { if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b } }
+pub struct SqlStmt {
+    pub kind: u8,
+    pub table_name: str,
+    pub bind_count: u64,
+    pub has_where: bool,
+    pub has_fts_match: bool,
+    pub limit_val: i64,
+}
 
-fn starts_with_ci(src: [u8], off: u64, kw: [u8]) -> bool {
+pub struct SqlBind {
+    pub name: str,
+    pub int_val: i64,
+    pub text_val: str,
+    pub is_text: bool,
+}
+
+priv fn sql_up(b: u8) -> u8 { if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b } }
+
+priv fn sql_is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+priv fn sql_is_ident(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn sql_starts_with_ci(src: [u8], off: u64, kw: [u8]) -> bool {
     if off + kw.len() > src.len() { return false }
-    for i in 0..kw.len() { if up(src[off + i]) != up(kw[i]) { return false } }
+    for i in 0..kw.len() { if sql_up(src[off + i]) != sql_up(kw[i]) { return false } }
     true
+}
+
+priv fn sql_skip_ws_and_comments(s: [u8], mut p: u64) {
+    let n: u64 = s.len()
+    while p < n {
+        if sql_is_ws(s[p]) {
+            p = p + 1u64
+        } else if p + 1u64 < n && s[p] == 45u8 && s[p + 1u64] == 45u8 {
+            p = p + 2u64
+            while p < n && s[p] != 10u8 { p = p + 1u64 }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn sql_eq_ci_tok(s: [u8], a: u64, b: u64, kw: str) -> bool {
+    if b - a != kw.len() { return false }
+    let i: u64 = 0u64
+    while i < kw.len() {
+        if sql_up(s[a + i]) != sql_up(kw.byte(i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn sql_slice_str(s: [u8], a: u64, b: u64) -> str {
+    let out: Bytes = Bytes.with_capacity(b - a)
+    let i: u64 = a
+    while i < b { out.push_byte(s[i]); i = i + 1u64 }
+    std.bytes.to_str(out.view_of())
 }
 
 pub fn classify_stmt(sql: str) -> u8 {
     let bs: Bytes = std.bytes.from_str(sql)
     let s: [u8] = bs.view_of()
     let p: u64 = 0u64
-    while p < s.len() && (s[p] == 32u8 || s[p] == 9u8 || s[p] == 10u8) { p = p + 1u64 }
-    if starts_with_ci(s, p, std.bytes.from_str("SELECT").view_of()) { STMT_SELECT }
-    else if starts_with_ci(s, p, std.bytes.from_str("INSERT").view_of()) { STMT_INSERT }
-    else if starts_with_ci(s, p, std.bytes.from_str("UPDATE").view_of()) { STMT_UPDATE }
-    else if starts_with_ci(s, p, std.bytes.from_str("DELETE").view_of()) { STMT_DELETE }
-    else if starts_with_ci(s, p, std.bytes.from_str("CREATE").view_of()) { STMT_CREATE }
+    sql_skip_ws_and_comments(s, mut p)
+    if sql_starts_with_ci(s, p, std.bytes.from_str("SELECT").view_of()) { STMT_SELECT }
+    else if sql_starts_with_ci(s, p, std.bytes.from_str("INSERT").view_of()) { STMT_INSERT }
+    else if sql_starts_with_ci(s, p, std.bytes.from_str("UPDATE").view_of()) { STMT_UPDATE }
+    else if sql_starts_with_ci(s, p, std.bytes.from_str("DELETE").view_of()) { STMT_DELETE }
+    else if sql_starts_with_ci(s, p, std.bytes.from_str("CREATE").view_of()) { STMT_CREATE }
     else { STMT_UNKNOWN }
 }
 
 pub fn count_bind_params(sql: str) -> u64 {
     let n: u64 = sql.len()
     let in_str: bool = false
+    let i: u64 = 0u64
     let c: u64 = 0u64
-    for i in 0..n {
+    while i < n {
         let ch: u8 = sql.byte(i)
-        if ch == 39u8 { in_str = !in_str }
-        else if !in_str && ch == 63u8 { c = c + 1u64 }
+        if in_str {
+            if ch == 39u8 {
+                if i + 1u64 < n && sql.byte(i + 1u64) == 39u8 {
+                    i = i + 2u64
+                    continue
+                }
+                in_str = false
+            }
+            i = i + 1u64
+        } else if ch == 45u8 && i + 1u64 < n && sql.byte(i + 1u64) == 45u8 {
+            i = i + 2u64
+            while i < n && sql.byte(i) != 10u8 { i = i + 1u64 }
+        } else if ch == 39u8 {
+            in_str = true
+            i = i + 1u64
+        } else if ch == 63u8 {
+            c = c + 1u64
+            i = i + 1u64
+        } else {
+            i = i + 1u64
+        }
     }
     c
+}
+
+pub fn parse_sql_stmt(sql: str) -> SqlStmt fails { Malformed } {
+    let bs: Bytes = std.bytes.from_str(sql)
+    let s: [u8] = bs.view_of()
+    let n: u64 = s.len()
+    let kind: u8 = classify_stmt(sql)
+    let tbl: str = ""
+    let has_where: bool = false
+    let has_match: bool = false
+    let limit_val: i64 = -1i64
+    let expect_tbl: bool = kind == STMT_UPDATE
+    let expect_limit: bool = false
+    let i: u64 = 0u64
+    let in_str: bool = false
+    while i < n {
+        let ch: u8 = s[i]
+        if in_str {
+            if ch == 39u8 {
+                if i + 1u64 < n && s[i + 1u64] == 39u8 {
+                    i = i + 2u64
+                    continue
+                }
+                in_str = false
+            }
+            i = i + 1u64
+            continue
+        }
+        if ch == 45u8 && i + 1u64 < n && s[i + 1u64] == 45u8 {
+            i = i + 2u64
+            while i < n && s[i] != 10u8 { i = i + 1u64 }
+            continue
+        }
+        if ch == 39u8 {
+            in_str = true
+            i = i + 1u64
+            continue
+        }
+        if sql_is_ident(ch) {
+            let st: u64 = i
+            while i < n && sql_is_ident(s[i]) { i = i + 1u64 }
+            if expect_tbl && tbl.len() == 0u64 {
+                if !sql_eq_ci_tok(s, st, i, "EXISTS") && !sql_eq_ci_tok(s, st, i, "IF") && !sql_eq_ci_tok(s, st, i, "NOT") && !sql_eq_ci_tok(s, st, i, "UPDATE") {
+                    tbl = sql_slice_str(s, st, i)
+                    expect_tbl = false
+                }
+            } else if expect_limit {
+                let acc: i64 = 0i64
+                let all_d: bool = i > st
+                let k: u64 = st
+                while k < i {
+                    let b: u8 = s[k]
+                    if b < 48u8 || b > 57u8 { all_d = false; break }
+                    if acc > 922337203685477580i64 || (acc == 922337203685477580i64 && (b - 48u8) > 7u8) { fail Malformed {} }
+                    acc = acc * 10i64 + (b - 48u8).to_i64()
+                    k = k + 1u64
+                }
+                if !all_d { fail Malformed {} }
+                limit_val = acc
+                expect_limit = false
+            } else if sql_eq_ci_tok(s, st, i, "FROM") || sql_eq_ci_tok(s, st, i, "INTO") || sql_eq_ci_tok(s, st, i, "TABLE") {
+                if tbl.len() == 0u64 { expect_tbl = true }
+            } else if sql_eq_ci_tok(s, st, i, "WHERE") {
+                has_where = true
+            } else if sql_eq_ci_tok(s, st, i, "MATCH") {
+                has_match = true
+            } else if sql_eq_ci_tok(s, st, i, "LIMIT") {
+                expect_limit = true
+            }
+            continue
+        }
+        i = i + 1u64
+    }
+    if in_str { fail Malformed {} }
+    SqlStmt {
+        kind: kind,
+        table_name: tbl,
+        bind_count: count_bind_params(sql),
+        has_where: has_where,
+        has_fts_match: has_match,
+        limit_val: limit_val,
+    }
+}
+
+pub fn bind_validate(stmt: SqlStmt, bind_count: u64) -> bool {
+    stmt.bind_count == bind_count
 }
 
 test "sql_classify_and_bind_params" {
@@ -46,4 +207,20 @@ test "sql_classify_and_bind_params" {
     assert count_bind_params("select * from t where a = ? and b = '?' and c = ?") == 2u64
     assert classify_stmt("INSERT INTO t VALUES (?, ?)") == STMT_INSERT
     assert classify_stmt("CREATE TABLE t (id INT)") == STMT_CREATE
+}
+
+test "sql_escaped_quotes_comments_and_parse_stmt" {
+    let q: str = "-- comment with ? placeholder\nSELECT id FROM docs WHERE body = 'it''s ?' AND tag = ? AND docs MATCH ? LIMIT 25"
+    assert count_bind_params(q) == 2u64
+    let st: SqlStmt = try { parse_sql_stmt(q)? } catch { _ => SqlStmt { kind: 0u8, table_name: "", bind_count: 99u64, has_where: false, has_fts_match: false, limit_val: -1i64 } }
+    assert st.kind == STMT_SELECT && st.table_name == "docs" && st.bind_count == 2u64
+    assert st.has_where && st.has_fts_match && st.limit_val == 25i64
+    assert bind_validate(st, 2u64) && !bind_validate(st, 1u64)
+    let st_u: SqlStmt = try { parse_sql_stmt("UPDATE users SET name = ? WHERE id = ?")? } catch { _ => SqlStmt { kind: 0u8, table_name: "", bind_count: 0u64, has_where: false, has_fts_match: false, limit_val: -1i64 } }
+    assert st_u.kind == STMT_UPDATE && st_u.table_name == "users" && st_u.bind_count == 2u64 && st_u.has_where
+    let st_c: SqlStmt = try { parse_sql_stmt("CREATE TABLE IF NOT EXISTS items (id INT)")? } catch { _ => SqlStmt { kind: 0u8, table_name: "", bind_count: 0u64, has_where: false, has_fts_match: false, limit_val: -1i64 } }
+    assert st_c.kind == STMT_CREATE && st_c.table_name == "items"
+    let unclosed: bool = try { let _ = parse_sql_stmt("SELECT * FROM t WHERE x = 'abc")?; false } catch { _ => true }
+    let bad_lim: bool = try { let _ = parse_sql_stmt("SELECT * FROM t LIMIT abc")?; false } catch { _ => true }
+    assert unclosed && bad_lim
 }

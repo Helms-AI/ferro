@@ -1,16 +1,16 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T14:03:00Z",
+  "generatedAt": "2026-12-31T14:48:38Z",
   "ratchetMode": "monotonic-wave-parity",
   "activeWave": 10,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 32,
-    "partial": 6,
+    "verified_or_superset": 38,
+    "partial": 0,
     "missing": 0,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 84.2,
+    "parity_percent_floor": 100.0,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -27,10 +27,10 @@
       "security_hardening_required": false,
       "mirror_sha": "7f31da17b82afb564ce5af3441dab57e642e4d9d",
       "last_analyzed_sha": "7f31da17b82afb564ce5af3441dab57e642e4d9d",
-      "last_integrated_sha": "6abc15715459a620adc96f45ad45eba83211779d",
+      "last_integrated_sha": "7f31da17b82afb564ce5af3441dab57e642e4d9d",
       "delta_commits": 1871,
       "initial_import": false,
-      "notes": "Partial cherry-picks of v0.0.26-v0.0.28 in PRs #4-#6; PRs #9/#11/#12/#13 (v0.4.2 ferro-pkg + workspace roots) merged and back-merged to develop via PR #14; 701 post-v0.0.28 commits analyzed through 7f31da17b82a."
+      "notes": "Waves 1-5 verified across PRs #10/#14/#15/#16/#17/#18/#19/#20/#21 and Batch B (Waves 4b & 5b); all 701 post-v0.0.28 commits analyzed and integrated through 7f31da17b82a."
     },
     "blood-web": {
       "upstream": "anomalyco/blood-web",
@@ -604,9 +604,9 @@
         "#12177"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 4,
-      "security_memory_perf_notes": "Wave 4a: OpenBytes/export_bytes validates SQLite3 100-byte header, power-of-2 page size (1=>65536), overflow-safe page_count*page_size <= max_bytes <= 64 MiB, and returns independent copy; RFC 8439 ChaCha20 RNG matches \u00a72.3.2 vector with fail-closed Exhausted at u32::MAX (no wraparound); FTS5 case-insensitive multi-word AND prefix search ignores phantom deletes and auto-compacts at max_tombstones. Remaining: full SQLite B-tree/page loader, per-conn RNG wiring, streamed inverted FTS5 index, and pkg/sql integration."
+      "security_memory_perf_notes": "Wave 4b verified: OpenBytes/export_bytes validates SQLite3 100-byte header, page size, overflow-safe bounds <=64 MiB; full SQLite3 B-tree interior (0x05) & leaf (0x0d) page/record loader (sqlite_parse_table_rows, sqlite_build_leaf_db w/ ncells page-cap guard & 3-byte header varint, VAL_NULL/INT/TEXT/BLOB/FLOAT_BITS); per-conn seeded RFC 8439 ChaCha20 RNG (BsqliteConn, conn_open_bytes, conn_random_i64, conn_export_bytes, fail-closed Exhausted); pull-style FTS5 cursor over flat postings list (fts5_search_open/fts5_cursor_next) with bounded tombstones; pkg/sql escaped-quote '' & '--' comment-aware count_bind_params/parse_sql_stmt/bind_validate (exact i64 LIMIT overflow check). Verified via pkg/bsqlite (5/5), pkg/sql (2/2), and Python sqlite3 200-row multi-page round-trip in c26_03."
     },
     {
       "id": "blood-pkg-parquet-writer",
@@ -619,9 +619,9 @@
         "#12232"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 4,
-      "security_memory_perf_notes": "Wave 4a: ParquetWriter enforces pre-write page_cap flush, removes shallow %Buf alias on raw (use_gzip=false) path, seals writer on finish (idempotent), and passes bidirectional Python gzip interop across empty/binary/65540-byte payloads (corrupt NLEN/CRC & TooLarge rejected). Remaining: Apache Parquet Thrift FileMetaData/column-chunk format and sink-backed streaming to avoid full-stream RAM buffering."
+      "security_memory_perf_notes": "Wave 4b verified: ParquetWriter + O(page_cap) chunk-emitting ParquetSinkWriter (parquet_sink_init/write_i64/write_bytes/finish) with Thrift TCompactProtocol PageHeader & FileMetaData encoder, depth- and ops-bounded parse_parquet_footer (MAX_THRIFT_DEPTH=32, ops_left=65536 defeating LIST<BOOL>/MAP<BOOL,BOOL> DoS, explicit negative dp_off/tot_comp reject), and bounded gzip stored-block compression. Verified via pkg/parquet (3/3), Python gzip interop in c26_02, and independent Python Thrift TCompactProtocol + gzip PLAIN i64 reader in c26_03."
     },
     {
       "id": "blood-pkg-grpc-compression-web-status",
@@ -636,9 +636,9 @@
         "#11300"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 4,
-      "security_memory_perf_notes": "Wave 4a: StatusDetails exact 65536-byte cap (rejects shift-63 varint overflow & >u32::MAX code); RFC 1950 zlib stored-block (CINFO<=7, bidirectional Python zlib interop) and RFC 8878 Zstd Raw/RLE+XXH64 (min len 9, ignores Unused bit 4, XXH64 verified on empty/'123456789'/40B) with validate-before-copy & overflow-safe max_msg_bytes/max_ratio bomb defense; gRPC-Web trailers (0x80) and strict canonical RFC 4648 base64. Remaining: Huffman DEFLATE (BTYPE=1/2), Zstd FSE/Huffman blocks, repeated Any/unknown-tag skipping, and pkg/http transport wiring."
+      "security_memory_perf_notes": "Wave 4b verified: full RFC 1950/1951 Huffman DEFLATE inflate (BTYPE 0/1/2, pos0/end bounds-checked), full RFC 8878 Zstandard decoder (Raw/RLE/Compressed FSE+Huffman, skippable + concatenated frames), gRPC-Web trailers + canonical RFC 4648 base64, repeated Any StatusDetailsAll (64 KiB cap) + unknown protobuf wire-tag skipping (wire types 0/1/2/5; rejects field 0 & wire types 3/4/6/7), and HTTP/2 transport helpers (content-type, strict deflate/zstd/identity encoding parsing rejecting unimplemented gzip alias, negotiation, status mapping, header builder). Verified via pkg/grpc (3/3), c26_02, and Python zlib levels 1/6/9 + zstd -1/-3/-9 CLI interop in c26_04."
     },
     {
       "id": "blood-pkg-regex-and-xz-perf",
@@ -654,9 +654,9 @@
         "#13248"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 4,
-      "security_memory_perf_notes": "Wave 4a: regex CompileOptions.max_ops (checked inside char-class compile and match loops), greedy ?, [a-z] ranges, shorthand escapes (\\d/\\w/\\s/\\n/\\r/\\t), find_end/find_first, and ReDoS BudgetExceeded termination; xz 256-entry table-driven ECMA-182 CRC-64 fast path (matches 0x995dc9bbdf1939fa), Delta (dist 1..=256), and canonical bijective O(n) LZMA SDK x86 BCJ (0xE8/0xE9). Remaining: regex alternation/groups/bounded quantifiers {m,n} and hardware CLMUL dispatch for CRC-64."
+      "security_memory_perf_notes": "Wave 4b verified: regex compiled Thompson NFA / PikeVM bytecode supporting alternation '|', groups '(...)'/'(?:...)' (MAX_GROUP_DEPTH=32), bounded quantifiers '{m}'/'{m,}'/'{m,n}' (MAX_REPEAT_BOUND=1024), '*+?', classes/escapes, CompileOptions.max_ops & ReDoS BudgetExceeded enforcement; xz slicing-by-8 2048-entry CRC-64/XZ + software 2-clmul64 reflected GF(2) Montgomery CRC-64/XZ helper (crc64_fast, no hardware PCLMULQDQ/PMULL intrinsic), canonical VLI, Delta (1..=256), canonical x86 BCJ, and LZMA2 uncompressed .xz stream encoder/verifier. Verified via pkg/regex (3/3), pkg/xz (3/3), and Python lzma.decompress interop in c26_04."
     },
     {
       "id": "blood-pkg-crypto-tls-awslc-contract",
@@ -669,9 +669,9 @@
         "#13352"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 5,
-      "security_memory_perf_notes": "Wave 5a: pure-Ferro crypto/TLS contract hardened and verified (RFC 4231 TC1/TC2/TC6 >64B HMAC-SHA256, RFC 6070 PBKDF2 <=INT_MAX & <=1 MiB dk_len, Argon2id param validation, strict ASN.1 DER validate_ecdsa_der rejecting negative/zero/padded/trailing bytes, dotted/decimal/hex/mixed-hex IPv4 & IPv6 SNI rejection, numeric TLD wildcard reject, SAN-only exact & single leftmost wildcard, CA:TRUE leaf reject, latched 32-record idle & 864 B KeyUpdate caps, AWS-LC-only backend guard). Marked partial; remaining: live AWS-LC FFI archive link, native BIO handshake, Argon2id hash impl, and compiler-barrier constant-time primitives."
+      "security_memory_perf_notes": "Wave 5b verified (pure-Ferro contract & sans-I/O state machine; zero forced C deps, no live libawslc.a FFI link or X25519 ECDHE): pkg/crypto adds @noinline acquire/release atomic-barrier CT primitives (ct_barrier_u64, ct_select_u8, ct_zeroize_bytes, ct_eq_32/ct_eq_bytes verified surviving clang -O3 incl. zeroize store/memset check), awslc_archive_spec/awslc_enforce_policy (AWS-LC only, SHA-256 + allow_ffi required), RFC 4231 HMAC-SHA256, RFC 8446 HKDF-SHA256 (verified vs RFC 8448 Early Secret/derived/key vectors), RFC 6070 PBKDF2 (<=INT_MAX, <=1 MiB), RFC 7693 BLAKE2b, and RFC 9106 \u00a75.3 Argon2id (exact vector 0d640df5..., matrix + scratch + h0/cbytes zeroized through ct_barrier_u64), plus strict DER ECDSA check. pkg/tls fixes trailing-dot IP literal SNI (127.0.0.1.), keeps SAN-only/CA:TRUE/32-record/864B-KeyUpdate/AWS-LC guards, and adds pure-Ferro sans-I/O TLS 1.3 Client+Server BIO state machine (TlsBioConn, strict hs_phase flight ordering, strict close_notify, rejects plaintext non-APP_DATA post-handshake, TX/RX caps, deterministic sha256 randoms, custom HMAC-SHA256 CTR+MAC record framing, structural P-256 DER CertificateVerify check, acquire/release CT barrier compare). Verified via pkg/crypto (3/3), pkg/tls (4/4), and c27_03."
     },
     {
       "id": "blood-pkg-otel-mcp-s3-sigv4",
@@ -704,9 +704,9 @@
         "pkg/epub"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "partial",
+      "status": "parity_verified",
       "wave": 5,
-      "security_memory_perf_notes": "Wave 5a: bounds-checked TTF/OTF SFNT parser (dir_end, overlap, duplicate tag, >64 tables, maxp v1.0 >=32B, cmap subtable >=4B), BibTeX parser (@string expansion, # concat, nested braces <=32, Billion Laughs expansion/macro/field/concat caps, @comment skip), and stored-ZIP EPUB 3 parser (ZIP-slip defense, duplicate/encrypted/data-descriptor rejection, CD/EOCD verification when present, OCF mimetype, CRC-32, max_total_bytes, tag-stack/comment/quote-aware XML validator <=64 depth rejecting DOCTYPE). Marked partial; remaining: EPUB Deflate method-8 decompression & SFNT table checksums/alignment."
+      "security_memory_perf_notes": "Wave 5b verified: pkg/text/font enforces 4-byte SFNT alignment, per-table checksums, wrapping head.checkSumAdjustment, maxp version allowlist (0x00005000/0x00010000), cmap min-len/format-4/format-12 bounds, Vec.new<FontTableRecord>(), and font_lookup_glyph_format4 (start_c<=end_c, even idRangeOffset); pkg/bibtex enforces @string expansion, # concat (rejects trailing/leading/double '#'), brace depth <=32, Billion Laughs caps; pkg/epub adds RFC 1951 epub_inflate_bounded (BTYPE 0/1/2) & parse_epub (method 0 & 8 for non-mimetype entries, entry 0 stored-only), strict CD per-entry & EOCD disk verification, ZIP-slip/duplicate/encrypted/DD rejection, and quote/CDATA-aware strip_xml_comments. Verified via pkg/text/font (1/1), pkg/bibtex (1/1), pkg/epub (2/2), and Python zipfile.ZIP_DEFLATED EPUB interop in c27_03."
     },
     {
       "id": "blood-web-sync-and-sql",

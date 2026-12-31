@@ -44,3 +44,117 @@ test "c27_02_python_hmac_pbkdf2_and_sigv4_interop" {
     let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
     assert w1 && w2 && b1 == 0i32 && b2 == 0i32 && r1 == 0i32 && r2 == 0i32 && py_rc == 0i32
 }
+
+test "c27_03_epub_deflate_argon2_ct_ir_and_tls_bio_interop" {
+    let bin: str = c27_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c27_w5b_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let mk_epub: str = "import sys, zipfile\n"
+    mk_epub.push("d = sys.argv[1]\n")
+    mk_epub.push("with zipfile.ZipFile(d + '/book.epub', 'w') as zf:\n")
+    mk_epub.push("  zf.writestr('mimetype', b'application/epub+zip', compress_type=zipfile.ZIP_STORED)\n")
+    mk_epub.push("  cxml = b'<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>'\n")
+    mk_epub.push("  zf.writestr('META-INF/container.xml', cxml, compress_type=zipfile.ZIP_DEFLATED)\n")
+    mk_epub.push("  opf = b'<package><metadata><dc:title>Ferro Parity 100</dc:title><dc:creator>Helms AI</dc:creator><dc:language>en</dc:language></metadata></package>'\n")
+    mk_epub.push("  zf.writestr('OEBPS/content.opf', opf, compress_type=zipfile.ZIP_DEFLATED)\n")
+    let chk_ir: str = "import re, sys\n"
+    chk_ir.push("unopt = open(sys.argv[1]).read()\n")
+    chk_ir.push("opt = open(sys.argv[2]).read()\n")
+    chk_ir.push("def body(txt, pat):\n")
+    chk_ir.push("  m = re.search(pat, txt)\n")
+    chk_ir.push("  assert m, 'missing ' + pat\n")
+    chk_ir.push("  end = txt.find('\\n}', m.start())\n")
+    chk_ir.push("  return txt[m.start():end]\n")
+    chk_ir.push("cb_u = body(unopt, r'define internal i64 @fn_\\d+_ct_barrier_u64\\([^)]*\\) nounwind noinline \\{')\n")
+    chk_ir.push("assert '@sh_atomic_new' in cb_u and '@sh_atomic_load' in cb_u and '@sh_atomic_release' in cb_u\n")
+    chk_ir.push("an = body(unopt, r'define internal ptr @sh_atomic_new\\(')\n")
+    chk_ir.push("al = body(unopt, r'define internal i64 @sh_atomic_load\\(')\n")
+    chk_ir.push("ar = body(unopt, r'define internal void @sh_atomic_release\\(')\n")
+    chk_ir.push("assert 'store atomic' in an and 'release' in an\n")
+    chk_ir.push("assert 'load atomic' in al and 'acquire' in al\n")
+    chk_ir.push("assert 'atomicrmw' in ar and 'acq_rel' in ar\n")
+    chk_ir.push("m_o = re.search(r'define internal (?:fastcc )?i64 @fn_\\d+_ct_barrier_u64\\([^)]*\\)[^\\n]*#(\\d+) \\{', opt)\n")
+    chk_ir.push("assert m_o, 'missing opt ct_barrier_u64'\n")
+    chk_ir.push("attr_m = re.search(r'^attributes #' + m_o.group(1) + r' = \\{([^}]*)\\}', opt, re.M)\n")
+    chk_ir.push("assert attr_m and 'noinline' in attr_m.group(1), 'missing noinline attr on ct_barrier_u64'\n")
+    chk_ir.push("end_o = opt.find('\\n}', m_o.start())\n")
+    chk_ir.push("cb_o = opt[m_o.start():end_o]\n")
+    chk_ir.push("assert 'store atomic' in cb_o and 'release' in cb_o and 'load atomic' in cb_o and 'acquire' in cb_o\n")
+    chk_ir.push("cs_o = body(opt, r'define internal (?:fastcc )?i8 @fn_\\d+_ct_select_u8\\(')\n")
+    chk_ir.push("cz_o = body(opt, r'define internal (?:fastcc )?void @fn_\\d+_ct_zeroize_bytes\\(')\n")
+    chk_ir.push("assert '_ct_barrier_u64(' in cs_o and '_ct_barrier_u64(' in cz_o\n")
+    chk_ir.push("assert ('store i8 0' in cz_o) or ('llvm.memset' in cz_o)\n")
+    let we: bool = std.sys.Fs.write_str("${dir}/mk_epub.py", mk_epub)
+    let wi: bool = std.sys.Fs.write_str("${dir}/chk_ir.py", chk_ir)
+    let ep_gen: i32 = if we { std.sys.Process.exec_sh("python3 '${dir}/mk_epub.py' '${dir}'") } else { 1i32 }
+    let esrc: str = std.sys.Fs.read_str("pkg/epub/lib.ferro")
+    let csrc: str = std.sys.Fs.read_str("pkg/crypto/lib.ferro")
+    let tsrc: str = std.sys.Fs.read_str("pkg/tls/lib.ferro")
+    let ep_main: str = "${esrc}\npub fn main() -> u8 {\n"
+    ep_main.push("    let arc: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"${dir}/book.epub\"))\n")
+    ep_main.push("    let m: EpubMeta = try { parse_epub(arc.view_of(), 65536u64)? } catch { _ => return 1u8 }\n")
+    ep_main.push("    if !(m.title == \"Ferro Parity 100\") || !(m.creator == \"Helms AI\") || !(m.language == \"en\") || !(m.rootfile_path == \"OEBPS/content.opf\") || m.entry_count != 3u64 { return 2u8 }\n")
+    ep_main.push("    let st_rej: bool = try { let _ = parse_epub_stored(arc.view_of(), 65536u64)?; false } catch { _ => true }\n")
+    ep_main.push("    if !st_rej { return 3u8 }\n")
+    ep_main.push("    0u8\n}\n")
+    let cr_main: str = "${csrc}\npub fn main() -> u8 {\n"
+    cr_main.push("    let sv: Vec<u8> = [1u8, 2u8, 3u8, 4u8]\n")
+    cr_main.push("    let svw: [u8] = sv.view_of()\n")
+    cr_main.push("    ct_zeroize_bytes(mut svw)\n")
+    cr_main.push("    if svw[0] != 0u8 || ct_select_u8(true, 9u8, 2u8) != 9u8 { return 1u8 }\n")
+    cr_main.push("    let z32: Bytes = Bytes.with_capacity(32u64); for _i in 0..32u64 { z32.push_byte(0u8) }\n")
+    cr_main.push("    let sh: [u8; 32] = hkdf_extract_sha256(Bytes.new().view_of(), z32.view_of())\n")
+    cr_main.push("    if !(arr32_to_hex(sh) == \"33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a\") { return 2u8 }\n")
+    cr_main.push("    let a_p: Bytes = Bytes.with_capacity(32u64); for _i in 0..32u64 { a_p.push_byte(0x01u8) }\n")
+    cr_main.push("    let a_s: Bytes = Bytes.with_capacity(16u64); for _i in 0..16u64 { a_s.push_byte(0x02u8) }\n")
+    cr_main.push("    let a_k: Bytes = Bytes.with_capacity(8u64); for _i in 0..8u64 { a_k.push_byte(0x03u8) }\n")
+    cr_main.push("    let a_x: Bytes = Bytes.with_capacity(12u64); for _i in 0..12u64 { a_x.push_byte(0x04u8) }\n")
+    cr_main.push("    let tag: Bytes = try { argon2id_hash(a_p.view_of(), a_s.view_of(), a_k.view_of(), a_x.view_of(), Argon2Params { mem_kib: 32u32, time_cost: 3u32, lanes: 4u32, out_len: 32u32 })? } catch { _ => return 3u8 }\n")
+    cr_main.push("    if !(bytes_to_hex(tag.view_of()) == \"0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659\") { return 4u8 }\n")
+    cr_main.push("    0u8\n}\n")
+    let tl_main: str = "${tsrc}\npub fn main() -> u8 {\n"
+    tl_main.push("    if !is_ip_literal(\"127.0.0.1.\") || validate_sni_hostname(\"127.0.0.1.\") { return 1u8 }\n")
+    tl_main.push("    let cli: TlsBioConn = try { tls_bio_open_client(\"app.ferro.dev\", TLS_BACKEND_AWSLC)? } catch { _ => return 2u8 }\n")
+    tl_main.push("    let srv: TlsBioConn = try { tls_bio_open_server(\"*.ferro.dev\", false, TLS_BACKEND_AWSLC)? } catch { _ => return 3u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_step(mut cli)? } catch { _ => return 4u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_feed_rx(mut srv, tls_bio_drain_tx(mut cli).view_of())?; tls_bio_step(mut srv)? } catch { _ => return 5u8 }\n")
+    tl_main.push("    let c_st: u8 = try { tls_bio_feed_rx(mut cli, tls_bio_drain_tx(mut srv).view_of())?; tls_bio_step(mut cli)? } catch { _ => return 6u8 }\n")
+    tl_main.push("    let s_st: u8 = try { tls_bio_feed_rx(mut srv, tls_bio_drain_tx(mut cli).view_of())?; tls_bio_step(mut srv)? } catch { _ => return 7u8 }\n")
+    tl_main.push("    if c_st != TLS_STEP_ESTABLISHED || s_st != TLS_STEP_ESTABLISHED { return 8u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_send_app(mut cli, std.bytes.from_str(\"ping\").view_of())? } catch { _ => return 9u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_feed_rx(mut srv, tls_bio_drain_tx(mut cli).view_of())?; tls_bio_step(mut srv)? } catch { _ => return 10u8 }\n")
+    tl_main.push("    if !(std.bytes.to_str(tls_bio_recv_app(mut srv).view_of()) == \"ping\") { return 11u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_close_notify(mut cli)? } catch { _ => return 12u8 }\n")
+    tl_main.push("    let cl: u8 = try { tls_bio_feed_rx(mut srv, tls_bio_drain_tx(mut cli).view_of())?; tls_bio_step(mut srv)? } catch { _ => return 13u8 }\n")
+    tl_main.push("    if cl != TLS_STEP_CLOSED { return 14u8 }\n")
+    tl_main.push("    let bad_be: bool = try { let _ = tls_bio_open_client(\"app.ferro.dev\", TLS_BACKEND_UNAUDITED)?; false } catch { _ => true }\n")
+    tl_main.push("    if !bad_be { return 15u8 }\n")
+    tl_main.push("    let c_ca: TlsBioConn = try { tls_bio_open_client(\"app.ferro.dev\", TLS_BACKEND_AWSLC)? } catch { _ => return 16u8 }\n")
+    tl_main.push("    let s_ca: TlsBioConn = try { tls_bio_open_server(\"*.ferro.dev\", true, TLS_BACKEND_AWSLC)? } catch { _ => return 17u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_step(mut c_ca)? } catch { _ => 0u8 }\n")
+    tl_main.push("    let _ = try { tls_bio_feed_rx(mut s_ca, tls_bio_drain_tx(mut c_ca).view_of())?; tls_bio_step(mut s_ca)? } catch { _ => 0u8 }\n")
+    tl_main.push("    let ca_rej: bool = try { tls_bio_feed_rx(mut c_ca, tls_bio_drain_tx(mut s_ca).view_of())?; let _ = tls_bio_step(mut c_ca)?; false } catch { _ => true }\n")
+    tl_main.push("    if !ca_rej || c_ca.step != TLS_STEP_FAILED { return 18u8 }\n")
+    tl_main.push("    let g: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => return 19u8 }\n")
+    tl_main.push("    for _i in 0..32u64 { let _ = try { tls_guard_on_record(mut g, CT_HANDSHAKE)? } catch { _ => return 20u8 } }\n")
+    tl_main.push("    let g33: bool = try { tls_guard_on_record(mut g, CT_HANDSHAKE)?; false } catch { _ => true }\n")
+    tl_main.push("    let g2: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => return 21u8 }\n")
+    tl_main.push("    let ku_ok: bool = try { tls_guard_on_key_update(mut g2, 864u64)?; true } catch { _ => false }\n")
+    tl_main.push("    let ku_bad: bool = try { tls_guard_on_key_update(mut g2, 1u64)?; false } catch { _ => true }\n")
+    tl_main.push("    if !g33 || !ku_ok || !ku_bad { return 22u8 }\n")
+    tl_main.push("    0u8\n}\n")
+    let w1: bool = std.sys.Fs.write_str("${dir}/ep.ferro", ep_main)
+    let w2: bool = std.sys.Fs.write_str("${dir}/cr.ferro", cr_main)
+    let w3: bool = std.sys.Fs.write_str("${dir}/tl.ferro", tl_main)
+    let b1: i32 = if ep_gen == 0i32 && w1 { std.sys.Process.exec_sh("'${bin}' build '${dir}/ep.ferro' -o '${dir}/ep' >/dev/null 2>&1") } else { 1i32 }
+    let b2: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/cr.ferro' --emit-llvm '${dir}/cr.ll' -o '${dir}/cr' >/dev/null 2>&1") } else { 1i32 }
+    let b3: i32 = if w3 { std.sys.Process.exec_sh("'${bin}' build '${dir}/tl.ferro' -o '${dir}/tl' >/dev/null 2>&1") } else { 1i32 }
+    let opt_rc: i32 = if b2 == 0i32 { std.sys.Process.exec_sh("clang -O3 -S -emit-llvm -Wno-override-module '${dir}/cr.ll' -o '${dir}/cr_o3.ll' >/dev/null 2>&1") } else { 1i32 }
+    let ir_rc: i32 = if wi && opt_rc == 0i32 { std.sys.Process.exec_sh("python3 '${dir}/chk_ir.py' '${dir}/cr.ll' '${dir}/cr_o3.ll'") } else { 1i32 }
+    let r1: i32 = if b1 == 0i32 { std.sys.Process.exec_sh("'${dir}/ep' >/dev/null 2>&1") } else { 1i32 }
+    let r2: i32 = if b2 == 0i32 { std.sys.Process.exec_sh("'${dir}/cr' >/dev/null 2>&1") } else { 1i32 }
+    let r3: i32 = if b3 == 0i32 { std.sys.Process.exec_sh("'${dir}/tl' >/dev/null 2>&1") } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert we && wi && ep_gen == 0i32 && w1 && w2 && w3 && b1 == 0i32 && b2 == 0i32 && b3 == 0i32 && opt_rc == 0i32 && ir_rc == 0i32 && r1 == 0i32 && r2 == 0i32 && r3 == 0i32
+}

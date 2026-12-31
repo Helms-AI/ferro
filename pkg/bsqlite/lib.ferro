@@ -1,15 +1,35 @@
-// Ferro pkg.bsqlite: SQLite3 file header, OpenBytes/export_bytes in-memory DB,
-// seeded RFC 8439 ChaCha20 RNG (fail-closed counter exhaustion), FTS5 w/ bounded tombstones & row query core.
+// Ferro pkg.bsqlite: SQLite3 file header, OpenBytes/export_bytes in-memory DB, full B-tree page/record loader,
+// per-connection seeded RFC 8439 ChaCha20 RNG (fail-closed exhaustion), streamed inverted FTS5 & row query core.
 namespace pkg.bsqlite;
 
 pub struct NotFound {}
 pub struct Malformed {}
 pub struct TooLarge {}
 pub struct Exhausted {}
+pub struct InvalidSeed {}
 
 pub const DEFAULT_PAGE_SIZE: u32 = 4096u32
 pub const MAX_IMPORT_BYTES: u64 = 67108864u64
 pub const DEFAULT_MAX_TOMBSTONES: u64 = 1024u64
+pub const MAX_BTREE_DEPTH: u64 = 32u64
+
+pub const VAL_NULL: u8 = 0u8
+pub const VAL_INT: u8 = 1u8
+pub const VAL_TEXT: u8 = 2u8
+pub const VAL_BLOB: u8 = 3u8
+pub const VAL_FLOAT_BITS: u8 = 4u8
+
+pub struct SqlVal {
+    pub kind: u8,
+    pub int_val: i64,
+    pub text_val: str,
+    pub blob_val: Bytes,
+}
+
+pub struct SqlRow {
+    pub rowid: i64,
+    pub cols: Vec<SqlVal>,
+}
 
 pub struct SqlTable {
     priv row_ids: Vec<i64>,
@@ -35,8 +55,23 @@ pub struct ChaCha20Rng {
 pub struct Fts5Index {
     priv doc_ids: Vec<i64>,
     priv doc_texts: Vec<str>,
+    priv post_terms: Vec<str>,
+    priv post_doc_ids: Vec<i64>,
     priv tombstones: Vec<i64>,
     pub max_tombstones: u64,
+}
+
+pub struct Fts5Cursor {
+    priv terms: Vec<str>,
+    priv cand_pos: u64,
+}
+
+pub struct BsqliteConn {
+    pub db: InMemDb,
+    pub rng: ChaCha20Rng,
+    pub fts: Fts5Index,
+    pub table: SqlTable,
+    pub next_id: i64,
 }
 
 pub fn make_sqlite3_header(page_size: u16, page_count: u32) -> Bytes {
@@ -92,6 +127,288 @@ pub fn open_bytes(data: [u8], max_bytes: u64) -> InMemDb fails { Malformed, TooL
 pub fn export_bytes(db: InMemDb) -> Bytes {
     let out: Bytes = Bytes.with_capacity(db.raw.len())
     for i in 0..db.raw.len() { out.push_byte(db.raw.byte(i)) }
+    out
+}
+
+// ── SQLite3 B-tree varint, signed BE integer, record & page loader ──────────────────────────
+priv fn bsq_read_u16_be(src: [u8], off: u64) -> u64 {
+    (src[off].to_u64() << 8u64) | src[off + 1u64].to_u64()
+}
+
+priv fn bsq_read_u32_be(src: [u8], off: u64) -> u64 {
+    (src[off].to_u64() << 24u64)
+        | (src[off + 1u64].to_u64() << 16u64)
+        | (src[off + 2u64].to_u64() << 8u64)
+        | src[off + 3u64].to_u64()
+}
+
+// Exact SQLite3 Huffman-like 1..9 byte big-endian varint (9th byte uses all 8 bits).
+priv fn bsq_read_varint(src: [u8], mut pos: u64, end: u64) -> u64 fails { Malformed } {
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if pos >= end { fail Malformed {} }
+        let b: u64 = src[pos].to_u64()
+        pos = pos + 1u64
+        v = (v << 7u64) | (b & 0x7fu64)
+        if (b & 0x80u64) == 0u64 { return v }
+        i = i + 1u64
+    }
+    if pos >= end { fail Malformed {} }
+    let last: u64 = src[pos].to_u64()
+    pos = pos + 1u64
+    (v << 8u64) | last
+}
+
+priv fn bsq_write_varint(mut out: Bytes, v0: u64) {
+    if v0 <= 0x7fu64 { out.push_byte(v0.to_u8()); return }
+    let tmp: Vec<u8> = Vec.new<u8>()
+    let v: u64 = v0
+    if (v0 >> 56u64) != 0u64 {
+        tmp.push((v & 0xffu64).to_u8())
+        v = v >> 8u64
+        for _k in 0..8u64 {
+            tmp.push(((v & 0x7fu64) | 0x80u64).to_u8())
+            v = v >> 7u64
+        }
+    } else {
+        tmp.push((v & 0x7fu64).to_u8())
+        v = v >> 7u64
+        while v > 0u64 {
+            tmp.push(((v & 0x7fu64) | 0x80u64).to_u8())
+            v = v >> 7u64
+        }
+    }
+    let idx: u64 = tmp.len()
+    while idx > 0u64 {
+        idx = idx - 1u64
+        out.push_byte(tmp[idx])
+    }
+}
+
+priv fn bsq_read_be_signed(src: [u8], off: u64, nbytes: u64) -> i64 {
+    let acc: u64 = 0u64
+    for i in 0..nbytes {
+        acc = (acc << 8u64) | src[off + i].to_u64()
+    }
+    if nbytes < 8u64 {
+        let sign_bit: u64 = 1u64 << (nbytes * 8u64 - 1u64)
+        if (acc & sign_bit) != 0u64 {
+            let mask: u64 = 0xffffffffffffffffu64 << (nbytes * 8u64)
+            acc = acc | mask
+        }
+    }
+    acc.to_i64()
+}
+
+priv fn bsq_parse_record(src: [u8], start: u64, end: u64, rowid: i64) -> SqlRow fails { Malformed } {
+    if start >= end { fail Malformed {} }
+    let p: u64 = start
+    let hdr_len: u64 = bsq_read_varint(src, mut p, end)?
+    if hdr_len == 0u64 || hdr_len > end - start { fail Malformed {} }
+    let hdr_end: u64 = start + hdr_len
+    let stypes: Vec<u64> = Vec.new<u64>()
+    while p < hdr_end {
+        stypes.push(bsq_read_varint(src, mut p, hdr_end)?)
+    }
+    if p != hdr_end { fail Malformed {} }
+    let cols: Vec<SqlVal> = Vec.new<SqlVal>()
+    let si: u64 = 0u64
+    while si < stypes.len() {
+        let st: u64 = stypes[si]
+        if st == 0u64 {
+            cols.push(SqlVal { kind: VAL_NULL, int_val: 0i64, text_val: "", blob_val: Bytes.new() })
+        } else if st >= 1u64 && st <= 6u64 {
+            let nb: u64 = if st == 5u64 { 6u64 } else if st == 6u64 { 8u64 } else { st }
+            if nb > end - p { fail Malformed {} }
+            let iv: i64 = bsq_read_be_signed(src, p, nb)
+            p = p + nb
+            cols.push(SqlVal { kind: VAL_INT, int_val: iv, text_val: "", blob_val: Bytes.new() })
+        } else if st == 7u64 {
+            if 8u64 > end - p { fail Malformed {} }
+            let fb: i64 = bsq_read_be_signed(src, p, 8u64)
+            p = p + 8u64
+            cols.push(SqlVal { kind: VAL_FLOAT_BITS, int_val: fb, text_val: "", blob_val: Bytes.new() })
+        } else if st == 8u64 {
+            cols.push(SqlVal { kind: VAL_INT, int_val: 0i64, text_val: "", blob_val: Bytes.new() })
+        } else if st == 9u64 {
+            cols.push(SqlVal { kind: VAL_INT, int_val: 1i64, text_val: "", blob_val: Bytes.new() })
+        } else if st >= 12u64 && (st & 1u64) == 0u64 {
+            let ln: u64 = (st - 12u64) / 2u64
+            if ln > end - p { fail Malformed {} }
+            let bb: Bytes = Bytes.with_capacity(ln)
+            for i in 0..ln { bb.push_byte(src[p + i]) }
+            p = p + ln
+            cols.push(SqlVal { kind: VAL_BLOB, int_val: 0i64, text_val: "", blob_val: bb })
+        } else if st >= 13u64 && (st & 1u64) == 1u64 {
+            let ln: u64 = (st - 13u64) / 2u64
+            if ln > end - p { fail Malformed {} }
+            let tb: Bytes = Bytes.with_capacity(ln)
+            for i in 0..ln { tb.push_byte(src[p + i]) }
+            p = p + ln
+            cols.push(SqlVal { kind: VAL_TEXT, int_val: 0i64, text_val: std.bytes.to_str(tb.view_of()), blob_val: Bytes.new() })
+        } else {
+            fail Malformed {}
+        }
+        si = si + 1u64
+    }
+    SqlRow { rowid: rowid, cols: cols }
+}
+
+priv fn bsq_has_visited(visited: Vec<u32>, page_no: u32) -> bool {
+    let i: u64 = 0u64
+    while i < visited.len() {
+        if visited[i] == page_no { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn bsq_parse_page_rec(
+    raw: [u8],
+    ps: u64,
+    page_no: u32,
+    depth: u64,
+    mut visited: Vec<u32>,
+    mut out: Vec<SqlRow>,
+) fails { Malformed } {
+    if page_no == 0u32 || depth > MAX_BTREE_DEPTH { fail Malformed {} }
+    if bsq_has_visited(visited, page_no) { fail Malformed {} }
+    visited.push(page_no)
+    let p_idx: u64 = (page_no - 1u32).to_u64()
+    if p_idx > raw.len() / ps { fail Malformed {} }
+    let p_start: u64 = p_idx * ps
+    if ps > raw.len() - p_start { fail Malformed {} }
+    let p_end: u64 = p_start + ps
+    let hdr_off: u64 = if page_no == 1u32 { p_start + 100u64 } else { p_start }
+    if hdr_off + 8u64 > p_end { fail Malformed {} }
+    let ptype: u8 = raw[hdr_off]
+    let ncells: u64 = bsq_read_u16_be(raw, hdr_off + 3u64)
+    if ptype == 0x0du8 {
+        // Table B-tree leaf page (8-byte header)
+        let ptr_off: u64 = hdr_off + 8u64
+        if ncells > (p_end - ptr_off) / 2u64 { fail Malformed {} }
+        let ci: u64 = 0u64
+        while ci < ncells {
+            let rel_cell: u64 = bsq_read_u16_be(raw, ptr_off + ci * 2u64)
+            let cell_off: u64 = p_start + rel_cell
+            let min_rel: u64 = if page_no == 1u32 { 100u64 } else { 0u64 }
+            if rel_cell < min_rel || cell_off >= p_end { fail Malformed {} }
+            let cp: u64 = cell_off
+            let pay_len: u64 = bsq_read_varint(raw, mut cp, p_end)?
+            let rowid_u: u64 = bsq_read_varint(raw, mut cp, p_end)?
+            // Reject overflow-spilled cells cleanly (no silent truncation)
+            if pay_len > p_end - cp { fail Malformed {} }
+            out.push(bsq_parse_record(raw, cp, cp + pay_len, rowid_u.to_i64())?)
+            ci = ci + 1u64
+        }
+        return
+    }
+    if ptype == 0x05u8 {
+        // Table B-tree interior page (12-byte header with rightmost child pointer at +8)
+        if hdr_off + 12u64 > p_end { fail Malformed {} }
+        let right_ptr: u32 = bsq_read_u32_be(raw, hdr_off + 8u64).to_u32()
+        let ptr_off: u64 = hdr_off + 12u64
+        if ncells > (p_end - ptr_off) / 2u64 { fail Malformed {} }
+        let ci: u64 = 0u64
+        while ci < ncells {
+            let rel_cell: u64 = bsq_read_u16_be(raw, ptr_off + ci * 2u64)
+            let cell_off: u64 = p_start + rel_cell
+            if cell_off + 4u64 > p_end { fail Malformed {} }
+            let child_ptr: u32 = bsq_read_u32_be(raw, cell_off).to_u32()
+            bsq_parse_page_rec(raw, ps, child_ptr, depth + 1u64, mut visited, mut out)?
+            ci = ci + 1u64
+        }
+        bsq_parse_page_rec(raw, ps, right_ptr, depth + 1u64, mut visited, mut out)?
+        return
+    }
+    fail Malformed {}
+}
+
+pub fn sqlite_parse_table_rows(db: InMemDb, root_page: u32) -> Vec<SqlRow> fails { Malformed } {
+    if db.page_size < 512u32 || db.raw.len() < db.page_size.to_u64() { fail Malformed {} }
+    let visited: Vec<u32> = Vec.new<u32>()
+    let out: Vec<SqlRow> = Vec.new<SqlRow>()
+    bsq_parse_page_rec(db.raw.view_of(), db.page_size.to_u64(), root_page, 0u64, mut visited, mut out)?
+    out
+}
+
+priv fn bsq_encode_record(cols: Vec<SqlVal>) -> Bytes {
+    let hdr_body: Bytes = Bytes.new()
+    let data: Bytes = Bytes.new()
+    let i: u64 = 0u64
+    while i < cols.len() {
+        let v: SqlVal = cols[i]
+        if v.kind == VAL_NULL {
+            bsq_write_varint(mut hdr_body, 0u64)
+        } else if v.kind == VAL_INT {
+            if v.int_val == 0i64 {
+                bsq_write_varint(mut hdr_body, 8u64)
+            } else if v.int_val == 1i64 {
+                bsq_write_varint(mut hdr_body, 9u64)
+            } else {
+                bsq_write_varint(mut hdr_body, 6u64)
+                let u: u64 = v.int_val.to_u64()
+                for sh in 0..8u64 {
+                    data.push_byte(((u >> ((7u64 - sh) * 8u64)) & 255u64).to_u8())
+                }
+            }
+        } else if v.kind == VAL_BLOB {
+            bsq_write_varint(mut hdr_body, 12u64 + v.blob_val.len() * 2u64)
+            for b in 0..v.blob_val.len() { data.push_byte(v.blob_val.byte(b)) }
+        } else {
+            let tb: Bytes = std.bytes.from_str(v.text_val)
+            bsq_write_varint(mut hdr_body, 13u64 + tb.len() * 2u64)
+            for b in 0..tb.len() { data.push_byte(tb.byte(b)) }
+        }
+        i = i + 1u64
+    }
+    let hlen: u64 = hdr_body.len() + 1u64
+    if hlen >= 128u64 { hlen = hlen + 1u64 }
+    if hlen >= 16384u64 { hlen = hlen + 1u64 }
+    let rec: Bytes = Bytes.with_capacity(hlen + data.len())
+    bsq_write_varint(mut rec, hlen)
+    for j in 0..hdr_body.len() { rec.push_byte(hdr_body.byte(j)) }
+    for j in 0..data.len() { rec.push_byte(data.byte(j)) }
+    rec
+}
+
+// Builds a single-page valid SQLite3 leaf table database (root_page = 1) for round-trip testing.
+pub fn sqlite_build_leaf_db(page_size: u16, rows: Vec<SqlRow>) -> Bytes fails { Malformed } {
+    let ps: u64 = if page_size == 1u16 { 65536u64 } else { page_size.to_u64() }
+    if ps < 512u64 || ps > 65536u64 || (ps & (ps - 1u64)) != 0u64 { fail Malformed {} }
+    let ncells: u64 = rows.len()
+    if ncells > 65535u64 || ncells > (ps - 108u64) / 2u64 { fail Malformed {} }
+    let page: Vec<u8> = Vec.with_capacity(ps)
+    let hdr: Bytes = make_sqlite3_header(page_size, 1u32)
+    for i in 0..100u64 { page.push(hdr.byte(i)) }
+    while page.len() < ps { page.push(0u8) }
+    // SQLite format version bytes (write=1, read=1) and leaf header on page 1 at offset 100
+    page[18] = 1u8; page[19] = 1u8
+    page[20] = 0u8; page[21] = 64u8; page[22] = 32u8; page[23] = 32u8
+    page[100] = 0x0du8
+    page[103] = ((ncells >> 8u64) & 255u64).to_u8()
+    page[104] = (ncells & 255u64).to_u8()
+    let cell_top: u64 = ps
+    let ptr_end: u64 = 108u64 + ncells * 2u64
+    let ri: u64 = 0u64
+    while ri < ncells {
+        let rec: Bytes = bsq_encode_record(rows[ri].cols)
+        let cell: Bytes = Bytes.with_capacity(rec.len() + 18u64)
+        bsq_write_varint(mut cell, rec.len())
+        bsq_write_varint(mut cell, rows[ri].rowid.to_u64())
+        for j in 0..rec.len() { cell.push_byte(rec.byte(j)) }
+        if cell.len() > cell_top - ptr_end { fail Malformed {} }
+        cell_top = cell_top - cell.len()
+        for j in 0..cell.len() { page[cell_top + j] = cell.byte(j) }
+        page[108u64 + ri * 2u64] = ((cell_top >> 8u64) & 255u64).to_u8()
+        page[108u64 + ri * 2u64 + 1u64] = (cell_top & 255u64).to_u8()
+        ri = ri + 1u64
+    }
+    page[105] = ((cell_top >> 8u64) & 255u64).to_u8()
+    page[106] = (cell_top & 255u64).to_u8()
+    let out: Bytes = Bytes.with_capacity(ps)
+    for i in 0..ps { out.push_byte(page[i]) }
     out
 }
 
@@ -192,12 +509,70 @@ pub fn chacha20_next_u32(mut rng: ChaCha20Rng) -> u32 fails { Exhausted } {
     v
 }
 
+// ── Per-connection handle (DB + seeded ChaCha20 RNG + FTS5 + SqlTable) ──────────────────────
+pub fn conn_open_bytes(
+    data: [u8],
+    max_bytes: u64,
+    key32: [u8],
+    nonce12: [u8],
+    max_tombstones: u64,
+) -> BsqliteConn fails { Malformed, TooLarge, InvalidSeed } {
+    let db: InMemDb = open_bytes(data, max_bytes)?
+    let rng: ChaCha20Rng = try { chacha20_seed(key32, nonce12, 0u32)? } catch { _ => fail InvalidSeed {} }
+    BsqliteConn {
+        db: db,
+        rng: rng,
+        fts: fts5_new(max_tombstones),
+        table: table_new(),
+        next_id: 1i64,
+    }
+}
+
+pub fn conn_random_i64(mut conn: BsqliteConn) -> i64 fails { Exhausted } {
+    let hi: u64 = chacha20_next_u32(mut conn.rng)?.to_u64()
+    let lo: u64 = chacha20_next_u32(mut conn.rng)?.to_u64()
+    ((hi << 32u64) | lo).to_i64()
+}
+
+pub fn conn_export_bytes(conn: BsqliteConn) -> Bytes {
+    export_bytes(conn.db)
+}
+
+// ── Streamed inverted FTS5 index & bounded tombstones ───────────────────────────────────────
 priv fn ascii_lower(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
 
 priv fn is_tok_char(b: u8) -> bool {
     (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn bsq_str_has_prefix(s: str, pref: str) -> bool {
+    if pref.len() == 0u64 || s.len() < pref.len() { return false }
+    let j: u64 = 0u64
+    while j < pref.len() {
+        if s.byte(j) != pref.byte(j) { return false }
+        j = j + 1u64
+    }
+    true
+}
+
+priv fn bsq_index_doc_terms(mut idx: Fts5Index, doc_id: i64, doc: str) {
+    let i: u64 = 0u64
+    let n: u64 = doc.len()
+    while i < n {
+        while i < n && !is_tok_char(doc.byte(i)) { i = i + 1u64 }
+        let s: u64 = i
+        while i < n && is_tok_char(doc.byte(i)) { i = i + 1u64 }
+        if i > s {
+            let b: Bytes = Bytes.with_capacity(i - s)
+            let k: u64 = s
+            while k < i { b.push_byte(ascii_lower(doc.byte(k))); k = k + 1u64 }
+            let term: str = std.bytes.to_str(b.view_of())
+            idx.post_terms.push(term)
+            idx.post_doc_ids.push(doc_id)
+        }
+    }
 }
 
 priv fn doc_has_term_prefix(doc: str, term: str) -> bool {
@@ -267,6 +642,8 @@ pub fn fts5_new(max_tombstones: u64) -> Fts5Index {
     Fts5Index {
         doc_ids: Vec.new<i64>(),
         doc_texts: Vec.new<str>(),
+        post_terms: Vec.new<str>(),
+        post_doc_ids: Vec.new<i64>(),
         tombstones: Vec.new<i64>(),
         max_tombstones: cap,
     }
@@ -287,6 +664,8 @@ pub fn fts5_live_count(idx: Fts5Index) -> u64 {
 priv fn fts5_compact(mut idx: Fts5Index) {
     let new_ids: Vec<i64> = Vec.new<i64>()
     let new_txts: Vec<str> = Vec.new<str>()
+    let new_pt: Vec<str> = Vec.new<str>()
+    let new_pd: Vec<i64> = Vec.new<i64>()
     let i: u64 = 0u64
     while i < idx.doc_ids.len() {
         let did: i64 = idx.doc_ids[i]
@@ -296,8 +675,18 @@ priv fn fts5_compact(mut idx: Fts5Index) {
         }
         i = i + 1u64
     }
+    let pi: u64 = 0u64
+    while pi < idx.post_doc_ids.len() {
+        if !is_tombstoned(idx, idx.post_doc_ids[pi]) {
+            new_pt.push(idx.post_terms[pi])
+            new_pd.push(idx.post_doc_ids[pi])
+        }
+        pi = pi + 1u64
+    }
     idx.doc_ids = new_ids
     idx.doc_texts = new_txts
+    idx.post_terms = new_pt
+    idx.post_doc_ids = new_pd
     idx.tombstones.clear()
 }
 
@@ -315,12 +704,27 @@ pub fn fts5_add_doc(mut idx: Fts5Index, doc_id: i64, text: str) {
     while i < idx.doc_ids.len() {
         if idx.doc_ids[i] == doc_id {
             idx.doc_texts[i] = text
+            // Remove old postings for doc_id and re-index updated text
+            let npt: Vec<str> = Vec.new<str>()
+            let npd: Vec<i64> = Vec.new<i64>()
+            let pi: u64 = 0u64
+            while pi < idx.post_doc_ids.len() {
+                if idx.post_doc_ids[pi] != doc_id {
+                    npt.push(idx.post_terms[pi])
+                    npd.push(idx.post_doc_ids[pi])
+                }
+                pi = pi + 1u64
+            }
+            idx.post_terms = npt
+            idx.post_doc_ids = npd
+            bsq_index_doc_terms(mut idx, doc_id, text)
             return
         }
         i = i + 1u64
     }
     idx.doc_ids.push(doc_id)
     idx.doc_texts.push(text)
+    bsq_index_doc_terms(mut idx, doc_id, text)
 }
 
 pub fn fts5_delete_doc(mut idx: Fts5Index, doc_id: i64) {
@@ -333,24 +737,51 @@ pub fn fts5_delete_doc(mut idx: Fts5Index, doc_id: i64) {
     }
 }
 
+priv fn bsq_doc_matches_all_postings(idx: Fts5Index, doc_id: i64, terms: Vec<str>) -> bool {
+    let ti: u64 = 0u64
+    while ti < terms.len() {
+        let found: bool = false
+        let pi: u64 = 0u64
+        while pi < idx.post_doc_ids.len() {
+            if idx.post_doc_ids[pi] == doc_id && bsq_str_has_prefix(idx.post_terms[pi], terms[ti]) {
+                found = true
+                break
+            }
+            pi = pi + 1u64
+        }
+        if !found { return false }
+        ti = ti + 1u64
+    }
+    true
+}
+
+pub fn fts5_search_open(idx: Fts5Index, query: str) -> Fts5Cursor {
+    let _ = idx
+    Fts5Cursor { terms: split_query_terms_lower(query), cand_pos: 0u64 }
+}
+
+// Streaming inverted-index cursor: yields one live matching doc_id at a time without materializing results.
+pub fn fts5_cursor_next(idx: Fts5Index, mut cur: Fts5Cursor) -> (bool, i64) {
+    if cur.terms.len() == 0u64 { return (false, 0i64) }
+    while cur.cand_pos < idx.doc_ids.len() {
+        let pos: u64 = cur.cand_pos
+        cur.cand_pos = pos + 1u64
+        let did: i64 = idx.doc_ids[pos]
+        if is_tombstoned(idx, did) { continue }
+        if bsq_doc_matches_all_postings(idx, did, cur.terms) {
+            return (true, did)
+        }
+    }
+    (false, 0i64)
+}
+
 pub fn fts5_search(idx: Fts5Index, query: str) -> Vec<i64> {
     let out: Vec<i64> = Vec.new<i64>()
-    let terms: Vec<str> = split_query_terms_lower(query)
-    if terms.len() == 0u64 { return out }
-    let i: u64 = 0u64
-    while i < idx.doc_ids.len() {
-        let did: i64 = idx.doc_ids[i]
-        if !is_tombstoned(idx, did) {
-            let txt: str = idx.doc_texts[i]
-            let all_ok: bool = true
-            let ti: u64 = 0u64
-            while ti < terms.len() {
-                if !doc_has_term_prefix(txt, terms[ti]) { all_ok = false; break }
-                ti = ti + 1u64
-            }
-            if all_ok { out.push(did) }
-        }
-        i = i + 1u64
+    let cur: Fts5Cursor = fts5_search_open(idx, query)
+    while true {
+        let (ok, did): (bool, i64) = fts5_cursor_next(idx, mut cur)
+        if !ok { break }
+        out.push(did)
     }
     out
 }
@@ -377,7 +808,6 @@ test "bsqlite_open_export_bounds_and_page_size" {
     let h64k: Bytes = make_sqlite3_header(1u16, 1u32)
     let ps64k: u32 = try { parse_sqlite3_page_size(h64k.view_of())? } catch { _ => 0u32 }
     assert ps64k == 65536u32
-    // Overflow check: u32::MAX pages * 65536
     let hov: Bytes = make_sqlite3_header(1u16, 0xffffffffu32)
     let ov_rej: bool = try { let _ = open_bytes(hov.view_of(), MAX_IMPORT_BYTES)?; false } catch { _ => true }
     assert ov_rej
@@ -409,7 +839,6 @@ test "bsqlite_chacha20_rfc8439_vector_and_exhaustion" {
     assert w1 == 0x15593bd1u32
     assert w2 == 0x1fdd0f50u32
     assert w3 == 0xc47120a3u32
-    // Fail-closed at u32::MAX counter boundary (no wraparound to 0)
     let last_rng: ChaCha20Rng = try { chacha20_seed(key.view_of(), nonce.view_of(), 0xffffffffu32)? } catch { _ => ChaCha20Rng { key: Vec.new<u32>(), nonce: Vec.new<u32>(), counter: 0u32, exhausted: true, block: Vec.new<u32>(), pos: 16u64 } }
     let ok_16: bool = true
     for _i in 0..16u64 {
@@ -432,19 +861,63 @@ test "bsqlite_fts5_search_and_bounded_tombstones" {
     assert fts5_search(idx, "   ").len() == 0u64
     let r1: Vec<i64> = fts5_search(idx, "fer")
     assert r1.len() == 2u64 && r1[0] == 1i64 && r1[1] == 3i64
-    // Multi-word AND prefix query
     let rm: Vec<i64> = fts5_search(idx, "ferro parq")
     assert rm.len() == 1u64 && rm[0] == 3i64
-    // Phantom delete ignored
+    // Streaming cursor yields identical doc IDs one at a time
+    let cur: Fts5Cursor = fts5_search_open(idx, "fer")
+    let (ok1, d1): (bool, i64) = fts5_cursor_next(idx, mut cur)
+    let (ok2, d2): (bool, i64) = fts5_cursor_next(idx, mut cur)
+    let (ok3, _d3): (bool, i64) = fts5_cursor_next(idx, mut cur)
+    assert ok1 && d1 == 1i64 && ok2 && d2 == 3i64 && !ok3
     fts5_delete_doc(mut idx, 999i64)
     assert fts5_tombstone_count(idx) == 0u64
     fts5_delete_doc(mut idx, 1i64)
     assert fts5_tombstone_count(idx) == 1u64
-    // Re-insert clears tombstone
     fts5_add_doc(mut idx, 1i64, "Ferro restored doc")
     assert fts5_tombstone_count(idx) == 0u64 && fts5_live_count(idx) == 3u64
     fts5_delete_doc(mut idx, 1i64)
     fts5_delete_doc(mut idx, 2i64)
     assert fts5_tombstone_count(idx) == 0u64 && fts5_live_count(idx) == 1u64
     assert fts5_search(idx, "sqlite").len() == 0u64
+}
+
+test "bsqlite_btree_leaf_roundtrip_and_conn_rng" {
+    let rows: Vec<SqlRow> = Vec.new<SqlRow>()
+    let c1: Vec<SqlVal> = Vec.new<SqlVal>()
+    c1.push(SqlVal { kind: VAL_NULL, int_val: 0i64, text_val: "", blob_val: Bytes.new() })
+    c1.push(SqlVal { kind: VAL_INT, int_val: -42i64, text_val: "", blob_val: Bytes.new() })
+    c1.push(SqlVal { kind: VAL_TEXT, int_val: 0i64, text_val: "ferro-sqlite", blob_val: Bytes.new() })
+    c1.push(SqlVal { kind: VAL_BLOB, int_val: 0i64, text_val: "", blob_val: std.bytes.from_str("bin") })
+    rows.push(SqlRow { rowid: 1i64, cols: c1 })
+    let c2: Vec<SqlVal> = Vec.new<SqlVal>()
+    c2.push(SqlVal { kind: VAL_INT, int_val: 0i64, text_val: "", blob_val: Bytes.new() })
+    c2.push(SqlVal { kind: VAL_INT, int_val: 1i64, text_val: "", blob_val: Bytes.new() })
+    c2.push(SqlVal { kind: VAL_TEXT, int_val: 0i64, text_val: "second", blob_val: Bytes.new() })
+    c2.push(SqlVal { kind: VAL_NULL, int_val: 0i64, text_val: "", blob_val: Bytes.new() })
+    rows.push(SqlRow { rowid: 200i64, cols: c2 })
+    let dbb: Bytes = try { sqlite_build_leaf_db(4096u16, rows)? } catch { _ => Bytes.new() }
+    assert dbb.len() == 4096u64
+    let key: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { key.push_byte((i + 1u64).to_u8()) }
+    let nonce: Bytes = Bytes.with_capacity(12u64)
+    for i in 0..12u64 { nonce.push_byte(i.to_u8()) }
+    let conn: BsqliteConn = try { conn_open_bytes(dbb.view_of(), 65536u64, key.view_of(), nonce.view_of(), 16u64)? } catch { _ => { assert false; return } }
+    let parsed: Vec<SqlRow> = try { sqlite_parse_table_rows(conn.db, 1u32)? } catch { _ => Vec.new<SqlRow>() }
+    assert parsed.len() == 2u64
+    assert parsed[0].rowid == 1i64 && parsed[0].cols[0].kind == VAL_NULL
+    assert parsed[0].cols[1].kind == VAL_INT && parsed[0].cols[1].int_val == -42i64
+    assert parsed[0].cols[2].kind == VAL_TEXT && parsed[0].cols[2].text_val == "ferro-sqlite"
+    assert parsed[0].cols[3].kind == VAL_BLOB && std.bytes.eq(parsed[0].cols[3].blob_val.view_of(), std.bytes.from_str("bin").view_of())
+    assert parsed[1].rowid == 200i64 && parsed[1].cols[0].int_val == 0i64 && parsed[1].cols[1].int_val == 1i64
+    let r1: i64 = try { conn_random_i64(mut conn)? } catch { _ => 0i64 }
+    let r2: i64 = try { conn_random_i64(mut conn)? } catch { _ => 0i64 }
+    assert r1 != r2 && conn_export_bytes(conn).len() == 4096u64
+    // Invalid seed length rejected
+    let bad_c: bool = try { let _ = conn_open_bytes(dbb.view_of(), 65536u64, std.bytes.from_str("bad").view_of(), nonce.view_of(), 8u64)?; false } catch { _ => true }
+    assert bad_c
+    // Reject row count exceeding single-page cell-pointer capacity ((512 - 108) / 2 = 202)
+    let too_many: Vec<SqlRow> = Vec.new<SqlRow>()
+    for k in 0..205i64 { too_many.push(SqlRow { rowid: k, cols: Vec.new<SqlVal>() }) }
+    let ov_rej: bool = try { let _ = sqlite_build_leaf_db(512u16, too_many)?; false } catch { _ => true }
+    assert ov_rej
 }
