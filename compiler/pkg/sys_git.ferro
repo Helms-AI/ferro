@@ -1361,3 +1361,185 @@ pub fn pkg_resolve_monorepo_member(cache: str, url: str, commit: str, dep_name: 
     let _ = pkg_ws_member_receipt_write(cache, url, commit, dep_name, found_rel)
     found_rel
 }
+
+// ── FFI archive fetch & constant-time SHA-256 verification (Wave 1b.4) ──────────────────────
+pub fn pkg_sha256_hex_bytes(data: [u8]) -> str {
+    let d: [u8; 32] = std.hash.sha256(data)
+    let digits: str = "0123456789abcdef"
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let b: u8 = d[i]
+        out.push_byte(digits.byte(((b >> 4u8) & 0x0fu8).to_u64()))
+        out.push_byte(digits.byte((b & 0x0fu8).to_u64()))
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn pkg_ct_eq_64(a: str, b: str) -> bool {
+    if a.len() != 64u64 || b.len() != 64u64 { return false }
+    let diff: u8 = 0u8
+    let i: u64 = 0u64
+    while i < 64u64 {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i = i + 1u64
+    }
+    diff == 0u8
+}
+
+priv fn pkg_curl_exe() -> str {
+    let defs: Vec<str> = Vec.new<str>()
+    defs.push("/usr/bin/curl")
+    defs.push("/opt/homebrew/bin/curl")
+    defs.push("/usr/local/bin/curl")
+    let i: u64 = 0u64
+    while i < defs.len() {
+        let st: StatInfo = sys_lstat(defs[i])
+        if st.exists && st.kind == STAT_FILE { return defs[i] }
+        i = i + 1u64
+    }
+    ""
+}
+
+priv fn pkg_curl_isolated_env() -> Vec<str> {
+    let env: Vec<str> = Vec.new<str>()
+    push_env_if_set(mut env, "PATH")
+    push_env_if_set(mut env, "TMPDIR")
+    push_env_if_set(mut env, "HTTPS_PROXY")
+    push_env_if_set(mut env, "https_proxy")
+    push_env_if_set(mut env, "NO_PROXY")
+    push_env_if_set(mut env, "no_proxy")
+    push_env_if_set(mut env, "SSL_CERT_FILE")
+    push_env_if_set(mut env, "SSL_CERT_DIR")
+    push_env_if_set(mut env, "CURL_CA_BUNDLE")
+    push_env_if_set(mut env, "LANG")
+    push_env_if_set(mut env, "LC_ALL")
+    env
+}
+
+priv fn sys_read_all_fd_strict(fd: i32, max_bytes: u64, mut overflowed: bool) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(4096u64)
+    let tmp: Bytes = alloc_zero_bytes(16384u64)
+    overflowed = false
+    loop {
+        let got: i64 = read(fd, tmp.as_cstr(), 16384u64)
+        if got <= 0i64 { break }
+        let g: u64 = got.to_u64()
+        if g > max_bytes || out.len() > max_bytes - g {
+            overflowed = true
+            break
+        }
+        let i: u64 = 0u64
+        while i < g { out.push_byte(tmp.byte(i)); i = i + 1u64 }
+    }
+    out
+}
+
+priv fn pkg_verify_file_sha256(path: str, want_hex: str, mut err: str) -> bool {
+    let max_bytes: u64 = 67108864u64
+    let fd: i32 = libc_open(path.as_cstr(), flag_o_rdonly() | flag_o_nofollow(), 0u32)
+    if fd < 0i32 { err = "cannot open FFI archive (refusing symlink or missing file): ${path}"; return false }
+    let st: StatInfo = sys_fstat(fd)
+    if !st.exists || st.kind != STAT_FILE {
+        let _ = close(fd)
+        err = "FFI archive path is not a regular file: ${path}"
+        return false
+    }
+    let overflowed: bool = false
+    let data: Bytes = sys_read_all_fd_strict(fd, max_bytes, mut overflowed)
+    let _ = close(fd)
+    if overflowed || data.len() > max_bytes {
+        err = "FFI archive exceeds 64 MiB limit: ${path}"
+        return false
+    }
+    if data.len() == 0u64 {
+        err = "FFI archive is empty: ${path}"
+        return false
+    }
+    let got_hex: str = pkg_sha256_hex_bytes(data.view_of())
+    if !pkg_ct_eq_64(got_hex, want_hex) {
+        err = "FFI archive SHA-256 mismatch: expected ${want_hex}, got ${got_hex}"
+        return false
+    }
+    true
+}
+
+pub fn pkg_fetch_and_verify_ffi_archive(cache: str, a: FfiArchive, offline: bool, frozen: bool, mut err: str) -> str {
+    let base_err: str = validate_ffi_archive(a, true, true)
+    if base_err.len() > 0u64 { err = base_err; return "" }
+    let native_dir: str = p_path_join(cache, "native")
+    let nd_st: StatInfo = sys_lstat(native_dir)
+    if nd_st.exists && nd_st.kind != STAT_DIR {
+        err = "native archive cache dir is not a real directory (refusing symlink): ${native_dir}"
+        return ""
+    }
+    let dest: str = p_path_join(native_dir, a.sha256)
+    let dst_st: StatInfo = sys_lstat(dest)
+    if dst_st.exists {
+        if dst_st.kind != STAT_FILE {
+            err = "cached FFI archive path is not a regular file: ${dest}"
+            return ""
+        }
+        let verr: str = ""
+        if !pkg_verify_file_sha256(dest, a.sha256, mut verr) {
+            err = verr
+            return ""
+        }
+        return dest
+    }
+    if offline || frozen {
+        err = validate_ffi_archive(a, false, false)
+        return ""
+    }
+    if !sys_mkdir_all(native_dir, 448u32) {
+        err = "cannot create native archive cache dir: ${native_dir}"
+        return ""
+    }
+    let nd_st2: StatInfo = sys_lstat(native_dir)
+    if !nd_st2.exists || nd_st2.kind != STAT_DIR {
+        err = "native archive cache dir is not a real directory: ${native_dir}"
+        return ""
+    }
+    let curl: str = pkg_curl_exe()
+    if curl.len() == 0u64 {
+        err = "curl executable not found for FFI archive download"
+        return ""
+    }
+    let tmp: str = p_path_join(native_dir, ".tmp-${a.sha256}-${getpid()}-${std.perf.now_ns()}")
+    let _ = unlink(tmp.as_cstr())
+    let args: Vec<str> = Vec.new<str>()
+    args.push("-q")
+    args.push("--proto"); args.push("=https")
+    args.push("--proto-redir"); args.push("=https")
+    args.push("--tlsv1.2")
+    args.push("--max-redirs"); args.push("3")
+    args.push("--max-filesize"); args.push("67108864")
+    args.push("--connect-timeout"); args.push("15")
+    args.push("--max-time"); args.push("120")
+    args.push("-fsSL")
+    args.push("--output"); args.push(tmp)
+    args.push("--")
+    args.push(a.url)
+    let empty: Bytes = Bytes.new()
+    let env: Vec<str> = pkg_curl_isolated_env()
+    let res: ExecResult = sys_exec_raw(curl, args, env, empty.view_of(), "")
+    if !res.ok {
+        let _ = unlink(tmp.as_cstr())
+        err = "FFI archive download failed for '${a.target}': ${p_trim(res.stderr_str)}"
+        return ""
+    }
+    let verr: str = ""
+    if !pkg_verify_file_sha256(tmp, a.sha256, mut verr) {
+        let _ = unlink(tmp.as_cstr())
+        err = verr
+        return ""
+    }
+    let _ = chmod(tmp.as_cstr(), 292u32)
+    if rename(tmp.as_cstr(), dest.as_cstr()) != 0i32 {
+        let _ = unlink(tmp.as_cstr())
+        err = "cannot publish verified FFI archive to ${dest}"
+        return ""
+    }
+    dest
+}

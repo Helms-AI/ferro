@@ -1,5 +1,475 @@
-// Ferro pkg.parquet: Apache Parquet PAR1 file framing & RLE hybrid run-length encoder/decoder.
+// Ferro pkg.parquet: Apache Parquet PAR1 writers (in-memory & sink-backed O(page_cap)),
+// Thrift TCompactProtocol FileMetaData/PageHeader encoder & depth-bounded decoder,
+// RLE hybrid codec, and bounded RFC 1952 gzip stored-block encoder/decoder.
 namespace pkg.parquet;
+
+pub struct Malformed {}
+pub struct TooLarge {}
+
+pub const MAX_THRIFT_DEPTH: u64 = 32u64
+pub const MAX_FOOTER_BYTES: u64 = 134217728u64
+
+pub const PQ_TYPE_INT64: i32 = 2i32
+pub const PQ_TYPE_BYTE_ARRAY: i32 = 6i32
+pub const PQ_REP_REQUIRED: i32 = 0i32
+pub const PQ_ENC_PLAIN: i32 = 0i32
+pub const PQ_ENC_RLE: i32 = 3i32
+pub const PQ_CODEC_UNCOMPRESSED: i32 = 0i32
+pub const PQ_CODEC_GZIP: i32 = 2i32
+pub const PQ_PAGE_DATA: i32 = 0i32
+
+// TCompactProtocol wire type tags
+priv const PQ_CT_STOP: u8 = 0u8
+priv const PQ_CT_BOOL_TRUE: u8 = 1u8
+priv const PQ_CT_BOOL_FALSE: u8 = 2u8
+priv const PQ_CT_BYTE: u8 = 3u8
+priv const PQ_CT_I16: u8 = 4u8
+priv const PQ_CT_I32: u8 = 5u8
+priv const PQ_CT_I64: u8 = 6u8
+priv const PQ_CT_DOUBLE: u8 = 7u8
+priv const PQ_CT_BINARY: u8 = 8u8
+priv const PQ_CT_LIST: u8 = 9u8
+priv const PQ_CT_SET: u8 = 10u8
+priv const PQ_CT_MAP: u8 = 11u8
+priv const PQ_CT_STRUCT: u8 = 12u8
+priv const PQ_CT_UUID: u8 = 13u8
+
+pub struct ParquetWriter {
+    pub page_cap: u64,
+    pub pages_flushed: u64,
+    pub total_rows: u64,
+    pub use_gzip: bool,
+    priv finished: bool,
+    priv cur_page: Bytes,
+    priv stream: Bytes,
+}
+
+pub struct ParquetFileMeta {
+    pub version: i32,
+    pub num_rows: i64,
+    pub col_name: str,
+    pub col_type: i32,
+    pub codec: i32,
+    pub data_page_offset: i64,
+    pub total_uncompressed_size: i64,
+    pub total_compressed_size: i64,
+    pub created_by: str,
+}
+
+pub struct ParquetSinkWriter {
+    pub col_name: str,
+    pub col_type: i32,
+    pub page_cap: u64,
+    pub use_gzip: bool,
+    pub pages_flushed: u64,
+    pub total_rows: u64,
+    pub total_uncompressed_size: u64,
+    pub total_compressed_size: u64,
+    pub data_page_offset: u64,
+    pub bytes_written: u64,
+    priv cur_page_rows: u64,
+    priv finished: bool,
+    priv cur_page: Bytes,
+}
+
+@overflow(wrap)
+pub fn crc32_ieee(data: [u8]) -> u32 {
+    let crc: u64 = 0xffffffffu64
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u64()
+        for _b in 0..8u64 {
+            let m: u64 = 0u64 - (crc & 1u64)
+            crc = (crc >> 1u64) ^ (0xedb88320u64 & m)
+        }
+    }
+    ((crc ^ 0xffffffffu64) & 0xffffffffu64).to_u32()
+}
+
+priv fn pq_push_u16_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+}
+
+priv fn pq_push_u32_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+}
+
+priv fn pq_push_u64_le(mut out: Bytes, v: u64) {
+    for b in 0..8u64 { out.push_byte(((v >> (b * 8u64)) & 255u64).to_u8()) }
+}
+
+priv fn pq_read_u16_le(src: [u8], off: u64) -> u64 {
+    src[off].to_u64() | (src[off + 1u64].to_u64() << 8u64)
+}
+
+priv fn pq_read_u32_le(src: [u8], off: u64) -> u64 {
+    src[off].to_u64()
+        | (src[off + 1u64].to_u64() << 8u64)
+        | (src[off + 2u64].to_u64() << 16u64)
+        | (src[off + 3u64].to_u64() << 24u64)
+}
+
+pub fn gzip_stored_block(data: [u8]) -> Bytes {
+    let n: u64 = data.len()
+    let out: Bytes = Bytes.with_capacity(n + 32u64)
+    out.push_byte(0x1fu8); out.push_byte(0x8bu8); out.push_byte(0x08u8); out.push_byte(0x00u8)
+    out.push_byte(0x00u8); out.push_byte(0x00u8); out.push_byte(0x00u8); out.push_byte(0x00u8)
+    out.push_byte(0x00u8); out.push_byte(0xffu8)
+    if n == 0u64 {
+        out.push_byte(0x01u8)
+        pq_push_u16_le(mut out, 0u64)
+        pq_push_u16_le(mut out, 0xffffu64)
+    } else {
+        let off: u64 = 0u64
+        while off < n {
+            let rem: u64 = n - off
+            let chunk: u64 = if rem > 65535u64 { 65535u64 } else { rem }
+            let is_last: bool = off + chunk == n
+            out.push_byte(if is_last { 0x01u8 } else { 0x00u8 })
+            pq_push_u16_le(mut out, chunk)
+            pq_push_u16_le(mut out, chunk ^ 0xffffu64)
+            let i: u64 = 0u64
+            while i < chunk {
+                out.push_byte(data[off + i])
+                i = i + 1u64
+            }
+            off = off + chunk
+        }
+    }
+    pq_push_u32_le(mut out, crc32_ieee(data).to_u64())
+    pq_push_u32_le(mut out, n & 0xffffffffu64)
+    out
+}
+
+pub fn gzip_decode_stored_bounded(src: [u8], max_out: u64) -> Bytes fails { Malformed, TooLarge } {
+    if src.len() < 23u64 { fail Malformed {} }
+    if src[0] != 0x1fu8 || src[1] != 0x8bu8 || src[2] != 0x08u8 { fail Malformed {} }
+    let flags: u8 = src[3]
+    if flags != 0u8 { fail Malformed {} }
+    let pos: u64 = 10u64
+    let trailer_lim: u64 = src.len() - 8u64
+    let out: Bytes = Bytes.with_capacity(64u64)
+    let done: bool = false
+    while !done {
+        if pos + 5u64 > trailer_lim { fail Malformed {} }
+        let hdr: u8 = src[pos]
+        pos = pos + 1u64
+        let btype: u8 = (hdr >> 1u8) & 0x03u8
+        if btype != 0u8 || (hdr & 0xf8u8) != 0u8 { fail Malformed {} }
+        done = (hdr & 0x01u8) != 0u8
+        let blen: u64 = pq_read_u16_le(src, pos)
+        let nlen: u64 = pq_read_u16_le(src, pos + 2u64)
+        pos = pos + 4u64
+        if (blen ^ nlen) != 0xffffu64 { fail Malformed {} }
+        if pos + blen > trailer_lim { fail Malformed {} }
+        if out.len() > max_out || blen > max_out - out.len() { fail TooLarge {} }
+        let i: u64 = 0u64
+        while i < blen {
+            out.push_byte(src[pos + i])
+            i = i + 1u64
+        }
+        pos = pos + blen
+    }
+    if pos != trailer_lim { fail Malformed {} }
+    let exp_crc: u64 = pq_read_u32_le(src, pos)
+    let exp_sz: u64 = pq_read_u32_le(src, pos + 4u64)
+    if crc32_ieee(out.view_of()).to_u64() != exp_crc { fail Malformed {} }
+    if (out.len() & 0xffffffffu64) != exp_sz { fail Malformed {} }
+    out
+}
+
+// ── Apache Thrift TCompactProtocol encoder & bounded decoder ────────────────────────────────
+priv fn pq_thrift_write_uvarint(mut out: Bytes, v0: u64) {
+    let v: u64 = v0
+    while v >= 128u64 {
+        out.push_byte(((v & 127u64) | 128u64).to_u8())
+        v = v >> 7u64
+    }
+    out.push_byte(v.to_u8())
+}
+
+priv fn pq_thrift_read_uvarint(src: [u8], mut pos: u64, end: u64) -> u64 fails { Malformed } {
+    let val: u64 = 0u64
+    let shift: u64 = 0u64
+    while shift < 64u64 {
+        if pos >= end { fail Malformed {} }
+        let b: u64 = src[pos].to_u64()
+        pos = pos + 1u64
+        if shift == 63u64 && (b & 0xfeu64) != 0u64 { fail Malformed {} }
+        val = val | ((b & 127u64) << shift)
+        if (b & 128u64) == 0u64 { return val }
+        shift = shift + 7u64
+    }
+    fail Malformed {}
+}
+
+@overflow(wrap)
+priv fn pq_zigzag_i64(v: i64) -> u64 {
+    let u: u64 = v.to_u64()
+    let sign: u64 = (v >> 63i64).to_u64()
+    (u << 1u64) ^ sign
+}
+
+@overflow(wrap)
+priv fn pq_unzigzag_i64(u: u64) -> i64 {
+    let neg: u64 = 0u64 - (u & 1u64)
+    ((u >> 1u64) ^ neg).to_i64()
+}
+
+priv fn pq_thrift_write_zigzag_i32(mut out: Bytes, v: i32) {
+    pq_thrift_write_uvarint(mut out, pq_zigzag_i64(v.to_i64()))
+}
+
+priv fn pq_thrift_write_zigzag_i64(mut out: Bytes, v: i64) {
+    pq_thrift_write_uvarint(mut out, pq_zigzag_i64(v))
+}
+
+priv fn pq_thrift_read_zigzag_i64(src: [u8], mut pos: u64, end: u64) -> i64 fails { Malformed } {
+    pq_unzigzag_i64(pq_thrift_read_uvarint(src, mut pos, end)?)
+}
+
+priv fn pq_thrift_write_field_hdr(mut out: Bytes, mut last_id: i32, fid: i32, wire_ty: u8) {
+    if fid > last_id && fid - last_id <= 15i32 {
+        let delta: u8 = (fid - last_id).to_u8()
+        out.push_byte((delta << 4u8) | (wire_ty & 0x0fu8))
+    } else {
+        out.push_byte(wire_ty & 0x0fu8)
+        pq_thrift_write_zigzag_i32(mut out, fid)
+    }
+    last_id = fid
+}
+
+priv fn pq_thrift_write_binary(mut out: Bytes, data: [u8]) {
+    pq_thrift_write_uvarint(mut out, data.len())
+    for i in 0..data.len() { out.push_byte(data[i]) }
+}
+
+priv fn pq_thrift_write_str(mut out: Bytes, s: str) {
+    let bs: Bytes = std.bytes.from_str(s)
+    pq_thrift_write_binary(mut out, bs.view_of())
+}
+
+priv fn pq_thrift_write_list_hdr(mut out: Bytes, elem_ty: u8, count: u64) {
+    if count < 15u64 {
+        out.push_byte((count.to_u8() << 4u8) | (elem_ty & 0x0fu8))
+    } else {
+        out.push_byte(0xf0u8 | (elem_ty & 0x0fu8))
+        pq_thrift_write_uvarint(mut out, count)
+    }
+}
+
+priv fn pq_thrift_read_field_hdr(src: [u8], mut pos: u64, end: u64, mut last_id: i32) -> (i32, u8) fails { Malformed } {
+    if pos >= end { fail Malformed {} }
+    let hdr: u8 = src[pos]
+    pos = pos + 1u64
+    let wt: u8 = hdr & 0x0fu8
+    if wt == PQ_CT_STOP { return (0i32, PQ_CT_STOP) }
+    let delta: u8 = (hdr >> 4u8) & 0x0fu8
+    let fid: i32 = 0i32
+    if delta == 0u8 {
+        let z: i64 = pq_thrift_read_zigzag_i64(src, mut pos, end)?
+        if z < -32768i64 || z > 32767i64 { fail Malformed {} }
+        fid = z.to_i32()
+    } else {
+        let next_id: i64 = last_id.to_i64() + delta.to_i64()
+        if next_id > 32767i64 { fail Malformed {} }
+        fid = next_id.to_i32()
+    }
+    last_id = fid
+    (fid, wt)
+}
+
+priv fn pq_thrift_read_binary_str(src: [u8], mut pos: u64, end: u64) -> str fails { Malformed } {
+    let ln: u64 = pq_thrift_read_uvarint(src, mut pos, end)?
+    if ln > end - pos { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity(ln)
+    for i in 0..ln { out.push_byte(src[pos + i]) }
+    pos = pos + ln
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn pq_thrift_read_list_hdr(src: [u8], mut pos: u64, end: u64) -> (u8, u64) fails { Malformed } {
+    if pos >= end { fail Malformed {} }
+    let hdr: u8 = src[pos]
+    pos = pos + 1u64
+    let sz_n: u64 = (hdr >> 4u8).to_u64()
+    let ety: u8 = hdr & 0x0fu8
+    let cnt: u64 = if sz_n == 15u64 { pq_thrift_read_uvarint(src, mut pos, end)? } else { sz_n }
+    if cnt > 16777216u64 { fail Malformed {} }
+    (ety, cnt)
+}
+
+priv fn pq_thrift_skip_field(src: [u8], mut pos: u64, end: u64, wt: u8, depth: u64, mut ops_left: u64) fails { Malformed, TooLarge } {
+    if depth > MAX_THRIFT_DEPTH || ops_left == 0u64 { fail TooLarge {} }
+    ops_left = ops_left - 1u64
+    if wt == PQ_CT_BOOL_TRUE || wt == PQ_CT_BOOL_FALSE { return }
+    if wt == PQ_CT_BYTE {
+        if pos + 1u64 > end { fail Malformed {} }
+        pos = pos + 1u64
+        return
+    }
+    if wt == PQ_CT_I16 || wt == PQ_CT_I32 || wt == PQ_CT_I64 {
+        let _ = pq_thrift_read_uvarint(src, mut pos, end)?
+        return
+    }
+    if wt == PQ_CT_DOUBLE {
+        if pos + 8u64 > end { fail Malformed {} }
+        pos = pos + 8u64
+        return
+    }
+    if wt == PQ_CT_UUID {
+        if pos + 16u64 > end { fail Malformed {} }
+        pos = pos + 16u64
+        return
+    }
+    if wt == PQ_CT_BINARY {
+        let ln: u64 = pq_thrift_read_uvarint(src, mut pos, end)?
+        if ln > end - pos { fail Malformed {} }
+        pos = pos + ln
+        return
+    }
+    if wt == PQ_CT_LIST || wt == PQ_CT_SET {
+        let (ety, cnt): (u8, u64) = pq_thrift_read_list_hdr(src, mut pos, end)?
+        if cnt > ops_left { fail TooLarge {} }
+        if ety != PQ_CT_BOOL_TRUE && ety != PQ_CT_BOOL_FALSE && cnt > end - pos { fail Malformed {} }
+        for _i in 0..cnt {
+            pq_thrift_skip_field(src, mut pos, end, ety, depth + 1u64, mut ops_left)?
+        }
+        return
+    }
+    if wt == PQ_CT_MAP {
+        let cnt: u64 = pq_thrift_read_uvarint(src, mut pos, end)?
+        if cnt > 16777216u64 || cnt > ops_left { fail TooLarge {} }
+        if cnt == 0u64 { return }
+        if pos >= end { fail Malformed {} }
+        let kv: u8 = src[pos]
+        pos = pos + 1u64
+        let kt: u8 = (kv >> 4u8) & 0x0fu8
+        let vt: u8 = kv & 0x0fu8
+        let k_zero: bool = kt == PQ_CT_BOOL_TRUE || kt == PQ_CT_BOOL_FALSE
+        let v_zero: bool = vt == PQ_CT_BOOL_TRUE || vt == PQ_CT_BOOL_FALSE
+        if (!k_zero || !v_zero) && cnt > end - pos { fail Malformed {} }
+        for _i in 0..cnt {
+            pq_thrift_skip_field(src, mut pos, end, kt, depth + 1u64, mut ops_left)?
+            pq_thrift_skip_field(src, mut pos, end, vt, depth + 1u64, mut ops_left)?
+        }
+        return
+    }
+    if wt == PQ_CT_STRUCT {
+        let last: i32 = 0i32
+        while true {
+            let (_fid, fwt): (i32, u8) = pq_thrift_read_field_hdr(src, mut pos, end, mut last)?
+            if fwt == PQ_CT_STOP { break }
+            pq_thrift_skip_field(src, mut pos, end, fwt, depth + 1u64, mut ops_left)?
+        }
+        return
+    }
+    fail Malformed {}
+}
+
+pub fn encode_data_page_header(num_values: i32, uncomp_sz: i32, comp_sz: i32) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(48u64)
+    let last: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut last, 1i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, PQ_PAGE_DATA)
+    pq_thrift_write_field_hdr(mut out, mut last, 2i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, uncomp_sz)
+    pq_thrift_write_field_hdr(mut out, mut last, 3i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, comp_sz)
+    pq_thrift_write_field_hdr(mut out, mut last, 5i32, PQ_CT_STRUCT)
+    let dlast: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut dlast, 1i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, num_values)
+    pq_thrift_write_field_hdr(mut out, mut dlast, 2i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, PQ_ENC_PLAIN)
+    pq_thrift_write_field_hdr(mut out, mut dlast, 3i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, PQ_ENC_RLE)
+    pq_thrift_write_field_hdr(mut out, mut dlast, 4i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, PQ_ENC_RLE)
+    out.push_byte(PQ_CT_STOP)
+    out.push_byte(PQ_CT_STOP)
+    out
+}
+
+pub fn encode_file_metadata(
+    col_name: str,
+    col_type: i32,
+    codec: i32,
+    num_rows: i64,
+    total_uncomp: i64,
+    total_comp: i64,
+    data_page_offset: i64,
+) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(160u64)
+    let last: i32 = 0i32
+    // 1: version = 1
+    pq_thrift_write_field_hdr(mut out, mut last, 1i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, 1i32)
+    // 2: schema = [root("ferro_schema", num_children=1), col(type, REQUIRED, name)]
+    pq_thrift_write_field_hdr(mut out, mut last, 2i32, PQ_CT_LIST)
+    pq_thrift_write_list_hdr(mut out, PQ_CT_STRUCT, 2u64)
+    let s0: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut s0, 4i32, PQ_CT_BINARY)
+    pq_thrift_write_str(mut out, "ferro_schema")
+    pq_thrift_write_field_hdr(mut out, mut s0, 5i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, 1i32)
+    out.push_byte(PQ_CT_STOP)
+    let s1: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut s1, 1i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, col_type)
+    pq_thrift_write_field_hdr(mut out, mut s1, 3i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, PQ_REP_REQUIRED)
+    pq_thrift_write_field_hdr(mut out, mut s1, 4i32, PQ_CT_BINARY)
+    pq_thrift_write_str(mut out, col_name)
+    out.push_byte(PQ_CT_STOP)
+    // 3: num_rows
+    pq_thrift_write_field_hdr(mut out, mut last, 3i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, num_rows)
+    // 4: row_groups
+    pq_thrift_write_field_hdr(mut out, mut last, 4i32, PQ_CT_LIST)
+    pq_thrift_write_list_hdr(mut out, PQ_CT_STRUCT, 1u64)
+    let rg: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut rg, 1i32, PQ_CT_LIST)
+    pq_thrift_write_list_hdr(mut out, PQ_CT_STRUCT, 1u64)
+    let cc: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut cc, 2i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, data_page_offset)
+    pq_thrift_write_field_hdr(mut out, mut cc, 3i32, PQ_CT_STRUCT)
+    let cm: i32 = 0i32
+    pq_thrift_write_field_hdr(mut out, mut cm, 1i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, col_type)
+    pq_thrift_write_field_hdr(mut out, mut cm, 2i32, PQ_CT_LIST)
+    pq_thrift_write_list_hdr(mut out, PQ_CT_I32, 1u64)
+    pq_thrift_write_zigzag_i32(mut out, PQ_ENC_PLAIN)
+    pq_thrift_write_field_hdr(mut out, mut cm, 3i32, PQ_CT_LIST)
+    pq_thrift_write_list_hdr(mut out, PQ_CT_BINARY, 1u64)
+    pq_thrift_write_str(mut out, col_name)
+    pq_thrift_write_field_hdr(mut out, mut cm, 4i32, PQ_CT_I32)
+    pq_thrift_write_zigzag_i32(mut out, codec)
+    pq_thrift_write_field_hdr(mut out, mut cm, 5i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, num_rows)
+    pq_thrift_write_field_hdr(mut out, mut cm, 6i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, total_uncomp)
+    pq_thrift_write_field_hdr(mut out, mut cm, 7i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, total_comp)
+    pq_thrift_write_field_hdr(mut out, mut cm, 9i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, data_page_offset)
+    out.push_byte(PQ_CT_STOP) // ColumnMetaData
+    out.push_byte(PQ_CT_STOP) // ColumnChunk
+    pq_thrift_write_field_hdr(mut out, mut rg, 2i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, total_uncomp)
+    pq_thrift_write_field_hdr(mut out, mut rg, 3i32, PQ_CT_I64)
+    pq_thrift_write_zigzag_i64(mut out, num_rows)
+    out.push_byte(PQ_CT_STOP) // RowGroup
+    // 6: created_by
+    pq_thrift_write_field_hdr(mut out, mut last, 6i32, PQ_CT_BINARY)
+    pq_thrift_write_str(mut out, "ferro-parquet")
+    out.push_byte(PQ_CT_STOP) // FileMetaData
+    out
+}
 
 pub fn has_par1_magic(buf: [u8]) -> bool {
     let n: u64 = buf.len()
@@ -8,14 +478,328 @@ pub fn has_par1_magic(buf: [u8]) -> bool {
         && buf[n - 4u64] == 80u8 && buf[n - 3u64] == 65u8 && buf[n - 2u64] == 82u8 && buf[n - 1u64] == 49u8
 }
 
+pub fn parse_parquet_footer(buf: [u8]) -> ParquetFileMeta fails { Malformed, TooLarge } {
+    if buf.len() < 12u64 || !has_par1_magic(buf) { fail Malformed {} }
+    let flen: u64 = pq_read_u32_le(buf, buf.len() - 8u64)
+    if flen > MAX_FOOTER_BYTES { fail TooLarge {} }
+    if flen == 0u64 || flen > buf.len() - 12u64 { fail Malformed {} }
+    let fstart: u64 = buf.len() - 8u64 - flen
+    let fend: u64 = buf.len() - 8u64
+    let data_end: u64 = fstart
+    let pos: u64 = fstart
+    let last: i32 = 0i32
+    let version: i32 = 0i32
+    let num_rows: i64 = 0i64
+    let col_name: str = ""
+    let col_type: i32 = -1i32
+    let codec: i32 = -1i32
+    let dp_off: i64 = -1i64
+    let tot_uncomp: i64 = -1i64
+    let tot_comp: i64 = -1i64
+    let seen_dp: bool = false
+    let seen_tc: bool = false
+    let ops_left: u64 = 65536u64
+    let created_by: str = ""
+    while true {
+        let (fid, wt): (i32, u8) = pq_thrift_read_field_hdr(buf, mut pos, fend, mut last)?
+        if wt == PQ_CT_STOP { break }
+        if fid == 1i32 && wt == PQ_CT_I32 {
+            version = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?.to_i32()
+        } else if fid == 2i32 && wt == PQ_CT_LIST {
+            let (ety, cnt): (u8, u64) = pq_thrift_read_list_hdr(buf, mut pos, fend)?
+            if ety != PQ_CT_STRUCT { fail Malformed {} }
+            let si: u64 = 0u64
+            while si < cnt {
+                let sl: i32 = 0i32
+                let tname: str = ""
+                let ttype: i32 = -1i32
+                while true {
+                    let (sfid, swt): (i32, u8) = pq_thrift_read_field_hdr(buf, mut pos, fend, mut sl)?
+                    if swt == PQ_CT_STOP { break }
+                    if sfid == 1i32 && swt == PQ_CT_I32 {
+                        ttype = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?.to_i32()
+                    } else if sfid == 4i32 && swt == PQ_CT_BINARY {
+                        tname = pq_thrift_read_binary_str(buf, mut pos, fend)?
+                    } else {
+                        pq_thrift_skip_field(buf, mut pos, fend, swt, 2u64, mut ops_left)?
+                    }
+                }
+                if si == 1u64 { col_name = tname; col_type = ttype }
+                si = si + 1u64
+            }
+        } else if fid == 3i32 && wt == PQ_CT_I64 {
+            num_rows = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?
+        } else if fid == 4i32 && wt == PQ_CT_LIST {
+            let (ety, rcnt): (u8, u64) = pq_thrift_read_list_hdr(buf, mut pos, fend)?
+            if ety != PQ_CT_STRUCT { fail Malformed {} }
+            let ri: u64 = 0u64
+            while ri < rcnt {
+                let rl: i32 = 0i32
+                while true {
+                    let (rfid, rwt): (i32, u8) = pq_thrift_read_field_hdr(buf, mut pos, fend, mut rl)?
+                    if rwt == PQ_CT_STOP { break }
+                    if rfid == 1i32 && rwt == PQ_CT_LIST {
+                        let (cety, ccnt): (u8, u64) = pq_thrift_read_list_hdr(buf, mut pos, fend)?
+                        if cety != PQ_CT_STRUCT { fail Malformed {} }
+                        let ci: u64 = 0u64
+                        while ci < ccnt {
+                            let cl: i32 = 0i32
+                            while true {
+                                let (cfid, cwt): (i32, u8) = pq_thrift_read_field_hdr(buf, mut pos, fend, mut cl)?
+                                if cwt == PQ_CT_STOP { break }
+                                if cfid == 3i32 && cwt == PQ_CT_STRUCT {
+                                    let ml: i32 = 0i32
+                                    while true {
+                                        let (mfid, mwt): (i32, u8) = pq_thrift_read_field_hdr(buf, mut pos, fend, mut ml)?
+                                        if mwt == PQ_CT_STOP { break }
+                                        if mfid == 4i32 && mwt == PQ_CT_I32 && ri == 0u64 && ci == 0u64 {
+                                            codec = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?.to_i32()
+                                        } else if mfid == 6i32 && mwt == PQ_CT_I64 && ri == 0u64 && ci == 0u64 {
+                                            tot_uncomp = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?
+                                        } else if mfid == 7i32 && mwt == PQ_CT_I64 && ri == 0u64 && ci == 0u64 {
+                                            tot_comp = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?
+                                            seen_tc = true
+                                        } else if mfid == 9i32 && mwt == PQ_CT_I64 && ri == 0u64 && ci == 0u64 {
+                                            dp_off = pq_thrift_read_zigzag_i64(buf, mut pos, fend)?
+                                            seen_dp = true
+                                        } else {
+                                            pq_thrift_skip_field(buf, mut pos, fend, mwt, 4u64, mut ops_left)?
+                                        }
+                                    }
+                                } else {
+                                    pq_thrift_skip_field(buf, mut pos, fend, cwt, 3u64, mut ops_left)?
+                                }
+                            }
+                            ci = ci + 1u64
+                        }
+                    } else {
+                        pq_thrift_skip_field(buf, mut pos, fend, rwt, 2u64, mut ops_left)?
+                    }
+                }
+                ri = ri + 1u64
+            }
+        } else if fid == 6i32 && wt == PQ_CT_BINARY {
+            created_by = pq_thrift_read_binary_str(buf, mut pos, fend)?
+        } else {
+            pq_thrift_skip_field(buf, mut pos, fend, wt, 1u64, mut ops_left)?
+        }
+    }
+    if pos != fend || version <= 0i32 || num_rows < 0i64 { fail Malformed {} }
+    if (seen_dp && dp_off < 0i64) || (seen_tc && tot_comp < 0i64) { fail Malformed {} }
+    if seen_dp && seen_tc {
+        let dp_u: u64 = dp_off.to_u64()
+        let tc_u: u64 = tot_comp.to_u64()
+        if dp_u > data_end || tc_u > data_end - dp_u { fail Malformed {} }
+    }
+    ParquetFileMeta {
+        version: version,
+        num_rows: num_rows,
+        col_name: col_name,
+        col_type: col_type,
+        codec: codec,
+        data_page_offset: dp_off,
+        total_uncompressed_size: tot_uncomp,
+        total_compressed_size: tot_comp,
+        created_by: created_by,
+    }
+}
+
 pub fn frame_par1(footer_bytes: [u8]) -> Bytes {
     let n: u64 = footer_bytes.len()
     let out: Bytes = Bytes.with_capacity(12u64 + n)
     out.push_byte(80u8); out.push_byte(65u8); out.push_byte(82u8); out.push_byte(49u8)
     for i in 0..n { out.push_byte(footer_bytes[i]) }
-    out.push_byte((n & 255u64).to_u8()); out.push_byte(((n >> 8u64) & 255u64).to_u8())
-    out.push_byte(((n >> 16u64) & 255u64).to_u8()); out.push_byte(((n >> 24u64) & 255u64).to_u8())
+    pq_push_u32_le(mut out, n)
     out.push_byte(80u8); out.push_byte(65u8); out.push_byte(82u8); out.push_byte(49u8)
+    out
+}
+
+pub fn parquet_writer_new(page_cap: u64, use_gzip: bool) -> ParquetWriter {
+    let cap: u64 = if page_cap < 16u64 { 16u64 } else { page_cap }
+    let s: Bytes = Bytes.with_capacity(cap + 32u64)
+    s.push_byte(80u8); s.push_byte(65u8); s.push_byte(82u8); s.push_byte(49u8)
+    ParquetWriter {
+        page_cap: cap,
+        pages_flushed: 0u64,
+        total_rows: 0u64,
+        use_gzip: use_gzip,
+        finished: false,
+        cur_page: Bytes.with_capacity(cap),
+        stream: s,
+    }
+}
+
+pub fn parquet_cur_page_bytes(w: ParquetWriter) -> u64 { w.cur_page.len() }
+
+pub fn parquet_flush_page(mut w: ParquetWriter) {
+    if w.cur_page.len() == 0u64 { return }
+    let raw_len: u64 = w.cur_page.len()
+    if w.use_gzip {
+        let payload: Bytes = gzip_stored_block(w.cur_page.view_of())
+        pq_push_u32_le(mut w.stream, raw_len)
+        pq_push_u32_le(mut w.stream, payload.len())
+        for i in 0..payload.len() { w.stream.push_byte(payload.byte(i)) }
+    } else {
+        pq_push_u32_le(mut w.stream, raw_len)
+        pq_push_u32_le(mut w.stream, raw_len)
+        for i in 0..raw_len { w.stream.push_byte(w.cur_page.byte(i)) }
+    }
+    w.cur_page.clear()
+    w.pages_flushed = w.pages_flushed + 1u64
+}
+
+pub fn parquet_write_i64(mut w: ParquetWriter, val: i64) {
+    if w.finished { return }
+    if w.cur_page.len() > 0u64 && w.cur_page.len() + 8u64 > w.page_cap {
+        parquet_flush_page(mut w)
+    }
+    pq_push_u64_le(mut w.cur_page, val.to_u64())
+    w.total_rows = w.total_rows + 1u64
+    if w.cur_page.len() >= w.page_cap { parquet_flush_page(mut w) }
+}
+
+pub fn parquet_write_bytes(mut w: ParquetWriter, val: [u8]) {
+    if w.finished { return }
+    let need: u64 = 4u64 + val.len()
+    if w.cur_page.len() > 0u64 && w.cur_page.len() + need > w.page_cap {
+        parquet_flush_page(mut w)
+    }
+    pq_push_u32_le(mut w.cur_page, val.len())
+    for i in 0..val.len() { w.cur_page.push_byte(val[i]) }
+    w.total_rows = w.total_rows + 1u64
+    if w.cur_page.len() >= w.page_cap { parquet_flush_page(mut w) }
+}
+
+pub fn parquet_writer_finish(mut w: ParquetWriter) -> Bytes {
+    if !w.finished {
+        parquet_flush_page(mut w)
+        let footer: Bytes = Bytes.with_capacity(17u64)
+        pq_push_u64_le(mut footer, w.total_rows)
+        pq_push_u64_le(mut footer, w.pages_flushed)
+        footer.push_byte(if w.use_gzip { 1u8 } else { 0u8 })
+        for i in 0..footer.len() { w.stream.push_byte(footer.byte(i)) }
+        pq_push_u32_le(mut w.stream, footer.len())
+        w.stream.push_byte(80u8); w.stream.push_byte(65u8); w.stream.push_byte(82u8); w.stream.push_byte(49u8)
+        w.finished = true
+    }
+    let out: Bytes = Bytes.with_capacity(w.stream.len())
+    for i in 0..w.stream.len() { out.push_byte(w.stream.byte(i)) }
+    out
+}
+
+// ── Sink-backed streaming Parquet writer (O(page_cap) RAM, emits PageHeader + payload + FileMetaData chunks) ──
+pub fn parquet_sink_init(
+    col_name: str,
+    col_type: i32,
+    page_cap: u64,
+    use_gzip: bool,
+) -> (ParquetSinkWriter, Bytes) fails { Malformed } {
+    if col_name.len() == 0u64 || (col_type != PQ_TYPE_INT64 && col_type != PQ_TYPE_BYTE_ARRAY) {
+        fail Malformed {}
+    }
+    let cap: u64 = if page_cap < 16u64 { 16u64 } else { page_cap }
+    let magic: Bytes = Bytes.with_capacity(4u64)
+    magic.push_byte(80u8); magic.push_byte(65u8); magic.push_byte(82u8); magic.push_byte(49u8)
+    let w: ParquetSinkWriter = ParquetSinkWriter {
+        col_name: col_name,
+        col_type: col_type,
+        page_cap: cap,
+        use_gzip: use_gzip,
+        pages_flushed: 0u64,
+        total_rows: 0u64,
+        total_uncompressed_size: 0u64,
+        total_compressed_size: 0u64,
+        data_page_offset: 4u64,
+        bytes_written: 4u64,
+        cur_page_rows: 0u64,
+        finished: false,
+        cur_page: Bytes.with_capacity(cap),
+    }
+    (w, magic)
+}
+
+priv fn pq_sink_build_page_chunk(mut w: ParquetSinkWriter) -> Bytes {
+    let raw_len: u64 = w.cur_page.len()
+    let payload: Bytes = if w.use_gzip {
+        gzip_stored_block(w.cur_page.view_of())
+    } else {
+        let cp: Bytes = Bytes.with_capacity(raw_len)
+        for i in 0..raw_len { cp.push_byte(w.cur_page.byte(i)) }
+        cp
+    }
+    let comp_len: u64 = payload.len()
+    let phdr: Bytes = encode_data_page_header(w.cur_page_rows.to_i32(), raw_len.to_i32(), comp_len.to_i32())
+    let chunk: Bytes = Bytes.with_capacity(phdr.len() + comp_len)
+    for i in 0..phdr.len() { chunk.push_byte(phdr.byte(i)) }
+    for i in 0..comp_len { chunk.push_byte(payload.byte(i)) }
+    w.bytes_written = w.bytes_written + chunk.len()
+    w.total_uncompressed_size = w.total_uncompressed_size + phdr.len() + raw_len
+    w.total_compressed_size = w.total_compressed_size + phdr.len() + comp_len
+    w.cur_page.clear()
+    w.cur_page_rows = 0u64
+    w.pages_flushed = w.pages_flushed + 1u64
+    chunk
+}
+
+pub fn parquet_sink_write_i64(mut w: ParquetSinkWriter, val: i64) -> Bytes fails { Malformed } {
+    if w.finished || w.col_type != PQ_TYPE_INT64 { fail Malformed {} }
+    let emitted: Bytes = Bytes.new()
+    if w.cur_page.len() > 0u64 && w.cur_page.len() + 8u64 > w.page_cap {
+        let c0: Bytes = pq_sink_build_page_chunk(mut w)
+        for i in 0..c0.len() { emitted.push_byte(c0.byte(i)) }
+    }
+    pq_push_u64_le(mut w.cur_page, val.to_u64())
+    w.cur_page_rows = w.cur_page_rows + 1u64
+    w.total_rows = w.total_rows + 1u64
+    if w.cur_page.len() >= w.page_cap {
+        let c1: Bytes = pq_sink_build_page_chunk(mut w)
+        for i in 0..c1.len() { emitted.push_byte(c1.byte(i)) }
+    }
+    emitted
+}
+
+pub fn parquet_sink_write_bytes(mut w: ParquetSinkWriter, val: [u8]) -> Bytes fails { Malformed } {
+    if w.finished || w.col_type != PQ_TYPE_BYTE_ARRAY { fail Malformed {} }
+    let emitted: Bytes = Bytes.new()
+    let need: u64 = 4u64 + val.len()
+    if w.cur_page.len() > 0u64 && w.cur_page.len() + need > w.page_cap {
+        let c0: Bytes = pq_sink_build_page_chunk(mut w)
+        for i in 0..c0.len() { emitted.push_byte(c0.byte(i)) }
+    }
+    pq_push_u32_le(mut w.cur_page, val.len())
+    for i in 0..val.len() { w.cur_page.push_byte(val[i]) }
+    w.cur_page_rows = w.cur_page_rows + 1u64
+    w.total_rows = w.total_rows + 1u64
+    if w.cur_page.len() >= w.page_cap {
+        let c1: Bytes = pq_sink_build_page_chunk(mut w)
+        for i in 0..c1.len() { emitted.push_byte(c1.byte(i)) }
+    }
+    emitted
+}
+
+pub fn parquet_sink_finish(mut w: ParquetSinkWriter) -> Bytes fails { Malformed } {
+    let out: Bytes = Bytes.new()
+    if !w.finished {
+        if w.cur_page.len() > 0u64 {
+            let c0: Bytes = pq_sink_build_page_chunk(mut w)
+            for i in 0..c0.len() { out.push_byte(c0.byte(i)) }
+        }
+        let codec: i32 = if w.use_gzip { PQ_CODEC_GZIP } else { PQ_CODEC_UNCOMPRESSED }
+        let meta: Bytes = encode_file_metadata(
+            w.col_name,
+            w.col_type,
+            codec,
+            w.total_rows.to_i64(),
+            w.total_uncompressed_size.to_i64(),
+            w.total_compressed_size.to_i64(),
+            w.data_page_offset.to_i64(),
+        )
+        for i in 0..meta.len() { out.push_byte(meta.byte(i)) }
+        pq_push_u32_le(mut out, meta.len())
+        out.push_byte(80u8); out.push_byte(65u8); out.push_byte(82u8); out.push_byte(49u8)
+        w.bytes_written = w.bytes_written + meta.len() + 8u64
+        w.finished = true
+    }
     out
 }
 
@@ -53,4 +837,84 @@ test "parquet_par1_and_rle_codec" {
     let enc: Bytes = encode_rle_u8(raw.view_of())
     let dec: Bytes = try { decode_rle_u8(enc.view_of())? } catch { _ => Bytes.new() }
     assert enc.len() == 6u64 && std.bytes.eq(raw.view_of(), dec.view_of())
+}
+
+test "parquet_streaming_writer_and_gzip_stored_bounds" {
+    let w: ParquetWriter = parquet_writer_new(20u64, true)
+    for i in 0..10i64 {
+        parquet_write_i64(mut w, i * 100i64)
+        assert parquet_cur_page_bytes(w) <= 20u64
+    }
+    parquet_write_bytes(mut w, std.bytes.from_str("hello-parquet").view_of())
+    let out1: Bytes = parquet_writer_finish(mut w)
+    let out2: Bytes = parquet_writer_finish(mut w)
+    parquet_write_i64(mut w, 999i64)
+    assert has_par1_magic(out1.view_of())
+    assert out1.len() == out2.len()
+    assert w.total_rows == 11u64 && w.pages_flushed >= 5u64
+    let wr: ParquetWriter = parquet_writer_new(16u64, false)
+    parquet_write_i64(mut wr, 0x0102030405060708i64)
+    parquet_write_i64(mut wr, 0x1112131415161718i64)
+    parquet_write_bytes(mut wr, std.bytes.from_str("raw-page").view_of())
+    let rout: Bytes = parquet_writer_finish(mut wr)
+    assert has_par1_magic(rout.view_of()) && wr.pages_flushed == 2u64
+    assert rout.byte(12u64) == 0x08u8 && rout.byte(19u64) == 0x01u8
+    let gz0: Bytes = gzip_stored_block(Bytes.new().view_of())
+    let d0: Bytes = try { gzip_decode_stored_bounded(gz0.view_of(), 64u64)? } catch { _ => std.bytes.from_str("x") }
+    assert d0.len() == 0u64
+    let big: Bytes = Bytes.with_capacity(65540u64)
+    for i in 0..65540u64 { big.push_byte(((i * 31u64) & 255u64).to_u8()) }
+    let gzb: Bytes = gzip_stored_block(big.view_of())
+    let db: Bytes = try { gzip_decode_stored_bounded(gzb.view_of(), 70000u64)? } catch { _ => Bytes.new() }
+    assert db.len() == 65540u64 && std.bytes.eq(big.view_of(), db.view_of())
+    let too_big: bool = try { let _ = gzip_decode_stored_bounded(gzb.view_of(), 100u64)?; false } catch { _ => true }
+    assert too_big
+    let bad_gz: Bytes = gzip_stored_block(std.bytes.from_str("abcdef").view_of())
+    let corrupt: Bytes = Bytes.with_capacity(bad_gz.len())
+    for i in 0..bad_gz.len() {
+        corrupt.push_byte(if i == 13u64 { bad_gz.byte(i) ^ 0xffu8 } else { bad_gz.byte(i) })
+    }
+    let bad_nlen: bool = try { let _ = gzip_decode_stored_bounded(corrupt.view_of(), 1024u64)?; false } catch { _ => true }
+    assert bad_nlen
+}
+
+test "parquet_sink_writer_thrift_footer_roundtrip_and_bounds" {
+    let sink_buf: Bytes = Bytes.new()
+    let (sw, hdr_chunk): (ParquetSinkWriter, Bytes) = try {
+        parquet_sink_init("amount", PQ_TYPE_INT64, 24u64, true)?
+    } catch { _ => { assert false; return } }
+    for i in 0..hdr_chunk.len() { sink_buf.push_byte(hdr_chunk.byte(i)) }
+    for r in 0..7i64 {
+        let ch: Bytes = try { parquet_sink_write_i64(mut sw, (r + 1i64) * 1000i64)? } catch { _ => { assert false; return } }
+        for i in 0..ch.len() { sink_buf.push_byte(ch.byte(i)) }
+    }
+    let fin: Bytes = try { parquet_sink_finish(mut sw)? } catch { _ => { assert false; return } }
+    for i in 0..fin.len() { sink_buf.push_byte(fin.byte(i)) }
+    assert sw.bytes_written == sink_buf.len() && sw.pages_flushed == 3u64 && sw.total_rows == 7u64
+    let meta: ParquetFileMeta = try { parse_parquet_footer(sink_buf.view_of())? } catch { _ => ParquetFileMeta { version: 0i32, num_rows: -1i64, col_name: "", col_type: -1i32, codec: -1i32, data_page_offset: -1i64, total_uncompressed_size: -1i64, total_compressed_size: -1i64, created_by: "" } }
+    assert meta.version == 1i32 && meta.num_rows == 7i64
+    assert meta.col_name == "amount" && meta.col_type == PQ_TYPE_INT64
+    assert meta.codec == PQ_CODEC_GZIP && meta.data_page_offset == 4i64
+    assert meta.created_by == "ferro-parquet"
+    let bad_f: Bytes = frame_par1(std.bytes.from_str("\xff\xff\xff").view_of())
+    let rej: bool = try { let _ = parse_parquet_footer(bad_f.view_of())?; false } catch { _ => true }
+    assert rej
+    let deep: Bytes = Bytes.new()
+    for _d in 0..40u64 {
+        deep.push_byte(PQ_CT_STRUCT)
+        pq_thrift_write_zigzag_i32(mut deep, 99i32)
+    }
+    for _d in 0..40u64 { deep.push_byte(PQ_CT_STOP) }
+    let deep_f: Bytes = frame_par1(deep.view_of())
+    let deep_rej: bool = try { let _ = parse_parquet_footer(deep_f.view_of())?; false } catch { _ => true }
+    assert deep_rej
+    // Reject 5-byte LIST<BOOL> DoS bomb (count = 16,777,216)
+    let bomb: Bytes = Bytes.new()
+    bomb.push_byte(0x19u8) // fid=1, PQ_CT_LIST
+    bomb.push_byte(0xf1u8) // sz_n=15 (varint follows), elem=PQ_CT_BOOL_TRUE (1)
+    pq_thrift_write_uvarint(mut bomb, 16777216u64)
+    bomb.push_byte(PQ_CT_STOP)
+    let bomb_f: Bytes = frame_par1(bomb.view_of())
+    let bomb_rej: bool = try { let _ = parse_parquet_footer(bomb_f.view_of())?; false } catch { _ => true }
+    assert bomb_rej
 }

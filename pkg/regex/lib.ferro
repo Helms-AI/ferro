@@ -1,54 +1,579 @@
-// Ferro pkg.regex: regular expression matcher supporting ^, $, ., *, +, ? & literal search.
+// Ferro pkg.regex: Thompson NFA / PikeVM regex engine supporting alternation (|),
+// capturing/non-capturing groups, {m}/{m,}/{m,n} bounded quantifiers, greedy */+/?,
+// character classes/ranges, shorthand escapes, CompileOptions.max_ops & ReDoS budget.
 namespace pkg.regex;
 
-fn match_char(pat_ch: u8, txt_ch: u8) -> bool { pat_ch == 46u8 || pat_ch == txt_ch }
+pub struct Malformed {}
+pub struct BudgetExceeded {}
 
-fn match_here(pat: [u8], pi: u64, txt: [u8], ti: u64) -> bool {
-    if pi >= pat.len() { return true }
-    if pat[pi] == 36u8 && pi + 1u64 == pat.len() { return ti == txt.len() }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 42u8 {
-        return match_star(pat[pi], pat, pi + 2u64, txt, ti)
-    }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 43u8 {
-        if ti < txt.len() && match_char(pat[pi], txt[ti]) {
-            return match_star(pat[pi], pat, pi + 2u64, txt, ti + 1u64)
-        }
-        return false
-    }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 63u8 {
-        if match_here(pat, pi + 2u64, txt, ti) { return true }
-        if ti < txt.len() && match_char(pat[pi], txt[ti]) { return match_here(pat, pi + 2u64, txt, ti + 1u64) }
-        return false
-    }
-    if ti < txt.len() && match_char(pat[pi], txt[ti]) {
-        return match_here(pat, pi + 1u64, txt, ti + 1u64)
-    }
-    false
+pub const MAX_GROUP_DEPTH: u64 = 32u64
+pub const MAX_REPEAT_BOUND: u64 = 1024u64
+
+priv const OP_LIT: u8 = 0u8
+priv const OP_ANY: u8 = 1u8
+priv const OP_ESC: u8 = 2u8
+priv const OP_CLASS: u8 = 3u8
+priv const OP_BOL: u8 = 4u8
+priv const OP_EOL: u8 = 5u8
+priv const OP_JMP: u8 = 6u8
+priv const OP_SPLIT: u8 = 7u8
+priv const OP_MATCH: u8 = 8u8
+
+pub struct CompileOptions {
+    pub max_ops: u64,
 }
 
-fn match_star(ch: u8, pat: [u8], pi: u64, txt: [u8], ti0: u64) -> bool {
-    let ti: u64 = ti0
+priv struct RxInst {
+    op: u8,
+    ch: u8,
+    x: i32,
+    y: i32,
+}
+
+pub struct CompiledRegex {
+    priv pattern: str,
+    priv prog: Vec<RxInst>,
+    priv classes: Vec<str>,
+    priv compile_ops: u64,
+    priv max_ops: u64,
+}
+
+priv struct RxCompiler {
+    pat: Bytes,
+    pos: u64,
+    depth: u64,
+    prog: Vec<RxInst>,
+    classes: Vec<str>,
+    ops: u64,
+    max_ops: u64,
+}
+
+pub fn default_compile_options() -> CompileOptions {
+    CompileOptions { max_ops: 100000u64 }
+}
+
+pub fn regex_compile_ops(rx: CompiledRegex) -> u64 { rx.compile_ops }
+pub fn regex_max_ops(rx: CompiledRegex) -> u64 { rx.max_ops }
+
+priv fn rx_is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+priv fn rx_is_word(c: u8) -> bool { rx_is_digit(c) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 }
+priv fn rx_is_space(c: u8) -> bool { c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 || c == 11u8 || c == 12u8 }
+
+priv fn rx_match_escape(esc: u8, ch: u8) -> bool {
+    if esc == 100u8 { return rx_is_digit(ch) }
+    if esc == 68u8 { return !rx_is_digit(ch) }
+    if esc == 119u8 { return rx_is_word(ch) }
+    if esc == 87u8 { return !rx_is_word(ch) }
+    if esc == 115u8 { return rx_is_space(ch) }
+    if esc == 83u8 { return !rx_is_space(ch) }
+    if esc == 110u8 { return ch == 10u8 }
+    if esc == 114u8 { return ch == 13u8 }
+    if esc == 116u8 { return ch == 9u8 }
+    esc == ch
+}
+
+priv fn rx_charge(mut rc: RxCompiler, n: u64) fails { BudgetExceeded } {
+    if n > rc.max_ops || rc.ops > rc.max_ops - n { fail BudgetExceeded {} }
+    rc.ops = rc.ops + n
+}
+
+priv fn rx_emit(mut rc: RxCompiler, op: u8, ch: u8, x: i32, y: i32) -> i32 fails { BudgetExceeded } {
+    rx_charge(mut rc, 1u64)?
+    let id: i32 = rc.prog.len().to_i32()
+    rc.prog.push(RxInst { op: op, ch: ch, x: x, y: y })
+    id
+}
+
+priv fn rx_peek(rc: RxCompiler) -> i32 {
+    if rc.pos >= rc.pat.len() { -1i32 } else { rc.pat.byte(rc.pos).to_i32() }
+}
+
+priv fn rx_decode_cls_char(cls: str, pos: u64, end_j: u64, mut next_pos: u64) -> u8 {
+    if cls.byte(pos) == 92u8 && pos + 1u64 < end_j {
+        let e: u8 = cls.byte(pos + 1u64)
+        next_pos = pos + 2u64
+        if e == 110u8 { return 10u8 }
+        if e == 114u8 { return 13u8 }
+        if e == 116u8 { return 9u8 }
+        return e
+    }
+    next_pos = pos + 1u64
+    cls.byte(pos)
+}
+
+priv fn rx_match_class(cls: str, txt_ch: u8) -> bool {
+    let n: u64 = cls.len()
+    let j: u64 = 0u64
+    let neg: bool = false
+    if j < n && cls.byte(j) == 94u8 { neg = true; j = j + 1u64 }
+    let hit: bool = false
+    while j < n {
+        let next_j: u64 = j
+        let is_esc: bool = cls.byte(j) == 92u8 && j + 1u64 < n
+        let esc_ch: u8 = if is_esc { cls.byte(j + 1u64) } else { 0u8 }
+        let lo: u8 = rx_decode_cls_char(cls, j, n, mut next_j)
+        j = next_j
+        if j + 1u64 < n && cls.byte(j) == 45u8 {
+            let next_h: u64 = j + 1u64
+            let hi: u8 = rx_decode_cls_char(cls, j + 1u64, n, mut next_h)
+            j = next_h
+            if txt_ch >= lo && txt_ch <= hi { hit = true }
+        } else if is_esc && (esc_ch == 100u8 || esc_ch == 68u8 || esc_ch == 119u8 || esc_ch == 87u8 || esc_ch == 115u8 || esc_ch == 83u8) {
+            if rx_match_escape(esc_ch, txt_ch) { hit = true }
+        } else if lo == txt_ch {
+            hit = true
+        }
+    }
+    if neg { !hit } else { hit }
+}
+
+priv fn rx_clone_slice(mut rc: RxCompiler, start: u64, end_i: u64) -> (i32, i32) fails { BudgetExceeded } {
+    let base: i32 = rc.prog.len().to_i32()
+    let delta: i32 = base - start.to_i32()
+    let i: u64 = start
+    while i < end_i {
+        let ins: RxInst = rc.prog[i]
+        let nx: i32 = if ins.op == OP_JMP || ins.op == OP_SPLIT { ins.x + delta } else { ins.x }
+        let ny: i32 = if ins.op == OP_SPLIT { ins.y + delta } else { ins.y }
+        let _ = rx_emit(mut rc, ins.op, ins.ch, nx, ny)?
+        i = i + 1u64
+    }
+    (base, rc.prog.len().to_i32())
+}
+
+priv fn rx_parse_uint(mut rc: RxCompiler) -> (bool, u64) fails { Malformed } {
+    let start: u64 = rc.pos
+    let val: u64 = 0u64
+    while rc.pos < rc.pat.len() && rx_is_digit(rc.pat.byte(rc.pos)) {
+        let d: u64 = (rc.pat.byte(rc.pos) - 48u8).to_u64()
+        if val > 10000u64 { fail Malformed {} }
+        val = val * 10u64 + d
+        rc.pos = rc.pos + 1u64
+    }
+    (rc.pos > start, val)
+}
+
+priv fn rx_parse_class(mut rc: RxCompiler) -> i32 fails { Malformed, BudgetExceeded } {
+    // rc.pat[rc.pos] == '['
+    rc.pos = rc.pos + 1u64
+    let start: u64 = rc.pos
+    let n: u64 = rc.pat.len()
+    if rc.pos < n && rc.pat.byte(rc.pos) == 94u8 { rc.pos = rc.pos + 1u64 }
+    let found_end: bool = false
+    let items: u64 = 0u64
+    while rc.pos < n {
+        let cc: u8 = rc.pat.byte(rc.pos)
+        if cc == 93u8 && items > 0u64 {
+            let end_i: u64 = rc.pos
+            rc.pos = rc.pos + 1u64
+            let cb: Bytes = Bytes.with_capacity(end_i - start)
+            let k: u64 = start
+            while k < end_i { cb.push_byte(rc.pat.byte(k)); k = k + 1u64 }
+            let cls_id: i32 = rc.classes.len().to_i32()
+            rc.classes.push(std.bytes.to_str(cb.view_of()))
+            return rx_emit(mut rc, OP_CLASS, 0u8, cls_id, 0i32)
+        }
+        let lo: u8 = cc
+        if cc == 92u8 {
+            if rc.pos + 1u64 >= n { fail Malformed {} }
+            let e: u8 = rc.pat.byte(rc.pos + 1u64)
+            lo = if e == 110u8 { 10u8 } else if e == 114u8 { 13u8 } else if e == 116u8 { 9u8 } else { e }
+            rc.pos = rc.pos + 2u64
+        } else {
+            rc.pos = rc.pos + 1u64
+        }
+        if rc.pos + 1u64 < n && rc.pat.byte(rc.pos) == 45u8 && rc.pat.byte(rc.pos + 1u64) != 93u8 {
+            rc.pos = rc.pos + 1u64
+            let hc: u8 = rc.pat.byte(rc.pos)
+            let hi: u8 = hc
+            if hc == 92u8 {
+                if rc.pos + 1u64 >= n { fail Malformed {} }
+                let e2: u8 = rc.pat.byte(rc.pos + 1u64)
+                hi = if e2 == 110u8 { 10u8 } else if e2 == 114u8 { 13u8 } else if e2 == 116u8 { 9u8 } else { e2 }
+                rc.pos = rc.pos + 2u64
+            } else {
+                rc.pos = rc.pos + 1u64
+            }
+            if lo > hi { fail Malformed {} }
+        }
+        items = items + 1u64
+        rx_charge(mut rc, 1u64)?
+    }
+    if !found_end { fail Malformed {} }
+    0i32
+}
+
+priv fn rx_shift_prog_from(mut rc: RxCompiler, start_idx: u64, delta: i32) {
+    let i: u64 = start_idx
+    while i < rc.prog.len() {
+        let ins: RxInst = rc.prog[i]
+        if ins.op == OP_JMP {
+            rc.prog[i] = RxInst { op: ins.op, ch: ins.ch, x: ins.x + delta, y: ins.y }
+        } else if ins.op == OP_SPLIT {
+            rc.prog[i] = RxInst { op: ins.op, ch: ins.ch, x: ins.x + delta, y: ins.y + delta }
+        }
+        i = i + 1u64
+    }
+}
+
+priv fn rx_insert_at(mut rc: RxCompiler, idx: u64, ins: RxInst) fails { BudgetExceeded } {
+    rx_charge(mut rc, 1u64)?
+    rc.prog.push(ins)
+    let j: u64 = rc.prog.len() - 1u64
+    while j > idx {
+        rc.prog[j] = rc.prog[j - 1u64]
+        j = j - 1u64
+    }
+    rc.prog[idx] = ins
+}
+
+priv fn rx_parse_alt(mut rc: RxCompiler) -> i32 fails { Malformed, BudgetExceeded } {
+    let s1: i32 = rx_parse_concat(mut rc)?
+    while rx_peek(rc) == 124i32 {
+        rc.pos = rc.pos + 1u64
+        // Insert SPLIT(s1+1, s2+1) before s1, shift branch1 by +1, append JMP after branch1
+        let b1_start: u64 = s1.to_u64()
+        rx_shift_prog_from(mut rc, b1_start, 1i32)
+        let split_pos: u64 = b1_start
+        rx_insert_at(mut rc, split_pos, RxInst { op: OP_SPLIT, ch: 0u8, x: (split_pos + 1u64).to_i32(), y: 0i32 })?
+        let jmp_pos: i32 = rx_emit(mut rc, OP_JMP, 0u8, 0i32, 0i32)?
+        let s2: i32 = rx_parse_concat(mut rc)?
+        let after: i32 = rc.prog.len().to_i32()
+        rc.prog[split_pos] = RxInst { op: OP_SPLIT, ch: 0u8, x: (split_pos + 1u64).to_i32(), y: s2 }
+        rc.prog[jmp_pos.to_u64()] = RxInst { op: OP_JMP, ch: 0u8, x: after, y: 0i32 }
+    }
+    s1
+}
+
+priv fn rx_parse_concat(mut rc: RxCompiler) -> i32 fails { Malformed, BudgetExceeded } {
+    let start: i32 = rc.prog.len().to_i32()
+    while rc.pos < rc.pat.len() {
+        let c: u8 = rc.pat.byte(rc.pos)
+        if c == 124u8 || c == 41u8 { break }
+        let _ = rx_parse_quant(mut rc)?
+    }
+    start
+}
+
+priv fn rx_parse_quant(mut rc: RxCompiler) -> i32 fails { Malformed, BudgetExceeded } {
+    let atom_start: u64 = rc.prog.len()
+    let c0: u8 = rc.pat.byte(rc.pos)
+    let is_anchor: bool = false
+    if c0 == 94u8 {
+        rc.pos = rc.pos + 1u64
+        let _ = rx_emit(mut rc, OP_BOL, 0u8, 0i32, 0i32)?
+        is_anchor = true
+    } else if c0 == 36u8 {
+        rc.pos = rc.pos + 1u64
+        let _ = rx_emit(mut rc, OP_EOL, 0u8, 0i32, 0i32)?
+        is_anchor = true
+    } else if c0 == 42u8 || c0 == 43u8 || c0 == 63u8 || c0 == 123u8 {
+        fail Malformed {}
+    } else if c0 == 40u8 {
+        if rc.depth >= MAX_GROUP_DEPTH { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        if rc.pos + 1u64 < rc.pat.len() && rc.pat.byte(rc.pos) == 63u8 && rc.pat.byte(rc.pos + 1u64) == 58u8 {
+            rc.pos = rc.pos + 2u64
+        }
+        rc.depth = rc.depth + 1u64
+        let _ = rx_parse_alt(mut rc)?
+        rc.depth = rc.depth - 1u64
+        if rx_peek(rc) != 41i32 { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+    } else if c0 == 91u8 {
+        let _ = rx_parse_class(mut rc)?
+    } else if c0 == 92u8 {
+        if rc.pos + 1u64 >= rc.pat.len() { fail Malformed {} }
+        let ec: u8 = rc.pat.byte(rc.pos + 1u64)
+        rc.pos = rc.pos + 2u64
+        let _ = rx_emit(mut rc, OP_ESC, ec, 0i32, 0i32)?
+    } else if c0 == 46u8 {
+        rc.pos = rc.pos + 1u64
+        let _ = rx_emit(mut rc, OP_ANY, 0u8, 0i32, 0i32)?
+    } else {
+        rc.pos = rc.pos + 1u64
+        let _ = rx_emit(mut rc, OP_LIT, c0, 0i32, 0i32)?
+    }
+    let atom_end: u64 = rc.prog.len()
+    if rc.pos >= rc.pat.len() { return atom_start.to_i32() }
+    let q: u8 = rc.pat.byte(rc.pos)
+    if q == 42u8 {
+        if is_anchor { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        rx_shift_prog_from(mut rc, atom_start, 1i32)
+        rx_insert_at(mut rc, atom_start, RxInst { op: OP_SPLIT, ch: 0u8, x: (atom_start + 1u64).to_i32(), y: 0i32 })?
+        let _ = rx_emit(mut rc, OP_JMP, 0u8, atom_start.to_i32(), 0i32)?
+        let after: i32 = rc.prog.len().to_i32()
+        rc.prog[atom_start] = RxInst { op: OP_SPLIT, ch: 0u8, x: (atom_start + 1u64).to_i32(), y: after }
+    } else if q == 43u8 {
+        if is_anchor { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        let sp: i32 = rx_emit(mut rc, OP_SPLIT, 0u8, atom_start.to_i32(), 0i32)?
+        rc.prog[sp.to_u64()] = RxInst { op: OP_SPLIT, ch: 0u8, x: atom_start.to_i32(), y: sp + 1i32 }
+    } else if q == 63u8 {
+        if is_anchor { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        rx_shift_prog_from(mut rc, atom_start, 1i32)
+        let after: i32 = (rc.prog.len() + 1u64).to_i32()
+        rx_insert_at(mut rc, atom_start, RxInst { op: OP_SPLIT, ch: 0u8, x: (atom_start + 1u64).to_i32(), y: after })?
+    } else if q == 123u8 {
+        if is_anchor { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        let (has_min, m_val): (bool, u64) = rx_parse_uint(mut rc)?
+        if !has_min || m_val > MAX_REPEAT_BOUND { fail Malformed {} }
+        let has_max: bool = true
+        let n_val: u64 = m_val
+        if rx_peek(rc) == 44i32 {
+            rc.pos = rc.pos + 1u64
+            if rx_peek(rc) == 125i32 {
+                has_max = false
+            } else {
+                let (ok_n, nv): (bool, u64) = rx_parse_uint(mut rc)?
+                if !ok_n || nv > MAX_REPEAT_BOUND || nv < m_val { fail Malformed {} }
+                n_val = nv
+            }
+        }
+        if rx_peek(rc) != 125i32 { fail Malformed {} }
+        rc.pos = rc.pos + 1u64
+        // Save template slice then rebuild exactly m required copies + optional/star tail
+        let tpl: Vec<RxInst> = Vec.new<RxInst>()
+        let ti: u64 = atom_start
+        while ti < atom_end { tpl.push(rc.prog[ti]); ti = ti + 1u64 }
+        // Truncate prog back to atom_start
+        while rc.prog.len() > atom_start { let _ = rc.prog.pop() }
+        let tpl_len: u64 = tpl.len()
+        // Emit m required copies
+        for _k in 0..m_val {
+            let base: i32 = rc.prog.len().to_i32()
+            let delta: i32 = base - atom_start.to_i32()
+            let j: u64 = 0u64
+            while j < tpl_len {
+                let ins: RxInst = tpl[j]
+                let nx: i32 = if ins.op == OP_JMP || ins.op == OP_SPLIT { ins.x + delta } else { ins.x }
+                let ny: i32 = if ins.op == OP_SPLIT { ins.y + delta } else { ins.y }
+                let _ = rx_emit(mut rc, ins.op, ins.ch, nx, ny)?
+                j = j + 1u64
+            }
+        }
+        if !has_max {
+            // Append star copy of template
+            let st_pos: u64 = rc.prog.len()
+            let sp_id: i32 = rx_emit(mut rc, OP_SPLIT, 0u8, (st_pos + 1u64).to_i32(), 0i32)?
+            let base: i32 = rc.prog.len().to_i32()
+            let delta: i32 = base - atom_start.to_i32()
+            let j: u64 = 0u64
+            while j < tpl_len {
+                let ins: RxInst = tpl[j]
+                let nx: i32 = if ins.op == OP_JMP || ins.op == OP_SPLIT { ins.x + delta } else { ins.x }
+                let ny: i32 = if ins.op == OP_SPLIT { ins.y + delta } else { ins.y }
+                let _ = rx_emit(mut rc, ins.op, ins.ch, nx, ny)?
+                j = j + 1u64
+            }
+            let _ = rx_emit(mut rc, OP_JMP, 0u8, sp_id, 0i32)?
+            rc.prog[sp_id.to_u64()] = RxInst { op: OP_SPLIT, ch: 0u8, x: (st_pos + 1u64).to_i32(), y: rc.prog.len().to_i32() }
+        } else {
+            let opt_n: u64 = n_val - m_val
+            for _k in 0..opt_n {
+                let sp_id: i32 = rx_emit(mut rc, OP_SPLIT, 0u8, (rc.prog.len() + 1u64).to_i32(), 0i32)?
+                let base: i32 = rc.prog.len().to_i32()
+                let delta: i32 = base - atom_start.to_i32()
+                let j: u64 = 0u64
+                while j < tpl_len {
+                    let ins: RxInst = tpl[j]
+                    let nx: i32 = if ins.op == OP_JMP || ins.op == OP_SPLIT { ins.x + delta } else { ins.x }
+                    let ny: i32 = if ins.op == OP_SPLIT { ins.y + delta } else { ins.y }
+                    let _ = rx_emit(mut rc, ins.op, ins.ch, nx, ny)?
+                    j = j + 1u64
+                }
+                rc.prog[sp_id.to_u64()] = RxInst { op: OP_SPLIT, ch: 0u8, x: base, y: rc.prog.len().to_i32() }
+            }
+        }
+    }
+    atom_start.to_i32()
+}
+
+pub fn compile_with_options(pattern: str, opts: CompileOptions) -> CompiledRegex fails { Malformed, BudgetExceeded } {
+    if opts.max_ops == 0u64 { fail BudgetExceeded {} }
+    let rc: RxCompiler = RxCompiler {
+        pat: std.bytes.from_str(pattern),
+        pos: 0u64,
+        depth: 0u64,
+        prog: Vec.new<RxInst>(),
+        classes: Vec.new<str>(),
+        ops: 0u64,
+        max_ops: opts.max_ops,
+    }
+    let _ = rx_parse_alt(mut rc)?
+    if rc.pos != rc.pat.len() { fail Malformed {} }
+    let _ = rx_emit(mut rc, OP_MATCH, 0u8, 0i32, 0i32)?
+    CompiledRegex {
+        pattern: pattern,
+        prog: rc.prog,
+        classes: rc.classes,
+        compile_ops: rc.ops,
+        max_ops: opts.max_ops,
+    }
+}
+
+priv fn rx_add_thread(
+    rx: CompiledRegex,
+    pc0: u64,
+    txt: [u8],
+    pos: u64,
+    mut list: Vec<u64>,
+    mut gen: Vec<u64>,
+    cur_gen: u64,
+    mut steps: u64,
+) fails { BudgetExceeded } {
+    let stack: Vec<u64> = Vec.new<u64>()
+    stack.push(pc0)
+    while stack.len() > 0u64 {
+        let pc: u64 = stack[stack.len() - 1u64]
+        let _ = stack.pop()
+        if pc >= rx.prog.len() || gen[pc] == cur_gen { continue }
+        steps = steps + 1u64
+        if steps > rx.max_ops { fail BudgetExceeded {} }
+        gen[pc] = cur_gen
+        let ins: RxInst = rx.prog[pc]
+        if ins.op == OP_JMP {
+            stack.push(ins.x.to_u64())
+        } else if ins.op == OP_SPLIT {
+            // Push y first so x (preferred / greedy / leftmost) is popped first
+            stack.push(ins.y.to_u64())
+            stack.push(ins.x.to_u64())
+        } else if ins.op == OP_BOL {
+            if pos == 0u64 { stack.push(pc + 1u64) }
+        } else if ins.op == OP_EOL {
+            if pos == txt.len() { stack.push(pc + 1u64) }
+        } else {
+            list.push(pc)
+        }
+    }
+}
+
+priv fn rx_pike_from(rx: CompiledRegex, txt: [u8], start_pos: u64, mut steps: u64) -> i64 fails { BudgetExceeded } {
+    let nst: u64 = rx.prog.len()
+    let gen: Vec<u64> = Vec.with_capacity(nst)
+    for _i in 0..nst { gen.push(0u64) }
+    let cur_gen: u64 = 1u64
+    let cur: Vec<u64> = Vec.with_capacity(nst)
+    let nxt: Vec<u64> = Vec.with_capacity(nst)
+    rx_add_thread(rx, 0u64, txt, start_pos, mut cur, mut gen, cur_gen, mut steps)?
+    let best_end: i64 = -1i64
+    let pos: u64 = start_pos
     while true {
-        if match_here(pat, pi, txt, ti) { return true }
-        if ti >= txt.len() || !match_char(ch, txt[ti]) { return false }
+        cur_gen = cur_gen + 1u64
+        nxt.clear()
+        let matched_here: bool = false
+        let ti: u64 = 0u64
+        while ti < cur.len() {
+            let pc: u64 = cur[ti]
+            let ins: RxInst = rx.prog[pc]
+            if ins.op == OP_MATCH {
+                best_end = pos.to_i64()
+                matched_here = true
+                break
+            }
+            if pos < txt.len() {
+                let ch: u8 = txt[pos]
+                let ok: bool = false
+                if ins.op == OP_LIT { ok = ch == ins.ch }
+                else if ins.op == OP_ANY { ok = true }
+                else if ins.op == OP_ESC { ok = rx_match_escape(ins.ch, ch) }
+                else if ins.op == OP_CLASS { ok = rx_match_class(rx.classes[ins.x.to_u64()], ch) }
+                if ok {
+                    rx_add_thread(rx, pc + 1u64, txt, pos + 1u64, mut nxt, mut gen, cur_gen, mut steps)?
+                }
+            }
+            ti = ti + 1u64
+        }
+        let _ = matched_here
+        if pos >= txt.len() || nxt.len() == 0u64 { break }
+        cur.clear()
+        let ni: u64 = 0u64
+        while ni < nxt.len() { cur.push(nxt[ni]); ni = ni + 1u64 }
+        pos = pos + 1u64
+    }
+    best_end
+}
+
+pub fn find_end(rx: CompiledRegex, text: str, start: u64) -> i64 fails { BudgetExceeded } {
+    let tb: Bytes = std.bytes.from_str(text)
+    let t: [u8] = tb.view_of()
+    if start > t.len() { return -1i64 }
+    let steps: u64 = 0u64
+    rx_pike_from(rx, t, start, mut steps)
+}
+
+pub fn find_first(rx: CompiledRegex, text: str) -> (i64, i64) fails { BudgetExceeded } {
+    let tb: Bytes = std.bytes.from_str(text)
+    let t: [u8] = tb.view_of()
+    let steps: u64 = 0u64
+    let ti: u64 = 0u64
+    while ti <= t.len() {
+        let e: i64 = rx_pike_from(rx, t, ti, mut steps)?
+        if e >= 0i64 { return (ti.to_i64(), e) }
         ti = ti + 1u64
     }
-    false
+    (-1i64, -1i64)
 }
 
 pub fn is_match(pattern: str, text: str) -> bool {
-    let pb: Bytes = std.bytes.from_str(pattern)
-    let tb: Bytes = std.bytes.from_str(text)
-    let p: [u8] = pb.view_of(); let t: [u8] = tb.view_of()
-    if p.len() > 0u64 && p[0] == 94u8 { return match_here(p, 1u64, t, 0u64) }
-    for ti in 0..(t.len() + 1u64) {
-        if match_here(p, 0u64, t, ti) { return true }
-    }
-    false
+    let rx: CompiledRegex = try { compile_with_options(pattern, default_compile_options())? } catch { _ => return false }
+    let (s, _e): (i64, i64) = try { find_first(rx, text)? } catch { _ => return false }
+    s >= 0i64
 }
 
 test "regex_anchors_wildcards_and_quantifiers" {
     assert is_match("^fer+o$", "ferrrro") && !is_match("^fer+o$", "feo")
     assert is_match("a.*z", "xxabbbczz") && is_match("colou?r", "color") && is_match("colou?r", "colour")
     assert !is_match("^abc$", "abcd")
+}
+
+test "regex_compile_options_find_end_and_redos_budget" {
+    let qrx: CompiledRegex = try { compile_with_options("ab?", default_compile_options())? } catch { _ => { assert false; return } }
+    let (qs, qe): (i64, i64) = try { find_first(qrx, "ab")? } catch { _ => (-2i64, -2i64) }
+    assert qs == 0i64 && qe == 2i64
+    let rrx: CompiledRegex = try { compile_with_options("[a-z0-9]+\\s+\\d+\\w*", CompileOptions { max_ops: 500u64 })? } catch { _ => { assert false; return } }
+    let (rs, re): (i64, i64) = try { find_first(rrx, "-- item9 42ok!")? } catch { _ => (-2i64, -2i64) }
+    assert rs == 3i64 && re == 13i64
+    let rx: CompiledRegex = try { compile_with_options("[abc]+\\.ok", CompileOptions { max_ops: 200u64 })? } catch { _ => { assert false; return } }
+    assert regex_compile_ops(rx) > 0u64 && regex_max_ops(rx) == 200u64
+    let e: i64 = try { find_end(rx, "xxabba.ok!", 2u64)? } catch { _ => -2i64 }
+    assert e == 9i64
+    let c_over: bool = try { let _ = compile_with_options("abcdefghijkl", CompileOptions { max_ops: 4u64 })?; false } catch { _ => true }
+    let cls_over: bool = try { let _ = compile_with_options("[abcdefghij", CompileOptions { max_ops: 4u64 })?; false } catch { _ => true }
+    assert c_over && cls_over
+    let m1: bool = try { let _ = compile_with_options("*abc", default_compile_options())?; false } catch { _ => true }
+    let m2: bool = try { let _ = compile_with_options("[abc", default_compile_options())?; false } catch { _ => true }
+    let m3: bool = try { let _ = compile_with_options("abc\\", default_compile_options())?; false } catch { _ => true }
+    let m4: bool = try { let _ = compile_with_options("[z-a]", default_compile_options())?; false } catch { _ => true }
+    assert m1 && m2 && m3 && m4
+    // Bounded BudgetExceeded triggers on low max_ops, while Thompson NFA finishes in linear time at default max_ops
+    let evil: CompiledRegex = try { compile_with_options("a*a*a*a*a*a*a*a*b", CompileOptions { max_ops: 500u64 })? } catch { _ => { assert false; return } }
+    let redos_blocked: bool = try { let _ = find_end(evil, "aaaaaaaaaaaaaaaaaaaaaaaaac", 0u64)?; false } catch { _ => true }
+    assert redos_blocked
+    let evil_ok: CompiledRegex = try { compile_with_options("a*a*a*a*a*a*a*a*b", default_compile_options())? } catch { _ => { assert false; return } }
+    let lin_end: i64 = try { find_end(evil_ok, "aaaaaaaaaaaaaaaaaaaaaaaaac", 0u64)? } catch { _ => -2i64 }
+    assert lin_end == -1i64
+}
+
+test "regex_alternation_groups_and_bounded_quantifiers" {
+    assert is_match("^(foo|bar|baz)$", "bar") && !is_match("^(foo|bar|baz)$", "qux")
+    assert is_match("(?:ab|cd){2,3}!", "abcdab!")
+    assert !is_match("^(?:ab|cd){2,3}!$", "ab!")
+    assert !is_match("^(?:ab|cd){2,3}!$", "abcdabcd!")
+    assert is_match("^a{3}$", "aaa") && !is_match("^a{3}$", "aa") && !is_match("^a{3}$", "aaaa")
+    assert is_match("^x{2,}y$", "xxxxy") && !is_match("^x{2,}y$", "xy")
+    assert is_match("^(a|)$", "") && is_match("^(a|)$", "a")
+    // Malformed groups & bounds rejected
+    let b1: bool = try { let _ = compile_with_options("(abc", default_compile_options())?; false } catch { _ => true }
+    let b2: bool = try { let _ = compile_with_options("abc)", default_compile_options())?; false } catch { _ => true }
+    let b3: bool = try { let _ = compile_with_options("a{5,2}", default_compile_options())?; false } catch { _ => true }
+    let b4: bool = try { let _ = compile_with_options("a{2000}", default_compile_options())?; false } catch { _ => true }
+    let b5: bool = try { let _ = compile_with_options("a{", default_compile_options())?; false } catch { _ => true }
+    assert b1 && b2 && b3 && b4 && b5
+    // Compile budget charged on expanded {m,n}
+    let b_ov: bool = try { let _ = compile_with_options("a{100}", CompileOptions { max_ops: 20u64 })?; false } catch { _ => true }
+    assert b_ov
 }

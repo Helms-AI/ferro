@@ -1,0 +1,88 @@
+// Wave 2 parity & cross-target hygiene tests: std/ math, core, bits, simd, test, compress
+// plus Linux ELF symbol check ensuring zero macOS/Darwin symbol bleed.
+namespace c24;
+
+priv fn c24_has(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c24_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c24_01_wave2_std_suites" {
+    let bin: str = c24_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test std/math.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/core.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/bits.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/simd.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/test.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/compress.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c24_02_linux_elf_no_darwin_symbol_bleed" {
+    let bin: str = c24_bin()
+    assert bin.len() > 0u64
+    let uname: str = std.sys.Process.capture_sh("uname -s")
+    if !c24_has(uname, "Linux") { return }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c24_probe_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c24_probe;\npub fn main() -> u8 {\n    let y: f64 = expm1(709.5) + tanh(0.5) + sinh(710.47586)\n    let c: u32 = crc32c_raw_u64(0xffffffffu32, popcount(42u64))\n    let v: U32x4 = u32x4_compress(U32x4 { v0: 1u32, v1: 2u32, v2: 3u32, v3: 4u32 }, boolx4_from_bitmask(5u8))\n    let sc: ZstdScratch = zstd_scratch_new(16u64)\n    let f: Bytes = zstd_compress_with_scratch(std.bytes.from_str(\"ok\").view_of(), zstd_options_default(), mut sc)\n    if y > 0.0 && c != 0u32 && v.v1 == 3u32 && f.len() >= 13u64 { 0u8 } else { 1u8 }\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/math.ferro", std.sys.Fs.read_str("std/math.ferro"))
+    let w2: bool = std.sys.Fs.write_str("${dir}/bits.ferro", std.sys.Fs.read_str("std/bits.ferro"))
+    let w3: bool = std.sys.Fs.write_str("${dir}/simd.ferro", std.sys.Fs.read_str("std/simd.ferro"))
+    let w4: bool = std.sys.Fs.write_str("${dir}/compress.ferro", std.sys.Fs.read_str("std/compress.ferro"))
+    let w5: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let rc: i32 = if w1 && w2 && w3 && w4 && w5 { std.sys.Process.exec_sh("'${bin}' build '${dir}' -o '${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let nm_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v nm >/dev/null 2>&1 && nm -u '${dir}/probe' >'${dir}/syms.txt' 2>/dev/null") } else { 1i32 }
+    let syms: str = if nm_rc == 0i32 { std.sys.Fs.read_str("${dir}/syms.txt") } else { "" }
+    let run_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("'${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w1 && w2 && w3 && w4 && w5 && rc == 0i32 && nm_rc == 0i32 && syms.len() > 0u64 && run_rc == 0i32
+    assert !c24_has(syms, "_objc_")
+    assert !c24_has(syms, "NSString")
+    assert !c24_has(syms, "_dyld_")
+    assert !c24_has(syms, "___error")
+    assert !c24_has(syms, "kqueue")
+    assert !c24_has(syms, "kevent")
+    assert !c24_has(syms, "clock_gettime_nsec_np")
+    assert !c24_has(syms, "CC_SHA256")
+}
+
+test "c24_03_zstd_cli_bidirectional_interop" {
+    let bin: str = c24_bin()
+    assert bin.len() > 0u64
+    if std.sys.Process.exec_sh("command -v zstd >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1") != 0i32 {
+        return
+    }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c24_zstd_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let py: str = "import sys, os, random, subprocess\nd = sys.argv[1]\nrng = random.Random(42)\npayloads = {\n    'empty': b'',\n    'small': b'hello world!',\n    'rle': b'A' * 5000,\n    'huff1': (b'aaabbbccddeeffgghhii' * 8 + b'xyz1234567890'),\n    'rep': b'ferro_fast_rfc8878_repeat_offset_pattern_0123456789\\n' * 200,\n    'prose': (b'The quick brown fox jumps over the lazy dog while verifying RFC 8878 Zstandard Huffman 4-stream literals, FSE-compressed weights, repeat offsets, and multi-block sequence decoding!\\n' * 300),\n    'allbytes': bytes(range(256)) * 8 + bytes([rng.choice([0,1,2,3,4,5,65,66,67,97,98,99,100,101,102,120,255]) for _ in range(20000)]),\n    'multi': b'ZSTD_MULTI_BLOCK_TEST_' * 4000 + bytes(rng.randrange(0, 256) for _ in range(60000)) + b'TAIL_REPEAT_' * 4000,\n}\nif len(sys.argv) > 2 and sys.argv[2] == 'verify':\n    for name in payloads:\n        inp = os.path.join(d, f'{name}.ferro.zst')\n        out = os.path.join(d, f'{name}.out')\n        subprocess.run(['zstd', '-d', '-q', '-f', inp, '-o', out], check=True)\n        assert open(os.path.join(d, f'{name}.bin'), 'rb').read() == open(out, 'rb').read(), name\n    sys.exit(0)\nfor name, data in payloads.items():\n    p = os.path.join(d, f'{name}.bin')\n    open(p, 'wb').write(data)\n    for m, fl in [('l1',['-1']),('l3',['-3']),('l9',['-9']),('nock',['-3','--no-check'])]:\n        subprocess.run(['zstd','-q','-f',*fl,p,'-o',os.path.join(d,f'{name}.{m}.zst')], check=True)\nmain_src = r'''namespace c24_zstd;\npriv fn pjoin(dir: str, a: str, b: str, c: str, e: str) -> str {\n    let s: str = \"\"\n    s.push(dir); s.push(\"/\"); s.push(a); s.push(b); s.push(c); s.push(e)\n    s\n}\npub fn main() -> u8 {\n    let dir: str = std.sys.Env.var(\"INTEROP_DIR\")\n    let opts: ZstdOptions = zstd_options_default()\n    let sc: ZstdScratch = zstd_scratch_new(256u64)\n    let names: Vec<str> = [\"empty\", \"small\", \"rle\", \"huff1\", \"rep\", \"prose\", \"allbytes\", \"multi\"]\n    let i: u64 = 0u64\n    while i < names.len() {\n        let nm: str = names[i]\n        let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(pjoin(dir, nm, \".bin\", \"\", \"\")))\n        let fframe: Bytes = zstd_compress_with_scratch(raw.view_of(), opts, mut sc)\n        if !std.sys.Fs.write_str(pjoin(dir, nm, \".ferro.zst\", \"\", \"\"), fframe.to_str()) { return 10u8 }\n        let modes: Vec<str> = [\"l1\", \"l3\", \"l9\", \"nock\"]\n        let j: u64 = 0u64\n        while j < modes.len() {\n            let m: str = modes[j]\n            let zdata: Bytes = std.bytes.from_str(std.sys.Fs.read_str(pjoin(dir, nm, \".\", m, \".zst\")))\n            let dec: Bytes = try { zstd_decompress_with_scratch(zdata.view_of(), opts, mut sc)? } catch { _ => return (30u64 + i * 4u64 + j).to_u8() }\n            if !std.bytes.eq(raw.view_of(), dec.view_of()) { return (70u64 + i * 4u64 + j).to_u8() }\n            j = j + 1u64\n        }\n        i = i + 1u64\n    }\n    let b1: Bytes = Bytes.new(); b1.push_byte(0x28u8); b1.push_byte(0xb5u8); b1.push_byte(0x2fu8); b1.push_byte(0xfdu8); b1.push_byte(0x28u8); b1.push_byte(0u8); b1.push_byte(1u8); b1.push_byte(0u8); b1.push_byte(0u8)\n    let ok1: bool = false; let _r1 = try { zstd_decompress_with_scratch(b1.view_of(), opts, mut sc)? } catch { _ => { ok1 = true; Bytes.new() } }\n    if !ok1 { return 110u8 }\n    let b2: Bytes = Bytes.new(); b2.push_byte(0x28u8); b2.push_byte(0xb5u8); b2.push_byte(0x2fu8); b2.push_byte(0xfdu8); b2.push_byte(0x21u8); b2.push_byte(5u8); b2.push_byte(0u8); b2.push_byte(1u8); b2.push_byte(0u8); b2.push_byte(0u8)\n    let ok2: bool = false; let _r2 = try { zstd_decompress_with_scratch(b2.view_of(), opts, mut sc)? } catch { _ => { ok2 = true; Bytes.new() } }\n    if !ok2 { return 111u8 }\n    let b3: Bytes = Bytes.new(); b3.push_byte(0x28u8); b3.push_byte(0xb5u8); b3.push_byte(0x2fu8); b3.push_byte(0xfdu8); b3.push_byte(0x20u8); b3.push_byte(0u8); b3.push_byte(0x07u8); b3.push_byte(0u8); b3.push_byte(0u8)\n    let ok3: bool = false; let _r3 = try { zstd_decompress_with_scratch(b3.view_of(), opts, mut sc)? } catch { _ => { ok3 = true; Bytes.new() } }\n    if !ok3 { return 112u8 }\n    let b4: Bytes = Bytes.new(); b4.push_byte(0x28u8); b4.push_byte(0xb5u8); b4.push_byte(0x2fu8); b4.push_byte(0xfdu8); b4.push_byte(0x00u8); b4.push_byte(0xb0u8); b4.push_byte(1u8); b4.push_byte(0u8); b4.push_byte(0u8)\n    let ok4: bool = false; let _r4 = try { zstd_decompress_with_scratch(b4.view_of(), opts, mut sc)? } catch { _ => { ok4 = true; Bytes.new() } }\n    if !ok4 { return 113u8 }\n    let b5: Bytes = Bytes.new(); b5.push_byte(0x28u8); b5.push_byte(0xb5u8); b5.push_byte(0x2fu8); b5.push_byte(0xfdu8); b5.push_byte(0x20u8); b5.push_byte(0u8); b5.push_byte(1u8); b5.push_byte(0u8); b5.push_byte(0u8); b5.push_byte(0xffu8)\n    let ok5: bool = false; let _r5 = try { zstd_decompress_with_scratch(b5.view_of(), opts, mut sc)? } catch { _ => { ok5 = true; Bytes.new() } }\n    if !ok5 { return 114u8 }\n    0u8\n}\n'''\nopen(os.path.join(d, 'main.ferro'), 'w').write(main_src)\n"
+    let wpy: bool = std.sys.Fs.write_str("${dir}/gen.py", py)
+    let w1: bool = std.sys.Fs.write_str("${dir}/compress.ferro", std.sys.Fs.read_str("std/compress.ferro"))
+    let py_rc: i32 = if wpy { std.sys.Process.exec_sh("python3 '${dir}/gen.py' '${dir}' >/dev/null 2>&1") } else { 1i32 }
+    let b_rc: i32 = if w1 && py_rc == 0i32 { std.sys.Process.exec_sh("'${bin}' build '${dir}' -o '${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("INTEROP_DIR='${dir}' '${dir}/probe' >/dev/null 2>&1") } else { 1i32 }
+    let d_rc: i32 = if r_rc == 0i32 { std.sys.Process.exec_sh("python3 '${dir}/gen.py' '${dir}' verify >/dev/null 2>&1") } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert wpy && w1 && py_rc == 0i32 && b_rc == 0i32 && r_rc == 0i32 && d_rc == 0i32
+}

@@ -185,3 +185,112 @@ test "pkg_workspace_root_synthesis" {
     assert cerr.len() > 0u64 && p_contains(cerr, "conflicting")
     sys_remove_tree(dir)
 }
+
+test "pkg_ffi_archives_sha256_and_offline" {
+    let sha: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let good_manifest: str = "Package {\n  name: \"crypto.awslc\"\n  caps: []\n  ffi: Ffi {\n    archives: [\n      Archive { target: \"linux-x64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib.a\", sha256: \"${sha}\" }\n      Archive { target: \"macos-arm64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib-mac.a\", sha256: \"${sha}\" }\n    ]\n  }\n}\n"
+    let pr: ParsePkgResult = parse_package_manifest(good_manifest)
+    assert pr.ok && pr.pkg.has_ffi && pr.pkg.ffi_archives.len() == 2u64
+    assert pr.pkg.ffi_archives[0u64].target == "linux-x64"
+    assert pr.pkg.ffi_archives[1u64].target == "macos-arm64"
+    // Offline / --frozen cache miss must fail closed.
+    assert validate_ffi_archive(pr.pkg.ffi_archives[0u64], false, false).len() > 0u64
+    assert validate_ffi_archive(pr.pkg.ffi_archives[0u64], false, true).len() == 0u64
+    // Round-trip render preserves Ffi.archives.
+    let rendered: str = render_package_manifest(pr.pkg)
+    let pr2: ParsePkgResult = parse_package_manifest(rendered)
+    assert pr2.ok && pr2.pkg.ffi_archives.len() == 2u64 && pr2.pkg.ffi_archives[0u64].sha256 == sha
+    // Reject HTTP URL, unallowlisted host, userinfo, query, bad/zero SHA-256, unknown target.
+    let zero_sha: str = "0000000000000000000000000000000000000000000000000000000000000000"
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"http://github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://evil.example.com/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://u:p@github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz?x=1\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"bad\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"${zero_sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"plan9-mips\", url: \"https://github.com/o/r/a.tar.gz\", sha256: \"${sha}\" }] } }").ok
+    // Reject duplicate targets, duplicate fields, duplicate ffi/archives keys, non-Ffi payload, unknown Ffi field.
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/a.a\", sha256: \"${sha}\" }, Archive { target: \"linux-x64\", url: \"https://github.com/o/r/b.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", target: \"linux-x64\", url: \"https://github.com/o/r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [], archives: [] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi {}, ffi: Ffi {} }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: { archives: [] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archves: [] } }").ok
+    // Reject URL smuggling: explicit port, double-slash, dot segments, percent-encoding, semicolon, trailing slash, >2048 bytes.
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com:443/o/r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o//r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/../r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/%2e%2e/r/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r;v/a.a\", sha256: \"${sha}\" }] } }").ok
+    assert !parse_package_manifest("Package { name: \"x\", ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://github.com/o/r/\", sha256: \"${sha}\" }] } }").ok
+    // Root package Ffi.archives verifies real SHA-256 and fails closed on miss/tamper under offline/frozen.
+    let payload_txt: str = "ferro-native-archive-verified-payload-v1"
+    let payload_bytes: Bytes = std.bytes.from_str(payload_txt)
+    let real_sha: str = pkg_sha256_hex_bytes(payload_bytes.view_of())
+    let real_manifest: str = "Package {\n  name: \"crypto.awslc\"\n  caps: []\n  ffi: Ffi {\n    archives: [\n      Archive { target: \"linux-x64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib.a\", sha256: \"${real_sha}\" }\n    ]\n  }\n}\n"
+    let rpr: ParsePkgResult = parse_package_manifest(real_manifest)
+    assert rpr.ok && rpr.pkg.ffi_archives.len() == 1u64
+    let cache_dir: str = p_path_join("/tmp", "ferro_ffi_root_test_${getpid()}_${std.perf.now_ns()}")
+    sys_remove_tree(cache_dir)
+    assert sys_mkdir_all(p_path_join(cache_dir, "native"), 448u32)
+    let off_ctx: ResolveCtx = ResolveCtx { cache: cache_dir, offline: true, frozen: true, read_only: true, sticky_prior: false, prior: lock_empty() }
+    let r_miss: ResolveResult = pkg_resolve_and_validate(rpr.pkg, cache_dir, off_ctx)
+    assert !r_miss.ok && r_miss.exit_code == 3u8 && p_contains(r_miss.err, "root package Ffi.archives check failed")
+    // Tampered cached payload must fail with SHA-256 mismatch even when online.
+    assert sys_write_atomic_str(p_path_join(cache_dir, "native/${real_sha}"), "tampered-bytes", 420u32)
+    let r_bad: ResolveResult = pkg_resolve_and_validate(rpr.pkg, cache_dir, off_ctx)
+    assert !r_bad.ok && r_bad.exit_code == 3u8 && p_contains(r_bad.err, "SHA-256 mismatch")
+    let on_ctx: ResolveCtx = ResolveCtx { cache: cache_dir, offline: false, frozen: false, read_only: false, sticky_prior: false, prior: lock_empty() }
+    let r_bad_on: ResolveResult = pkg_resolve_and_validate(rpr.pkg, cache_dir, on_ctx)
+    assert !r_bad_on.ok && r_bad_on.exit_code == 3u8 && p_contains(r_bad_on.err, "SHA-256 mismatch")
+    // Matching SHA-256 payload passes offline/frozen.
+    assert sys_write_atomic_str(p_path_join(cache_dir, "native/${real_sha}"), payload_txt, 420u32)
+    let r_hit: ResolveResult = pkg_resolve_and_validate(rpr.pkg, cache_dir, off_ctx)
+    sys_remove_tree(cache_dir)
+    assert r_hit.ok
+}
+
+test "pkg_ffi_archive_strict_read_and_dry_run" {
+    let dir: str = p_path_join("/tmp", "ferro_ffi_strict_test_${getpid()}_${std.perf.now_ns()}")
+    sys_remove_tree(dir)
+    assert sys_mkdir_all(p_path_join(dir, "native"), 448u32)
+
+    // 1. sys_read_all_fd_strict must detect files larger than max_bytes instead of prefix-truncating.
+    let fpath: str = p_path_join(dir, "over.bin")
+    assert sys_write_atomic_str(fpath, "0123456789abcdefXYZ", 420u32)
+    let fd: i32 = libc_open(fpath.as_cstr(), flag_o_rdonly() | flag_o_nofollow(), 0u32)
+    assert fd >= 0i32
+    let ovf: bool = false
+    let _ = sys_read_all_fd_strict(fd, 16u64, mut ovf)
+    let _ = close(fd)
+    assert ovf
+
+    // Exact boundary (19 bytes with max_bytes = 19) must NOT overflow.
+    let fd2: i32 = libc_open(fpath.as_cstr(), flag_o_rdonly() | flag_o_nofollow(), 0u32)
+    assert fd2 >= 0i32
+    let ovf2: bool = true
+    let exact: Bytes = sys_read_all_fd_strict(fd2, 19u64, mut ovf2)
+    let _ = close(fd2)
+    assert !ovf2 && exact.len() == 19u64
+
+    // 2. read_only: true (dry-run) must refuse download on cache miss even when offline: false.
+    let sha: str = "1111111111111111111111111111111111111111111111111111111111111111"
+    let man: str = "Package {\n  name: \"crypto.dry\"\n  caps: []\n  ffi: Ffi {\n    archives: [\n      Archive { target: \"linux-x64\", url: \"https://github.com/Helms-AI/ferro/releases/download/v0.4.2/lib.a\", sha256: \"${sha}\" }\n    ]\n  }\n}\n"
+    let pr: ParsePkgResult = parse_package_manifest(man)
+    assert pr.ok
+    let dry_ctx: ResolveCtx = ResolveCtx { cache: dir, offline: false, frozen: false, read_only: true, sticky_prior: false, prior: lock_empty() }
+    let r_dry: ResolveResult = pkg_resolve_and_validate(pr.pkg, dir, dry_ctx)
+    assert !r_dry.ok && r_dry.exit_code == 3u8 && p_contains(r_dry.err, "root package Ffi.archives check failed")
+
+    // 3. Symlink at cache/native must be rejected before download.
+    let sym_cache: str = p_path_join(dir, "symcache")
+    let sym_target: str = p_path_join(dir, "real_target")
+    assert sys_mkdir_all(sym_cache, 448u32)
+    assert sys_mkdir_all(sym_target, 448u32)
+    assert symlink(sym_target.as_cstr(), p_path_join(sym_cache, "native").as_cstr()) == 0i32
+    let on_ctx: ResolveCtx = ResolveCtx { cache: sym_cache, offline: false, frozen: false, read_only: false, sticky_prior: false, prior: lock_empty() }
+    let r_sym: ResolveResult = pkg_resolve_and_validate(pr.pkg, sym_cache, on_ctx)
+    assert !r_sym.ok && r_sym.exit_code == 3u8 && p_contains(r_sym.err, "refusing symlink")
+
+    sys_remove_tree(dir)
+}

@@ -182,7 +182,10 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
                     if li >= 0i64 {
                         let loc: LocalInfo = c.locals[li.to_u64()]
                         if is_local_moved(c.moved_mask, li.to_u64()) { record_err_tok(mut c, "use of moved local", fnm) }
-                        load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, addr_kind: if loc.is_ref { 2u8 } else { 0u8 } })
+                        if ty_is_buf(loc.ty) { mark_aliased(mut c, li.to_u64()) }
+                        let ev_s: Val = load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, addr_kind: if loc.is_ref { 2u8 } else { 0u8 } })
+                        if ty_is_linear(mut c, loc.ty) { mark_moved(mut c, li) }
+                        ev_s
                     } else {
                         emit_int_const(mut c, 0u64, TY_U64)
                     }
@@ -247,13 +250,21 @@ pub fn pat_covers_all(mut c: Compiler, ty: u32, pc: PatCover) -> bool {
 
 @noinline
 pub fn bind_val_local(mut c: Compiler, nm: LexTok, v: Val) {
-    if src_eq_lit(c.src, nm.start, nm.end, "_") { return () }
+    if src_eq_lit(c.src, nm.start, nm.end, "_") {
+        if ty_is_linear(mut c, v.ty) {
+            record_err_tok(mut c, "cannot discard linear Box value", nm)
+        }
+        return ()
+    }
     let slot: u32 = emit_alloca_slot(mut c, v.ty)
     let ts: str = llvm_ty_str(mut c, v.ty)
     c.fn_body.push("  store "); c.fn_body.push(ts)
     c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64())
     c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
-    clear_moved(mut c, c.locals.len())
+    let nli: u64 = c.locals.len()
+    clear_moved(mut c, nli)
+    if ty_is_buf(v.ty) { mark_aliased(mut c, nli) } else { clear_aliased(mut c, nli) }
+    if ty_is_linear(mut c, v.ty) { mark_linear(mut c, nli) } else { clear_linear(mut c, nli) }
     c.locals.push(LocalInfo { name_s: nm.start, name_e: nm.end, slot: slot, ty: v.ty, elem: v.elem, is_ref: false })
 }
 
@@ -645,12 +656,19 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
     let res_slot: u32 = if res_ty != TY_VOID { emit_alloca_slot(mut c, res_ty) } else { 0u32 }
     let any_open: bool = false
     let pre_mv: u64 = c.moved_mask
+    let pre_lin: u64 = c.linear_mask
+    let pre_al: u64 = c.aliased_mask
     let acc_mv: u64 = 0u64
+    let acc_al: u64 = 0u64
+    let acc_sh: bool = false
     let has_acc: bool = false
     let cov: PatCover = PatCover { mask: 0u64, is_wild: false }
 
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         c.moved_mask = pre_mv
+        c.linear_mask = pre_lin
+        c.aliased_mask = pre_al
+        c.buf_rhs_shared = false
         let saved_locs: u64 = c.locals.len()
         let l_arm: u32 = fresh_lbl(mut c)
         let l_next: u32 = fresh_lbl(mut c)
@@ -683,13 +701,23 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
         }
         while c.locals.len() > saved_locs { let _ = c.locals.pop() }
         if !c.terminated {
-            if !has_acc { acc_mv = c.moved_mask; has_acc = true }
-            else { acc_mv = acc_mv | c.moved_mask }
+            if !has_acc { acc_mv = c.moved_mask; acc_al = c.aliased_mask; acc_sh = c.buf_rhs_shared; has_acc = true }
+            else {
+                if ((acc_mv ^ c.moved_mask) & pre_lin) != 0u64 {
+                    record_err_tok(mut c, "linear value consumed in only one match arm", mtok)
+                }
+                acc_mv = acc_mv | c.moved_mask
+                acc_al = acc_al | c.aliased_mask
+                acc_sh = acc_sh || c.buf_rhs_shared
+            }
         }
         emit_lbl_def(mut c, l_next.to_u64())
     }
     let _ = eat_kind(mut c, TK_RBRACE)
     c.moved_mask = if has_acc { acc_mv } else { pre_mv }
+    c.aliased_mask = if has_acc { acc_al } else { pre_al }
+    c.buf_rhs_shared = if has_acc { acc_sh } else { false }
+    c.linear_mask = pre_lin
     if !pat_covers_all(mut c, subj.ty, cov) {
         record_err_tok(mut c, "non-exhaustive match", mtok)
     }
@@ -756,6 +784,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let ci: u64 = 0u64
     while ci < cap_n {
         let lc: LocalInfo = c.locals[ci]
+        if ty_is_buf(lc.ty) { mark_aliased(mut c, ci) }
         let ep: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, ep.to_u64(), "getelementptr inbounds "); c.fn_body.push(env_ts)
         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
@@ -843,6 +872,13 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     clo_sig.push(" @__sh_clo_")
     clo_sig.push_u64(cid.to_u64())
     clo_sig.push("(ptr %env_p")
+    let sv_mv_clo: u64 = c.moved_mask
+    let sv_lin_clo: u64 = c.linear_mask
+    let sv_al_clo: u64 = c.aliased_mask
+    c.linear_mask = 0u64
+    c.moved_mask = c.moved_mask | (sv_lin_clo & (18446744073709551615u64 ^ sv_mv_clo))
+    let clo_tok: LexTok = peek_tok(mut c)
+    let clo_pbase: u64 = c.locals.len()
     let pi: u64 = 0u64
     while peek_kind(mut c) != TK_FATARROW && peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         let _ = eat_kind(mut c, TK_MOVE)
@@ -858,8 +894,13 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
             c.fn_body.push("  store "); c.fn_body.push(pts)
             c.fn_body.push(" %p_"); c.fn_body.push_u64(preg.to_u64())
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(aslot.to_u64()); c.fn_body.push(", align 8\n")
-            clear_moved(mut c, c.locals.len())
+            let p_nli: u64 = c.locals.len()
+            clear_moved(mut c, p_nli)
+            if ty_is_buf(pty) { mark_aliased(mut c, p_nli) } else { clear_aliased(mut c, p_nli) }
+            if ty_is_linear(mut c, pty) { mark_linear(mut c, p_nli) } else { clear_linear(mut c, p_nli) }
             c.locals.push(LocalInfo { name_s: pnm.start, name_e: pnm.end, slot: aslot, ty: pty, elem: pel, is_ref: false })
+        } else if ty_is_linear(mut c, pty) {
+            record_err_tok(mut c, "cannot discard linear Box value", pnm)
         }
         pi = pi + 1u64
         let _ = eat_kind(mut c, TK_COMMA)
@@ -867,12 +908,16 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let _ = eat_kind(mut c, TK_FATARROW)
     clo_sig.push(") nounwind {\nentry:\n")
 
-    let sv_mv_clo: u64 = c.moved_mask
     let last_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         last_v = emit_stmt(mut c, true, fti.ret_ty != TY_VOID)
     }
+    if !c.terminated {
+        check_unconsumed_linear(mut c, clo_pbase, clo_tok)
+    }
     c.moved_mask = sv_mv_clo
+    c.linear_mask = sv_lin_clo
+    c.aliased_mask = sv_al_clo
     let _ = eat_kind(mut c, TK_RBRACE)
     if !c.terminated {
         if fti.ret_ty == TY_VOID {
@@ -947,6 +992,7 @@ pub fn emit_closure_call(mut c: Compiler, clo_v: Val) -> Val {
         j = j + 1u64
     }
     c.fn_body.push(")\n")
+    if ty_is_buf(fti.ret_ty) { c.buf_rhs_shared = true }
     Val { reg: res_r, ty: fti.ret_ty, elem: fti.ret_elem }
 }
 
@@ -1123,6 +1169,7 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
                     let fi: i64 = find_field_idx(mut c, si.to_u32(), fnm.start, fnm.end)
                     if fi >= 0i64 {
                         let fld: FieldInfo = c.fields[fi.to_u64()]
+                        check_field_vis(mut c, si.to_u32(), fld, fnm)
                         let fr: u32 = fresh_reg(mut c)
                         emit_v_eq(mut c, fr.to_u64(), "extractvalue "); c.fn_body.push(sts)
                         c.fn_body.push(" %v"); c.fn_body.push_u64(er_v.to_u64())
@@ -1179,10 +1226,30 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                 let nx: LexTok = bump_tok(mut c)
                 ne = nx.end
             }
+            let is_std_unsafe: bool = src_eq_lit(c.src, ns, ne, "std.Unsafe")
             let li: i64 = find_layer_by_name(mut c, ns, ne)
             if li >= 0i64 {
                 let ly0: LayerInfo = c.layers[li.to_u64()]
+                if c.in_fork_depth > 0u32 {
+                    if ly0.cap_count > 0u32 {
+                        record_err_tok(mut c, "cannot provide stateful layer inside fork block", LexTok { kind: TK_IDENT, start: ns, end: ne })
+                    } else if ly0.has_cleanup {
+                        record_err_tok(mut c, "cannot provide cleanup layer inside fork block", LexTok { kind: TK_IDENT, start: ns, end: ne })
+                    }
+                }
                 c.active_services.push(NameSpan { s: ly0.svc_s, e: ly0.svc_e })
+            } else if is_std_unsafe {
+                if c.pkg_caps.len() > 0u64 {
+                    let sc_i: i64 = find_cap_scope_at(c.pkg_caps, ns)
+                    if sc_i >= 0i64 {
+                        let sc: PkgCapScope = c.pkg_caps[sc_i.to_u64()]
+                        if sc.is_external && !sc.allow_ffi {
+                            record_err_tok(mut c, "external package '${sc.pkg_name}' provides std.Unsafe without allow_ffi: true", LexTok { kind: TK_IDENT, start: ns, end: ne })
+                        }
+                    }
+                }
+                // Allow std.Unsafe beside sibling providers in the same provide { ... } block (#12323).
+                c.active_services.push(NameSpan { s: ns, e: ne })
             }
             if eat_kind(mut c, TK_LPAREN) {
                 let ci: u64 = 0u64
@@ -1418,6 +1485,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let ci: u64 = 0u64
     while ci < cap_n {
         let lc: LocalInfo = c.locals[ci]
+        if ty_is_buf(lc.ty) { mark_aliased(mut c, ci) }
         let ep: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, ep.to_u64(), "getelementptr inbounds "); c.fn_body.push(env_ts)
         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
@@ -1497,8 +1565,17 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     }
 
     let sv_mv_fk: u64 = c.moved_mask
+    let sv_lin_fk: u64 = c.linear_mask
+    let sv_al_fk: u64 = c.aliased_mask
+    c.linear_mask = 0u64
+    c.moved_mask = c.moved_mask | (sv_lin_fk & (18446744073709551615u64 ^ sv_mv_fk))
+    let sv_fork_d: u32 = c.in_fork_depth
+    c.in_fork_depth = sv_fork_d + 1u32
     let body_v: Val = emit_block(mut c, true)
+    c.in_fork_depth = sv_fork_d
     c.moved_mask = sv_mv_fk
+    c.linear_mask = sv_lin_fk
+    c.aliased_mask = sv_al_fk
     let res_ty: u32 = body_v.ty
     if !c.terminated && res_ty != TY_VOID {
         let rts: str = llvm_ty_str(mut c, res_ty)
@@ -1583,6 +1660,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
     let ci: u64 = 0u64
     while ci < cap_n {
         let lc: LocalInfo = c.locals[ci]
+        if ty_is_buf(lc.ty) { mark_aliased(mut c, ci) }
         let ep: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, ep.to_u64(), "getelementptr inbounds "); c.fn_body.push(env_ts)
         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64())
@@ -1671,6 +1749,10 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         }
 
         let sv_mv_ra: u64 = c.moved_mask
+        let sv_lin_ra: u64 = c.linear_mask
+        let sv_al_ra: u64 = c.aliased_mask
+        c.linear_mask = 0u64
+        c.moved_mask = c.moved_mask | (sv_lin_ra & (18446744073709551615u64 ^ sv_mv_ra))
         let sv_in_try: bool = c.in_try
         let sv_tcl: u32 = c.try_catch_lbl
         let sv_tbd: u32 = c.try_block_depth
@@ -1679,7 +1761,10 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         c.try_catch_lbl = l_err
         c.try_block_depth = 0u32
 
+        let sv_fork_ra: u32 = c.in_fork_depth
+        c.in_fork_depth = sv_fork_ra + 1u32
         let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        c.in_fork_depth = sv_fork_ra
         c.in_try = sv_in_try
         c.try_catch_lbl = sv_tcl
         c.try_block_depth = sv_tbd
@@ -1770,6 +1855,8 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         c.terminated = sv_term
         c.block_depth = sv_bdepth
         c.moved_mask = sv_mv_ra
+        c.linear_mask = sv_lin_ra
+        c.aliased_mask = sv_al_ra
 
         let _ = eat_kind(mut c, TK_COMMA)
     }
@@ -1997,6 +2084,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let ci: u64 = 0u64
     while ci < cap_n {
         let lc: LocalInfo = c.locals[ci]
+        if ty_is_buf(lc.ty) { mark_aliased(mut c, ci) }
         let ep: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, ep.to_u64(), "getelementptr inbounds "); c.fn_body.push(env_ts); c.fn_body.push(", ptr %v"); c.fn_body.push_u64(env_r.to_u64()); c.fn_body.push(", i32 0, i32 "); c.fn_body.push_u64(ci + 1u64); c.fn_body.push("\n")
         if lc.is_ref {
@@ -2057,6 +2145,10 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     }
 
     let sv_mv_fn: u64 = c.moved_mask
+    let sv_lin_fn: u64 = c.linear_mask
+    let sv_al_fn: u64 = c.aliased_mask
+    c.linear_mask = 0u64
+    c.moved_mask = c.moved_mask | (sv_lin_fn & (18446744073709551615u64 ^ sv_mv_fn))
     let l_wloop: u32 = fresh_lbl(mut c); let l_wbody: u32 = fresh_lbl(mut c); let l_wexit: u32 = fresh_lbl(mut c)
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push(":\n")
     let is_c: u32 = fresh_reg(mut c); let l_claim: u32 = fresh_lbl(mut c)
@@ -2072,9 +2164,15 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let b_locs: u64 = c.locals.len()
     bind_val_local(mut c, idx_nm, Val { reg: my_i, ty: TY_U64, elem: TY_VOID })
     let last_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+    let sv_fork_fn: u32 = c.in_fork_depth
+    c.in_fork_depth = sv_fork_fn + 1u32
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         last_v = emit_stmt(mut c, true, is_all)
     }
+    if !c.terminated {
+        check_unconsumed_linear(mut c, b_locs, idx_nm)
+    }
+    c.in_fork_depth = sv_fork_fn
     let _ = eat_kind(mut c, TK_RBRACE)
     while c.locals.len() > b_locs { let _ = c.locals.pop() }
 
@@ -2118,6 +2216,8 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     c.cur_ret_ty = sv_rty; c.cur_ret_elem = sv_rel
     c.terminated = sv_term; c.block_depth = sv_bdepth
     c.moved_mask = sv_mv_fn
+    c.linear_mask = sv_lin_fn
+    c.aliased_mask = sv_al_fn
 
     // Spawn W = min(cnt_v, max_v) worker pthreads, then join all W
     let lt_w: u32 = fresh_reg(mut c); let wcnt: u32 = fresh_reg(mut c)

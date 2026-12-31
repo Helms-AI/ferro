@@ -1,0 +1,213 @@
+// Wave 3 parity & cross-target tests: bulk Vec init, zero-copy rodata strings, -Oz helpers,
+// masked scalar SIMD shifts, safe %Buf aliasing & slice .clear() rejection, scoped --pkg tests,
+// WASM32 post-O3 volatile post-trap retirement, android-arm64 Bionic staticlib & --emit modes.
+namespace c25;
+
+priv fn c25_has(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c25_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c25_01_compiler_subsystem_units" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test compiler/llvm/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test compiler/query/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test compiler/own/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test compiler/link/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test std/simd.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c25_02_bulk_vec_init_rodata_oz_and_buf_safety" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_vec_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c25_vec;\npub fn main() -> u8 {\n    let lit: str = \"rodata-const-handle\"\n    if lit.len() != 19u64 { return 1u8 }\n    let xs: Vec<u64> = [10u64, 20u64, 30u64, 40u64]\n    if xs.len() != 4u64 || xs[0u64] != 10u64 || xs[3u64] != 40u64 { return 2u8 }\n    let a: Bytes = Bytes.with_capacity(70000u64)\n    a.push_byte(65u8)\n    let b: Bytes = a\n    a.clear()\n    a.clear()\n    if a.len() != 0u64 { return 3u8 }\n    b.push_byte(66u8)\n    if b.len() != 2u64 || b.byte(1u64) != 66u8 { return 4u8 }\n    a.push_byte(67u8)\n    if a.len() != 1u64 || a.byte(0u64) != 67u8 { return 5u8 }\n    0u8\n}\n"
+    let sl_bad: str = "namespace c25_sl;\npub fn main() -> u8 {\n    let b: Bytes = std.bytes.from_str(\"abc\")\n    let s: [u8] = b.view_of()\n    s.clear()\n    0u8\n}\n"
+    let mix_bad: str = "namespace c25_mix;\npub fn main() -> u8 {\n    let xs: Vec<str> = [\"a\", 1u64]\n    if xs.len() == 0u64 { return 1u8 }\n    0u8\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let w2: bool = std.sys.Fs.write_str("${dir}/sl_bad.ferro", sl_bad)
+    let w3: bool = std.sys.Fs.write_str("${dir}/mix_bad.ferro", mix_bad)
+    let b_rc: i32 = if w1 { std.sys.Process.exec_sh("'${bin}' build '${dir}/main.ferro' --emit-llvm '${dir}/out.ll' -o '${dir}/bin' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("'${dir}/bin' >/dev/null 2>&1") } else { 1i32 }
+    let ir: str = if b_rc == 0i32 { std.sys.Fs.read_str("${dir}/out.ll") } else { "" }
+    let sl_rc: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/sl_bad.ferro' -o '${dir}/sl_bad' >/dev/null 2>&1") } else { 0i32 }
+    let mix_rc: i32 = if w3 { std.sys.Process.exec_sh("'${bin}' build '${dir}/mix_bad.ferro' -o '${dir}/mix_bad' >/dev/null 2>&1") } else { 0i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w1 && w2 && w3 && b_rc == 0i32 && r_rc == 0i32
+    assert sl_rc != 0i32
+    assert mix_rc != 0i32
+    assert c25_has(ir, "call %Buf @sh_vec_with_cap(i64 4, i64 8)")
+    assert c25_has(ir, "insertvalue %Buf { ptr @.s")
+    assert c25_has(ir, ", i64 0 }, i64 0, 2")
+    assert c25_has(ir, "@sh_str_push_bytes(ptr %dst, ptr %src, i64 %n) nounwind noinline optsize minsize")
+}
+
+test "c25_03_scoped_workspace_pkg_tests" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_ws_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let mk: bool = std.sys.Process.exec_sh("mkdir -p '${dir}/pkg/alpha/src' '${dir}/pkg/beta/src' '${dir}/pkg/gamma/src'") == 0i32
+    let w0: bool = std.sys.Fs.write_str("${dir}/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    let w1: bool = std.sys.Fs.write_str("${dir}/pkg/alpha/package.ferro", "Package { name: \"alpha\", src: \"src\", caps: [] }\n")
+    let w2: bool = std.sys.Fs.write_str("${dir}/pkg/alpha/src/lib.ferro", "namespace alpha;\npub fn alpha_val() -> u64 { 40u64 }\ntest \"alpha_must_not_run\" { assert false }\n")
+    let w3: bool = std.sys.Fs.write_str("${dir}/pkg/beta/package.ferro", "Package { name: \"beta\", src: \"src\", caps: [], deps: [Dep { name: \"alpha\", source: .Path { path: \"../alpha\" } }] }\n")
+    let w4: bool = std.sys.Fs.write_str("${dir}/pkg/beta/src/lib.ferro", "namespace beta;\ntest \"beta_uses_alpha_lib\" { assert alpha.alpha_val() + 2u64 == 42u64 }\n")
+    let w5: bool = std.sys.Fs.write_str("${dir}/pkg/gamma/package.ferro", "Package { name: \"gamma\", src: \"src\", caps: [] }\n")
+    let ok_all: bool = mk && w0 && w1 && w2 && w3 && w4 && w5
+    let ok_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test --pkg beta '${dir}' >'${dir}/ok.out' 2>&1")
+    } else { 1i32 }
+    let ok_out: str = std.sys.Fs.read_str("${dir}/ok.out")
+    let p_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test -p beta '${dir}' >'${dir}/p.out' 2>&1")
+    } else { 1i32 }
+    let p_out: str = std.sys.Fs.read_str("${dir}/p.out")
+    let eq_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test --pkg=beta '${dir}' >'${dir}/eq.out' 2>&1")
+    } else { 1i32 }
+    let eq_out: str = std.sys.Fs.read_str("${dir}/eq.out")
+    let empty_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test --pkg gamma '${dir}' >'${dir}/empty.out' 2>&1")
+    } else { 0i32 }
+    let empty_out: str = std.sys.Fs.read_str("${dir}/empty.out")
+    let miss_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test --pkg nonexistent '${dir}' >/dev/null 2>&1")
+    } else { 0i32 }
+    let dang_rc: i32 = if ok_all {
+        std.sys.Process.exec_sh("'${bin}' test '${dir}' --pkg >/dev/null 2>&1")
+    } else { 0i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert ok_all && ok_rc == 0i32 && p_rc == 0i32 && eq_rc == 0i32
+    assert c25_has(ok_out, "1 passed") && c25_has(p_out, "1 passed") && c25_has(eq_out, "1 passed")
+    assert empty_rc != 0i32 && c25_has(empty_out, "no .ferro/.blood files found")
+    assert miss_rc != 0i32 && dang_rc != 0i32
+}
+
+test "c25_04_wasm32_trap_retire_post_o3_and_no_darwin_bleed" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_wasm_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c25_wasm;\npub fn ferro_double(x: i64) -> i64 {\n    let xs: Vec<i64> = [x, x]\n    xs[0u64] + xs[1u64]\n}\n"
+    let w: bool = std.sys.Fs.write_str("${dir}/lib.ferro", src)
+    let rc: i32 = if w { std.sys.Process.exec_sh("'${bin}' build --target wasm32 '${dir}/lib.ferro' --emit-llvm '${dir}/w.ll' -o '${dir}/w.o' >/dev/null 2>&1") } else { 1i32 }
+    let opt_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("clang --target=wasm32-unknown-unknown -O3 -S -emit-llvm -Wno-override-module '${dir}/w.ll' -o '${dir}/w_opt.ll' >/dev/null 2>&1") } else { 1i32 }
+    let ir: str = if rc == 0i32 { std.sys.Fs.read_str("${dir}/w.ll") } else { "" }
+    let opt_ir: str = if opt_rc == 0i32 { std.sys.Fs.read_str("${dir}/w_opt.ll") } else { "" }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w && rc == 0i32 && opt_rc == 0i32
+    assert c25_has(ir, "@__sh_wasm_trapped")
+    assert c25_has(ir, "store volatile i1 true, ptr @__sh_wasm_trapped")
+    assert c25_has(ir, "load volatile i1, ptr @__sh_wasm_trapped")
+    assert c25_has(ir, "define i32 @ferro_wasm_is_trapped()")
+    assert c25_has(ir, "icmp eq ptr")
+    assert c25_has(opt_ir, "store volatile i1 true, ptr @__sh_wasm_trapped")
+    assert c25_has(opt_ir, "load volatile i1, ptr @__sh_wasm_trapped")
+    assert c25_has(opt_ir, "call void @llvm.trap()")
+    assert !c25_has(ir, "CC_SHA256")
+    assert !c25_has(ir, "clock_gettime_nsec_np")
+    assert !c25_has(ir, "_objc_")
+    assert !c25_has(ir, "kqueue")
+}
+
+test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_and_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c25_and;\npub fn ferro_add(a: i64, b: i64) -> i64 { a + b }\npub fn ferro_net_probe() -> i32 { std.sys.Net.socket() }\n"
+    let host_src: str = "namespace c25_obj;\npub fn host_id(x: i64) -> i64 { x }\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/lib.ferro", src)
+    let w2: bool = std.sys.Fs.write_str("${dir}/host.ferro", host_src)
+    let rc: i32 = if w1 { std.sys.Process.exec_sh("'${bin}' build --target android-arm64 --emit staticlib --emit-llvm '${dir}/and.ll' '${dir}/lib.ferro' -o '${dir}/libferro_probe.a' >/dev/null 2>&1") } else { 1i32 }
+    let exe_cross_rc: i32 = if w1 { std.sys.Process.exec_sh("'${bin}' build --target android-arm64 --emit exe '${dir}/lib.ferro' -o '${dir}/bad_exe' >/dev/null 2>&1") } else { 0i32 }
+    let obj_rc: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build --emit obj '${dir}/host.ferro' -o '${dir}/host.o' >/dev/null 2>&1") } else { 1i32 }
+    let dang_rc: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/host.ferro' --emit >/dev/null 2>&1") } else { 0i32 }
+    let ft_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v file >/dev/null 2>&1 && file '${dir}/libferro_probe.a' >'${dir}/ft.txt'") } else { 1i32 }
+    let hft_rc: i32 = if obj_rc == 0i32 { std.sys.Process.exec_sh("command -v file >/dev/null 2>&1 && file '${dir}/host.o' >'${dir}/hft.txt'") } else { 1i32 }
+    let ar_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v ar >/dev/null 2>&1 && ar t '${dir}/libferro_probe.a' >'${dir}/art.txt'") } else { 1i32 }
+    let nm_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v nm >/dev/null 2>&1 && nm '${dir}/libferro_probe.a' >'${dir}/nm.txt'") } else { 1i32 }
+    let ft: str = if ft_rc == 0i32 { std.sys.Fs.read_str("${dir}/ft.txt") } else { "" }
+    let hft: str = if hft_rc == 0i32 { std.sys.Fs.read_str("${dir}/hft.txt") } else { "" }
+    let art: str = if ar_rc == 0i32 { std.sys.Fs.read_str("${dir}/art.txt") } else { "" }
+    let syms: str = if nm_rc == 0i32 { std.sys.Fs.read_str("${dir}/nm.txt") } else { "" }
+    let and_ir: str = if rc == 0i32 { std.sys.Fs.read_str("${dir}/and.ll") } else { "" }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w1 && w2 && rc == 0i32 && obj_rc == 0i32 && ft_rc == 0i32 && hft_rc == 0i32 && ar_rc == 0i32 && nm_rc == 0i32
+    assert exe_cross_rc != 0i32 && dang_rc != 0i32
+    assert c25_has(ft, "ar archive")
+    assert c25_has(hft, "relocatable")
+    assert c25_has(art, ".o")
+    assert c25_has(syms, "T ferro_add")
+    assert c25_has(and_ir, "declare ptr @__errno()")
+    assert !c25_has(and_ir, "__errno_location")
+    assert !c25_has(syms, "__errno_location")
+    assert !c25_has(syms, "T main")
+    assert !c25_has(syms, "_objc_")
+    assert !c25_has(syms, "NSString")
+    assert !c25_has(syms, "_dyld_")
+    assert !c25_has(syms, "___error")
+    assert !c25_has(syms, "kqueue")
+    assert !c25_has(syms, "kevent")
+    assert !c25_has(syms, "clock_gettime_nsec_np")
+    assert !c25_has(syms, "CC_SHA256")
+}
+
+test "c25_06_buf_shrink_and_empty_pkg_flag" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_shr_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let src: str = "namespace c25_shr;\npub fn main() -> u8 {\n    let u: Bytes = Bytes.with_capacity(8192u64)\n    u.push_byte(65u8)\n    if u.cap() <= 4096u64 { return 1u8 }\n    u.clear()\n    if u.len() != 0u64 || u.cap() > 4096u64 { return 2u8 }\n    let u2: Bytes = Bytes.with_capacity(8192u64)\n    u2.push_byte(66u8)\n    u2.shrink_to_fit()\n    if u2.len() != 1u64 || u2.cap() > 4096u64 || u2.byte(0u64) != 66u8 { return 3u8 }\n    let a: Bytes = Bytes.with_capacity(8192u64)\n    a.push_byte(88u8)\n    let b: Bytes = a\n    a.clear()\n    if a.len() != 0u64 || b.len() != 1u64 || b.byte(0u64) != 88u8 { return 4u8 }\n    b.push_byte(89u8)\n    b.shrink_to_fit()\n    if b.len() != 2u64 || b.byte(1u64) != 89u8 { return 5u8 }\n    let v: Vec<u64> = Vec.with_capacity(8192u64)\n    v.push(42u64)\n    if v.cap() <= 4096u64 { return 6u8 }\n    v.clear()\n    if v.len() != 0u64 || v.cap() > 4096u64 { return 7u8 }\n    0u8\n}\n"
+    let w: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let b_rc: i32 = if w { std.sys.Process.exec_sh("'${bin}' build '${dir}/main.ferro' -o '${dir}/shr' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("'${dir}/shr' >/dev/null 2>&1") } else { 1i32 }
+    let pkg_out: str = std.sys.Process.capture_sh("'${bin}' test --pkg= '${dir}' 2>&1")
+    let pkg_rc: i32 = std.sys.Process.exec_sh("'${bin}' test --pkg= '${dir}' >/dev/null 2>&1")
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w && b_rc == 0i32 && r_rc == 0i32
+    assert pkg_rc != 0i32 && c25_has(pkg_out, "ferro test: missing value for --pkg")
+}
+
+test "c25_07_buf_aliasing_and_loop_clear_regressions" {
+    let bin: str = c25_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_alias_XXXXXX").trim()
+    assert dir.len() > 0u64
+
+    // Exercises closure capture, if-branch alias, loop clear before copy,
+    // tuple destructure alias, shorthand struct alias, and borrow() alias.
+    let src: str = "namespace c25_alias;\nstruct Hold { b: Bytes }\npriv fn call1(x: u64, f: fn(u64) -> u8) -> u8 { f(x) }\npriv fn get_buf(h: Hold) -> Bytes { h.b }\npriv fn ret_buf(f: fn(u64) -> Bytes) -> Bytes { f(0u64) }\npriv fn loop_clr(mut lp: Bytes) -> u8 {\n    let keep: Bytes = Bytes.new()\n    let k: u64 = 0u64\n    while k < 2u64 {\n        lp.clear()\n        lp.push_byte((70u64 + k).to_u8())\n        if k == 0u64 {\n            lp.push_byte(71u8)\n            keep = lp\n        }\n        k = k + 1u64\n    }\n    if keep.len() != 2u64 || keep.byte(1u64) != 71u8 { return 3u8 }\n    0u8\n}\npub fn main() -> u8 {\n    // 1. Closure capture + outer clear must stay UAF-safe\n    let a: Bytes = Bytes.with_capacity(8192u64)\n    a.push_byte(65u8)\n    let r1: u8 = call1(0u64) { i => a.byte(i) }\n    a.clear()\n    if r1 != 65u8 || a.len() != 0u64 { return 1u8 }\n    // 2. If-expression branch alias + clear\n    let i1: Bytes = Bytes.with_capacity(8192u64)\n    i1.push_byte(66u8)\n    let i2: Bytes = if true { i1 } else { let _t: Bytes = Bytes.new(); Bytes.new() }\n    i2.clear()\n    if i1.len() != 1u64 || i1.byte(0u64) != 66u8 { return 2u8 }\n    // 3. Loop clear before aliasing must not UAF across back-edge\n    let lp: Bytes = Bytes.with_capacity(8192u64)\n    let lrc: u8 = loop_clr(mut lp)\n    if lrc != 0u8 { return lrc }\n    // 4. Tuple destructure alias + clear\n    let t0: Bytes = Bytes.with_capacity(8192u64)\n    t0.push_byte(77u8)\n    let (t1, _n) = (t0, 0u64)\n    t1.clear()\n    if t0.len() != 1u64 || t0.byte(0u64) != 77u8 { return 4u8 }\n    // 5. Shorthand struct field alias + clear\n    let b: Bytes = Bytes.with_capacity(8192u64)\n    b.push_byte(88u8)\n    let _h: Hold = Hold { b }\n    b.clear()\n    if _h.b.len() != 1u64 || _h.b.byte(0u64) != 88u8 { return 5u8 }\n    // 6. Borrow/view alias + clear\n    let v0: Bytes = Bytes.with_capacity(8192u64)\n    v0.push_byte(90u8)\n    let vw: [u8] = v0.view_of()\n    v0.clear()\n    if vw.len() != 1u64 || vw[0u64] != 90u8 { return 6u8 }\n    // 7. User fn returning %Buf from struct param + clear\n    let g0: Bytes = Bytes.with_capacity(8192u64)\n    g0.push_byte(42u8)\n    let gh: Hold = Hold { b: g0 }\n    let g1: Bytes = get_buf(gh)\n    g1.clear()\n    if g0.len() != 1u64 || g0.byte(0u64) != 42u8 { return 7u8 }\n    // 8. Closure returning captured %Buf + clear\n    let c0: Bytes = Bytes.with_capacity(8192u64)\n    c0.push_byte(55u8)\n    let c1: Bytes = ret_buf() { _ => c0 }\n    c1.clear()\n    if c0.len() != 1u64 || c0.byte(0u64) != 55u8 { return 8u8 }\n    // 9. Task.join_ok returning captured %Buf + clear\n    let j0: Bytes = Bytes.with_capacity(8192u64)\n    j0.push_byte(66u8)\n    let jt = fork { j0 }\n    let j1: Bytes = jt.join_ok()\n    j1.clear()\n    if j0.len() != 1u64 || j0.byte(0u64) != 66u8 { return 9u8 }\n    0u8\n}\n"
+    let w: bool = std.sys.Fs.write_str("${dir}/main.ferro", src)
+    let b_rc: i32 = if w { std.sys.Process.exec_sh("'${bin}' build '${dir}/main.ferro' --emit-llvm '${dir}/alias.ll' -o '${dir}/alias' >/dev/null 2>&1") } else { 1i32 }
+    let r_rc: i32 = if b_rc == 0i32 { std.sys.Process.exec_sh("'${dir}/alias' >/dev/null 2>&1") } else { 1i32 }
+    let ir: str = if b_rc == 0i32 { std.sys.Fs.read_str("${dir}/alias.ll") } else { "" }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w && b_rc == 0i32 && r_rc == 0i32
+    assert !c25_has(ir, "call void @sh_vec_clear_shrink")
+    assert !c25_has(ir, "call void @sh_str_clear_shrink")
+}

@@ -3,7 +3,7 @@
 namespace ferro.pkg;
 
 priv fn print_help() {
-    std.sys.Stdio.write_out("ferro-pkg 0.4.2 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
+    std.sys.Stdio.write_out("ferro-pkg 0.5.0 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
     std.sys.Stdio.write_out("Usage: ferro pkg <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  add <spec> [--name N] [--test] [--path SUBDIR] [--tag T|--branch B|--rev R] [--hash H] [--caps C] [--allow-ffi] [--allow-callback ID] [--dry-run] [--offline] [--frozen]\n")
@@ -187,7 +187,7 @@ priv fn cmd_add(argc: u64) -> u8 {
     if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
     let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
     if cerr.len() > 0u64 { return fail_msg("add", cerr, 1u8) }
-    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: offline, read_only: dry_run && offline, sticky_prior: true, prior: prior }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: offline, frozen: false, read_only: dry_run && offline, sticky_prior: true, prior: prior }
     let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
     if !res.ok { return fail_msg("add", res.err, res.exit_code) }
     if !dry_run {
@@ -242,7 +242,7 @@ priv fn cmd_remove(argc: u64) -> u8 {
     let cache: str = pkg_cache_root(mut cerr)
     let (_, _, prior) = read_opt_lock(loc.lock_path, mut cerr)
     if cerr.len() > 0u64 { return fail_msg("remove", cerr, 1u8) }
-    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: true, read_only: dry_run, sticky_prior: true, prior: prior }
+    let ctx: ResolveCtx = ResolveCtx { cache: cache, offline: true, frozen: false, read_only: dry_run, sticky_prior: true, prior: prior }
     let res: ResolveResult = pkg_resolve_and_validate(root, loc.ws_root, ctx)
     if !dry_run {
         if !sys_write_atomic_str(loc.manifest_path, render_package_manifest(root), 420u32) {
@@ -302,8 +302,9 @@ priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
     }
     let ctx: ResolveCtx = ResolveCtx {
         cache: cache,
-        offline: offline,
-        read_only: dry_run || (offline && frozen),
+        offline: offline || frozen,
+        frozen: frozen,
+        read_only: dry_run || frozen,
         sticky_prior: is_fetch || (is_update && target_name.len() > 0u64),
         prior: eff_prior,
     }
@@ -401,7 +402,7 @@ pub fn main() -> u8 {
     if argc < 2u64 { print_help(); return 0u8 }
     let cmd: str = std.sys.Env.raw_arg(1u64)
     if cmd == "--help" || cmd == "-h" || cmd == "help" { print_help(); return 0u8 }
-    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.4.2\n"); return 0u8 }
+    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.5.0\n"); return 0u8 }
     if cmd == "add" { return cmd_add(argc) }
     if cmd == "remove" { return cmd_remove(argc) }
     if cmd == "update" { return cmd_lock_or_fetch(false, true, argc) }

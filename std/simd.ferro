@@ -42,6 +42,115 @@ pub fn swar_has_byte(word: u64, target: u8) -> bool {
     swar_has_zero_byte(word ^ swar_splat_u8(target))
 }
 
+@derive(Copy)
+pub struct U32x4 { pub v0: u32, pub v1: u32, pub v2: u32, pub v3: u32 }
+
+@derive(Copy)
+pub struct I16x4 { pub v0: i16, pub v1: i16, pub v2: i16, pub v3: i16 }
+
+@derive(Copy)
+pub struct U8x4 { pub v0: u8, pub v1: u8, pub v2: u8, pub v3: u8 }
+
+@derive(Copy)
+pub struct I8x4 { pub v0: i8, pub v1: i8, pub v2: i8, pub v3: i8 }
+
+@derive(Copy)
+pub struct Boolx4 { pub v0: bool, pub v1: bool, pub v2: bool, pub v3: bool }
+
+pub fn boolx4_from_bitmask(mask: u8) -> Boolx4 {
+    Boolx4 {
+        v0: (mask & 1u8) != 0u8,
+        v1: (mask & 2u8) != 0u8,
+        v2: (mask & 4u8) != 0u8,
+        v3: (mask & 8u8) != 0u8,
+    }
+}
+
+pub fn boolx4_to_bitmask(m: Boolx4) -> u8 {
+    let r: u8 = 0u8
+    if m.v0 { r = r | 1u8 }
+    if m.v1 { r = r | 2u8 }
+    if m.v2 { r = r | 4u8 }
+    if m.v3 { r = r | 8u8 }
+    r
+}
+
+pub fn u32x4_select(mask: Boolx4, a: U32x4, b: U32x4) -> U32x4 {
+    U32x4 {
+        v0: if mask.v0 { a.v0 } else { b.v0 },
+        v1: if mask.v1 { a.v1 } else { b.v1 },
+        v2: if mask.v2 { a.v2 } else { b.v2 },
+        v3: if mask.v3 { a.v3 } else { b.v3 },
+    }
+}
+
+pub fn u32x4_compress(v: U32x4, mask: Boolx4) -> U32x4 {
+    let o0: u32 = 0u32
+    let o1: u32 = 0u32
+    let o2: u32 = 0u32
+    let o3: u32 = 0u32
+    let n: u8 = 0u8
+    if mask.v0 { o0 = v.v0; n = 1u8 }
+    if mask.v1 {
+        if n == 0u8 { o0 = v.v1 } else { o1 = v.v1 }
+        n = n + 1u8
+    }
+    if mask.v2 {
+        if n == 0u8 { o0 = v.v2 } else if n == 1u8 { o1 = v.v2 } else { o2 = v.v2 }
+        n = n + 1u8
+    }
+    if mask.v3 {
+        if n == 0u8 { o0 = v.v3 } else if n == 1u8 { o1 = v.v3 } else if n == 2u8 { o2 = v.v3 } else { o3 = v.v3 }
+    }
+    U32x4 { v0: o0, v1: o1, v2: o2, v3: o3 }
+}
+
+fn q15_mulh_round_lane(a: i16, b: i16) -> i16 {
+    if a == -32768i16 && b == -32768i16 { return 32767i16 }
+    let prod: i32 = a.to_i32() * b.to_i32()
+    ((prod + 16384i32) >> 15i32).to_i16()
+}
+
+pub fn i16x4_mulh_round_q15(a: I16x4, b: I16x4) -> I16x4 {
+    I16x4 {
+        v0: q15_mulh_round_lane(a.v0, b.v0),
+        v1: q15_mulh_round_lane(a.v1, b.v1),
+        v2: q15_mulh_round_lane(a.v2, b.v2),
+        v3: q15_mulh_round_lane(a.v3, b.v3),
+    }
+}
+
+fn sat_i16_from_i32(x: i32) -> i16 {
+    if x > 32767i32 { 32767i16 } else if x < -32768i32 { -32768i16 } else { x.to_i16() }
+}
+
+pub fn u8x4_sat_usmadd(a: U8x4, b: I8x4) -> (i16, i16) {
+    let p0: i32 = a.v0.to_i32() * b.v0.to_i32() + a.v1.to_i32() * b.v1.to_i32()
+    let p1: i32 = a.v2.to_i32() * b.v2.to_i32() + a.v3.to_i32() * b.v3.to_i32()
+    (sat_i16_from_i32(p0), sat_i16_from_i32(p1))
+}
+
+pub fn f64x4_to_u64x4(v: F64x4) -> U64x4 {
+    U64x4 { v0: v.v0.to_bits(), v1: v.v1.to_bits(), v2: v.v2.to_bits(), v3: v.v3.to_bits() }
+}
+
+pub fn u64x4_to_f64x4(v: U64x4) -> F64x4 {
+    F64x4 { v0: std.f64.from_bits(v.v0), v1: std.f64.from_bits(v.v1), v2: std.f64.from_bits(v.v2), v3: std.f64.from_bits(v.v3) }
+}
+
+pub fn u32x4_to_u64_pair(v: U32x4) -> (u64, u64) {
+    (v.v0.to_u64() | (v.v1.to_u64() << 32u64), v.v2.to_u64() | (v.v3.to_u64() << 32u64))
+}
+
+pub fn u64_pair_to_u32x4(lo: u64, hi: u64) -> U32x4 {
+    U32x4 {
+        v0: (lo & 0xffffffffu64).to_u32(),
+        v1: (lo >> 32u64).to_u32(),
+        v2: (hi & 0xffffffffu64).to_u32(),
+        v3: (hi >> 32u64).to_u32(),
+    }
+}
+
 test "simd_f64x4_u64x4_and_swar" {
     let a: F64x4 = F64x4 { v0: 1.0, v1: 2.0, v2: 3.0, v3: 4.0 }
     let b: F64x4 = f64x4_splat(2.0)
@@ -51,4 +160,97 @@ test "simd_f64x4_u64x4_and_swar" {
     assert u.v0 == 6u64 && u.v3 == 9u64 && u64x4_xor(u, u).v2 == 0u64
     let w: u64 = 0x4142433b45464748u64
     assert swar_has_byte(w, 0x3bu8) && !swar_has_byte(w, 0x0au8) && !swar_has_zero_byte(w)
+}
+
+test "simd_wave2_masks_compress_q15_sat_and_bitcasts" {
+    let m: Boolx4 = boolx4_from_bitmask(0x0au8)
+    assert !m.v0 && m.v1 && !m.v2 && m.v3 && boolx4_to_bitmask(m) == 0x0au8
+    let va: U32x4 = U32x4 { v0: 10u32, v1: 20u32, v2: 30u32, v3: 40u32 }
+    let vb: U32x4 = U32x4 { v0: 1u32, v1: 2u32, v2: 3u32, v3: 4u32 }
+    let sel: U32x4 = u32x4_select(m, va, vb)
+    assert sel.v0 == 1u32 && sel.v1 == 20u32 && sel.v2 == 3u32 && sel.v3 == 40u32
+    let cmp: U32x4 = u32x4_compress(va, m)
+    assert cmp.v0 == 20u32 && cmp.v1 == 40u32 && cmp.v2 == 0u32 && cmp.v3 == 0u32
+    let q_a: I16x4 = I16x4 { v0: -32768i16, v1: 16384i16, v2: 16384i16, v3: -16384i16 }
+    let q_b: I16x4 = I16x4 { v0: -32768i16, v1: 16384i16, v2: -16384i16, v3: 32767i16 }
+    let q_r: I16x4 = i16x4_mulh_round_q15(q_a, q_b)
+    assert q_r.v0 == 32767i16 && q_r.v1 == 8192i16 && q_r.v2 == -8192i16 && q_r.v3 == -16383i16
+    let (s_hi, s_lo): (i16, i16) = u8x4_sat_usmadd(
+        U8x4 { v0: 255u8, v1: 255u8, v2: 255u8, v3: 255u8 },
+        I8x4 { v0: 127i8, v1: 127i8, v2: -128i8, v3: -128i8 }
+    )
+    assert s_hi == 32767i16 && s_lo == -32768i16
+    let (n0, n1): (i16, i16) = u8x4_sat_usmadd(
+        U8x4 { v0: 3u8, v1: 4u8, v2: 10u8, v3: 2u8 },
+        I8x4 { v0: 5i8, v1: -2i8, v2: 7i8, v3: 3i8 }
+    )
+    assert n0 == 7i16 && n1 == 76i16
+    let f: F64x4 = F64x4 { v0: 1.5, v1: -2.25, v2: 0.0, v3: 42.0 }
+    let fr: F64x4 = u64x4_to_f64x4(f64x4_to_u64x4(f))
+    assert fr.v0 == 1.5 && fr.v1 == -2.25 && fr.v3 == 42.0
+    let (p_lo, p_hi): (u64, u64) = u32x4_to_u64_pair(va)
+    let vr: U32x4 = u64_pair_to_u32x4(p_lo, p_hi)
+    assert vr.v0 == 10u32 && vr.v1 == 20u32 && vr.v2 == 30u32 && vr.v3 == 40u32
+}
+
+pub fn u32x4_shl_scalar(v: U32x4, shift: u32) -> U32x4 {
+    let s: u32 = shift & 31u32
+    U32x4 { v0: v.v0 << s, v1: v.v1 << s, v2: v.v2 << s, v3: v.v3 << s }
+}
+
+pub fn u32x4_shr_scalar(v: U32x4, shift: u32) -> U32x4 {
+    let s: u32 = shift & 31u32
+    U32x4 { v0: v.v0 >> s, v1: v.v1 >> s, v2: v.v2 >> s, v3: v.v3 >> s }
+}
+
+pub fn i16x4_shl_scalar(v: I16x4, shift: u16) -> I16x4 {
+    let s: i32 = (shift & 15u16).to_i32()
+    I16x4 {
+        v0: (v.v0.to_i32() << s).to_i16(),
+        v1: (v.v1.to_i32() << s).to_i16(),
+        v2: (v.v2.to_i32() << s).to_i16(),
+        v3: (v.v3.to_i32() << s).to_i16(),
+    }
+}
+
+pub fn i16x4_shr_scalar(v: I16x4, shift: u16) -> I16x4 {
+    let s: i32 = (shift & 15u16).to_i32()
+    I16x4 {
+        v0: (v.v0.to_i32() >> s).to_i16(),
+        v1: (v.v1.to_i32() >> s).to_i16(),
+        v2: (v.v2.to_i32() >> s).to_i16(),
+        v3: (v.v3.to_i32() >> s).to_i16(),
+    }
+}
+
+pub fn u64x4_shl_scalar(v: U64x4, shift: u64) -> U64x4 {
+    let s: u64 = shift & 63u64
+    U64x4 { v0: v.v0 << s, v1: v.v1 << s, v2: v.v2 << s, v3: v.v3 << s }
+}
+
+pub fn u64x4_shr_scalar(v: U64x4, shift: u64) -> U64x4 {
+    let s: u64 = shift & 63u64
+    U64x4 { v0: v.v0 >> s, v1: v.v1 >> s, v2: v.v2 >> s, v3: v.v3 >> s }
+}
+
+test "simd_wave3_masked_scalar_shifts" {
+    let v32: U32x4 = U32x4 { v0: 1u32, v1: 3u32, v2: 0x80000000u32, v3: 16u32 }
+    let sl32_a: U32x4 = u32x4_shl_scalar(v32, 33u32)
+    let sl32_b: U32x4 = u32x4_shl_scalar(v32, 1u32)
+    assert sl32_a.v0 == sl32_b.v0 && sl32_a.v1 == sl32_b.v1 && sl32_a.v2 == sl32_b.v2 && sl32_a.v3 == sl32_b.v3
+    assert sl32_a.v0 == 2u32 && sl32_a.v2 == 0u32 && sl32_a.v3 == 32u32
+    let sr32_a: U32x4 = u32x4_shr_scalar(v32, 33u32)
+    let sr32_b: U32x4 = u32x4_shr_scalar(v32, 1u32)
+    assert sr32_a.v0 == sr32_b.v0 && sr32_a.v2 == 0x40000000u32 && sr32_a.v3 == 8u32
+    let v16: I16x4 = I16x4 { v0: -16i16, v1: 8i16, v2: -1i16, v3: 3i16 }
+    let sl16: I16x4 = i16x4_shl_scalar(v16, 17u16)
+    assert sl16.v0 == -32i16 && sl16.v1 == 16i16 && sl16.v3 == 6i16
+    let sr16: I16x4 = i16x4_shr_scalar(v16, 18u16)
+    assert sr16.v0 == -4i16 && sr16.v1 == 2i16 && sr16.v2 == -1i16
+    let v64: U64x4 = U64x4 { v0: 4u64, v1: 0x8000000000000000u64, v2: 1u64, v3: 10u64 }
+    let sl64: U64x4 = u64x4_shl_scalar(v64, 65u64)
+    assert sl64.v0 == 8u64 && sl64.v1 == 0u64 && sl64.v2 == 2u64 && sl64.v3 == 20u64
+    let sr64_a: U64x4 = u64x4_shr_scalar(v64, 65u64)
+    let sr64_b: U64x4 = u64x4_shr_scalar(v64, 1u64)
+    assert sr64_a.v0 == sr64_b.v0 && sr64_a.v1 == 0x4000000000000000u64 && sr64_a.v3 == 5u64
 }

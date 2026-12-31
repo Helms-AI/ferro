@@ -94,7 +94,19 @@ pub const TK_QMARKQMARK: u8 = 92u8
 @derive(Copy)
 pub struct LexTok { pub kind: u8, pub start: u32, pub end: u32 }
 
-pub struct SourceFile { pub path: str, pub start: u32, pub end: u32 }
+pub struct SourceFile { pub path: str, pub start: u32, pub end: u32, pub is_dep: bool }
+
+pub fn is_dep_byte_off(files: Vec<SourceFile>, byte_off: u32) -> bool {
+    let fi: u64 = 0u64
+    while fi < files.len() {
+        let sf: SourceFile = files[fi]
+        if byte_off >= sf.start && byte_off < sf.end {
+            return sf.is_dep
+        }
+        fi = fi + 1u64
+    }
+    false
+}
 
 pub struct SourceLoc { pub file: str, pub line: u64, pub col: u64 }
 
@@ -268,6 +280,12 @@ pub fn lex_blood_range(src: str, start_off: u64, end_off: u64) -> Vec<LexTok> {
             }
             if i < n { i = i + 1u64 }
             toks.push(LexTok { kind: TK_BSTR, start: s.to_u32(), end: i.to_u32() })
+        } else if b == 114u8 && i + 2u64 < n && src.byte(i + 1u64) == 35u8 && sh_is_alpha(src.byte(i + 2u64)) {
+            i = i + 2u64
+            let s: u64 = i
+            i = i + 1u64
+            while i < n && (sh_is_alpha(src.byte(i)) || sh_is_digit(src.byte(i))) { i = i + 1u64 }
+            toks.push(LexTok { kind: TK_IDENT, start: s.to_u32(), end: i.to_u32() })
         } else if sh_is_alpha(b) {
             let s: u64 = i
             i = i + 1u64
@@ -470,7 +488,7 @@ pub fn load_dir_blood_files_into(mut out: str, mut files: Vec<SourceFile>, dir: 
                 out.push(std.sys.Fs.read_str(full))
                 let e0: u32 = out.len().to_u32()
                 out.push("\n")
-                files.push(SourceFile { path: full, start: s0, end: e0 })
+                files.push(SourceFile { path: full, start: s0, end: e0, is_dep: false })
                 count = count + 1u64
             }
         }
@@ -744,6 +762,40 @@ priv fn resolve_locked_dep_dir(ws_root: str, dname: str, mut allow_ffi: bool, mu
     cdir
 }
 
+pub fn norm_path_simple(p: str) -> str {
+    let is_abs: bool = p.len() > 0u64 && p.byte(0u64) == 47u8
+    let parts: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    let n: u64 = p.len()
+    while i < n {
+        while i < n && p.byte(i) == 47u8 { i = i + 1u64 }
+        if i >= n { break }
+        let s: u64 = i
+        while i < n && p.byte(i) != 47u8 { i = i + 1u64 }
+        let seg: str = str_slice(p, s, i)
+        if seg == "." {
+            continue
+        } else if seg == ".." {
+            if parts.len() > 0u64 && !(parts[parts.len() - 1u64] == "..") {
+                let _ = parts.pop()
+            } else if !is_abs {
+                parts.push(seg)
+            }
+        } else {
+            parts.push(seg)
+        }
+    }
+    let out: str = if is_abs { "/" } else { "" }
+    let pi: u64 = 0u64
+    while pi < parts.len() {
+        if pi > 0u64 { out.push("/") }
+        out.push(parts[pi])
+        pi = pi + 1u64
+    }
+    if out.len() == 0u64 { return "." }
+    out
+}
+
 pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir: str, pkg_txt: str, ws_root: str, mut cap_scopes: Vec<PkgCapScope>, is_root: bool, mut seen_dirs: Vec<str>, mut pkg_err: str) -> u64 {
     let loaded: u64 = 0u64
     let root: str = find_repo_root()
@@ -769,6 +821,10 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
         if pkg_txt.byte(i) == 68u8 && pkg_txt.byte(i + 1u64) == 101u8 && pkg_txt.byte(i + 2u64) == 112u8 && (pkg_txt.byte(i + 3u64) == 32u8 || pkg_txt.byte(i + 3u64) == 123u8) {
             let blk: str = extract_balanced_block(pkg_txt, i + 3u64)
             let dname: str = extract_manifest_field_str(blk, "name")
+            if (dname == "std" || str_starts_with(dname, "std.")) && !str_contains(blk, ".Path") && !str_contains(blk, ".Git") && !str_contains(blk, ".Ferro") && !str_contains(blk, ".Blood") {
+                i = i + 3u64 + blk.len()
+                continue
+            }
             if dname.len() > 0u64 {
                 let pdir: str = ""
                 let is_ext: bool = false
@@ -838,14 +894,15 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
                     }
                 }
                 if pdir.len() > 0u64 && std.sys.Fs.is_dir(pdir) {
+                    let npdir: str = norm_path_simple(pdir)
                     let already: bool = false
                     let si: u64 = 0u64
                     while si < seen_dirs.len() {
-                        if seen_dirs[si] == pdir { already = true; break }
+                        if seen_dirs[si] == npdir { already = true; break }
                         si = si + 1u64
                     }
                     if !already {
-                        seen_dirs.push(pdir)
+                        seen_dirs.push(npdir)
                         let dpf: str = path_join(pdir, "package.ferro")
                         if !std.sys.Fs.exists(dpf) { dpf = path_join(pdir, "package.blood") }
                         let dsrc: str = pdir
@@ -861,7 +918,14 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
                             }
                         }
                         let s0: u32 = out.len().to_u32()
+                        let f_prev: u64 = files.len()
                         loaded = loaded + load_dir_blood_files_into(mut out, mut files, dsrc, false)
+                        let f_idx: u64 = f_prev
+                        while f_idx < files.len() {
+                            let sf: SourceFile = files[f_idx]
+                            files[f_idx] = SourceFile { path: sf.path, start: sf.start, end: sf.end, is_dep: true }
+                            f_idx = f_idx + 1u64
+                        }
                         let e0: u32 = out.len().to_u32()
                         if is_ext || d_has_caps {
                             cap_scopes.push(PkgCapScope { start: s0, end: e0, pkg_name: dname, has_cap_limit: d_has_caps, cap_mask: d_caps, allow_ffi: d_ffi, is_external: is_ext })
@@ -877,14 +941,18 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
     loaded
 }
 
-pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, mut pkg_err: str) -> u64 {
+pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, pkg_scope: str, mut pkg_err: str) -> u64 {
     if !std.sys.Fs.exists(target) { return 0u64 }
     if !std.sys.Fs.is_dir(target) {
+        if pkg_scope.len() > 0u64 {
+            pkg_err = "cannot use --pkg '${pkg_scope}' on a single file target"
+            return 0u64
+        }
         let s0: u32 = out.len().to_u32()
         out.push(std.sys.Fs.read_str(target))
         let e0: u32 = out.len().to_u32()
         out.push("\n")
-        files.push(SourceFile { path: target, start: s0, end: e0 })
+        files.push(SourceFile { path: target, start: s0, end: e0, is_dep: false })
         return 1u64
     }
     let pkg_file: str = path_join(target, "package.ferro")
@@ -892,10 +960,14 @@ pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, 
     if std.sys.Fs.exists(pkg_file) {
         let ptxt: str = std.sys.Fs.read_str(pkg_file)
         let pname: str = extract_manifest_field_str(ptxt, "name")
+        if pkg_scope.len() > 0u64 && !(pname == pkg_scope) {
+            pkg_err = "package '${pkg_scope}' not found (manifest declares '${pname}')"
+            return 0u64
+        }
         let sdir: str = extract_manifest_field_str(ptxt, "src")
         let src_path: str = if sdir.len() > 0u64 { path_join(target, sdir) } else { target }
         let seen_dirs: Vec<str> = Vec.new()
-        seen_dirs.push(target)
+        seen_dirs.push(norm_path_simple(target))
         let dep_cnt: u64 = load_package_deps_into(mut out, mut files, target, ptxt, "", mut cap_scopes, true, mut seen_dirs, mut pkg_err)
         if pkg_err.len() > 0u64 { return dep_cnt }
         let s0: u32 = out.len().to_u32()
@@ -915,12 +987,15 @@ pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, 
         let mdirs: Vec<str> = Vec.new()
         collect_ws_member_dirs(target, wtxt, mut mdirs)
         let seen_dirs: Vec<str> = Vec.new()
-        let si: u64 = 0u64
-        while si < mdirs.len() {
-            seen_dirs.push(mdirs[si])
-            si = si + 1u64
+        if pkg_scope.len() == 0u64 {
+            let si: u64 = 0u64
+            while si < mdirs.len() {
+                seen_dirs.push(norm_path_simple(mdirs[si]))
+                si = si + 1u64
+            }
         }
         let cnt: u64 = 0u64
+        let matched: bool = false
         let mi: u64 = 0u64
         while mi < mdirs.len() {
             let mp: str = mdirs[mi]
@@ -929,6 +1004,14 @@ pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, 
             if std.sys.Fs.exists(pf) {
                 let ptxt: str = std.sys.Fs.read_str(pf)
                 let pname: str = extract_manifest_field_str(ptxt, "name")
+                if pkg_scope.len() > 0u64 && !(pname == pkg_scope) {
+                    mi = mi + 1u64
+                    continue
+                }
+                matched = true
+                if pkg_scope.len() > 0u64 {
+                    seen_dirs.push(norm_path_simple(mp))
+                }
                 let sdir: str = extract_manifest_field_str(ptxt, "src")
                 let src_path: str = if sdir.len() > 0u64 { path_join(mp, sdir) } else { mp }
                 cnt = cnt + load_package_deps_into(mut out, mut files, mp, ptxt, target, mut cap_scopes, true, mut seen_dirs, mut pkg_err)
@@ -944,15 +1027,29 @@ pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, 
             }
             mi = mi + 1u64
         }
+        if pkg_scope.len() > 0u64 {
+            if !matched {
+                pkg_err = "workspace member package '${pkg_scope}' not found"
+                return 0u64
+            }
+            return cnt
+        }
         if cnt > 0u64 { return cnt }
+    } else if pkg_scope.len() > 0u64 {
+        pkg_err = "cannot use --pkg '${pkg_scope}' without package.ferro or workspace.ferro"
+        return 0u64
     }
     load_dir_blood_files_into(mut out, mut files, target, include_tests)
+}
+
+pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, mut pkg_err: str) -> u64 {
+    load_blood_project_mapped_caps_scoped(mut out, mut files, mut cap_scopes, target, include_tests, "", mut pkg_err)
 }
 
 pub fn load_blood_project_mapped(mut out: str, mut files: Vec<SourceFile>, target: str, include_tests: bool) -> u64 {
     let scopes: Vec<PkgCapScope> = Vec.new()
     let perr: str = ""
-    load_blood_project_mapped_caps(mut out, mut files, mut scopes, target, include_tests, mut perr)
+    load_blood_project_mapped_caps_scoped(mut out, mut files, mut scopes, target, include_tests, "", mut perr)
 }
 
 pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -> u64 {

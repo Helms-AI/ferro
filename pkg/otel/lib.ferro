@@ -1,5 +1,17 @@
-// Ferro pkg.otel: OpenTelemetry W3C Trace Context (traceparent) validator & span recorder.
+// Ferro pkg.otel: OpenTelemetry W3C Trace Context, OTLP User-Agent sanitizer,
+// Sampler.from_env_values & secret header redaction.
 namespace pkg.otel;
+
+pub struct Malformed {}
+
+pub const SAMPLER_ALWAYS_ON: u8 = 1u8
+pub const SAMPLER_ALWAYS_OFF: u8 = 2u8
+pub const SAMPLER_TRACEID_RATIO: u8 = 3u8
+pub const SAMPLER_PARENT_ALWAYS_ON: u8 = 4u8
+pub const SAMPLER_PARENT_ALWAYS_OFF: u8 = 5u8
+pub const SAMPLER_PARENT_RATIO: u8 = 6u8
+
+pub fn otlp_user_agent_base() -> str { "ferro-otel/0.5.0" }
 
 @derive(Copy)
 pub struct SpanContext {
@@ -9,10 +21,29 @@ pub struct SpanContext {
     pub flags: u8,
 }
 
-fn is_lower_hex(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) }
+@derive(Copy)
+pub struct Sampler {
+    pub kind: u8,
+    pub ratio_ppm: u32,
+}
+
+priv fn is_lower_hex(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) }
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
 
 pub fn is_valid_traceparent(s: str) -> bool {
-    // 00-<32 hex>-<16 hex>-<2 hex> => 55 bytes
     if s.len() != 55u64 { return false }
     if s.byte(0u64) != 48u8 || s.byte(1u64) != 48u8 || s.byte(2u64) != 45u8 { return false }
     if s.byte(35u64) != 45u8 || s.byte(52u64) != 45u8 { return false }
@@ -38,6 +69,130 @@ pub fn child_context(parent: SpanContext, new_span_id: u64) -> SpanContext {
     SpanContext { trace_hi: parent.trace_hi, trace_lo: parent.trace_lo, span_id: new_span_id, flags: parent.flags }
 }
 
+pub fn otlp_user_agent(service_name: str) -> str {
+    let base: str = otlp_user_agent_base()
+    if service_name.len() == 0u64 { return base }
+    let clean: Bytes = Bytes.with_capacity(128u64)
+    let i: u64 = 0u64
+    while i < service_name.len() && clean.len() < 128u64 {
+        let c: u8 = service_name.byte(i)
+        if c >= 0x20u8 && c < 0x7fu8 && c != 40u8 && c != 41u8 && c != 92u8 {
+            clean.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    if clean.len() == 0u64 { return base }
+    let out: str = "${base} ("
+    out.push(std.bytes.to_str(clean.view_of()))
+    out.push(")")
+    out
+}
+
+priv fn parse_ratio_ppm(arg: str) -> u32 fails { Malformed } {
+    if arg.len() == 0u64 { fail Malformed {} }
+    let i: u64 = 0u64
+    let int_part: u64 = 0u64
+    let int_digits: u64 = 0u64
+    while i < arg.len() && arg.byte(i) != 46u8 {
+        let c: u8 = arg.byte(i)
+        if c < 48u8 || c > 57u8 { fail Malformed {} }
+        int_part = int_part * 10u64 + (c - 48u8).to_u64()
+        if int_part > 1u64 { fail Malformed {} }
+        int_digits = int_digits + 1u64
+        i = i + 1u64
+    }
+    if int_digits == 0u64 { fail Malformed {} }
+    let frac_ppm: u64 = 0u64
+    if i < arg.len() && arg.byte(i) == 46u8 {
+        i = i + 1u64
+        if i >= arg.len() { fail Malformed {} }
+        let place: u64 = 100000u64
+        while i < arg.len() {
+            let c: u8 = arg.byte(i)
+            if c < 48u8 || c > 57u8 { fail Malformed {} }
+            if place > 0u64 {
+                frac_ppm = frac_ppm + (c - 48u8).to_u64() * place
+                place = place / 10u64
+            } else if c != 48u8 {
+                fail Malformed {}
+            }
+            i = i + 1u64
+        }
+    }
+    if int_part == 1u64 && frac_ppm > 0u64 { fail Malformed {} }
+    (int_part * 1000000u64 + frac_ppm).to_u32()
+}
+
+pub fn sampler_from_env_values(sampler_name: str, sampler_arg: str) -> Sampler fails { Malformed } {
+    if sampler_name.len() == 0u64 || eq_ci(sampler_name, "parentbased_always_on") {
+        return Sampler { kind: SAMPLER_PARENT_ALWAYS_ON, ratio_ppm: 1000000u32 }
+    }
+    if eq_ci(sampler_name, "always_on") {
+        return Sampler { kind: SAMPLER_ALWAYS_ON, ratio_ppm: 1000000u32 }
+    }
+    if eq_ci(sampler_name, "always_off") {
+        return Sampler { kind: SAMPLER_ALWAYS_OFF, ratio_ppm: 0u32 }
+    }
+    if eq_ci(sampler_name, "parentbased_always_off") {
+        return Sampler { kind: SAMPLER_PARENT_ALWAYS_OFF, ratio_ppm: 0u32 }
+    }
+    if eq_ci(sampler_name, "traceidratio") {
+        return Sampler { kind: SAMPLER_TRACEID_RATIO, ratio_ppm: parse_ratio_ppm(sampler_arg)? }
+    }
+    if eq_ci(sampler_name, "parentbased_traceidratio") {
+        return Sampler { kind: SAMPLER_PARENT_RATIO, ratio_ppm: parse_ratio_ppm(sampler_arg)? }
+    }
+    fail Malformed {}
+}
+
+pub fn sampler_should_sample(s: Sampler, has_parent: bool, parent_sampled: bool, trace_lo: u64) -> bool {
+    if s.kind == SAMPLER_ALWAYS_ON { return true }
+    if s.kind == SAMPLER_ALWAYS_OFF { return false }
+    if s.kind == SAMPLER_PARENT_ALWAYS_ON { return if has_parent { parent_sampled } else { true } }
+    if s.kind == SAMPLER_PARENT_ALWAYS_OFF { return if has_parent { parent_sampled } else { false } }
+    if s.kind == SAMPLER_PARENT_RATIO {
+        if has_parent { return parent_sampled }
+    } else if s.kind != SAMPLER_TRACEID_RATIO {
+        return false
+    }
+    if s.ratio_ppm >= 1000000u32 { return true }
+    if s.ratio_ppm == 0u32 { return false }
+    (trace_lo % 1000000u64) < s.ratio_ppm.to_u64()
+}
+
+priv fn trim_ascii_ws(s: str) -> str {
+    let a: u64 = 0u64
+    let b: u64 = s.len()
+    while a < b && (s.byte(a) == 32u8 || s.byte(a) == 9u8) { a = a + 1u64 }
+    while b > a && (s.byte(b - 1u64) == 32u8 || s.byte(b - 1u64) == 9u8) { b = b - 1u64 }
+    if a == 0u64 && b == s.len() { return s }
+    let out: Bytes = Bytes.with_capacity(b - a)
+    let i: u64 = a
+    while i < b { out.push_byte(s.byte(i)); i = i + 1u64 }
+    std.bytes.to_str(out.view_of())
+}
+
+pub fn redact_header_value(header_name: str, value: str) -> str {
+    let nm: str = trim_ascii_ws(header_name)
+    if eq_ci(nm, "authorization")
+        || eq_ci(nm, "proxy-authorization")
+        || eq_ci(nm, "x-api-key")
+        || eq_ci(nm, "api-key")
+        || eq_ci(nm, "apikey")
+        || eq_ci(nm, "cookie")
+        || eq_ci(nm, "set-cookie")
+        || eq_ci(nm, "x-amz-security-token")
+        || eq_ci(nm, "x-auth-token")
+        || eq_ci(nm, "x-access-token")
+        || eq_ci(nm, "x-csrf-token")
+        || eq_ci(nm, "x-xsrf-token")
+        || eq_ci(nm, "x-goog-api-key")
+        || eq_ci(nm, "private-token") {
+        return "[REDACTED]"
+    }
+    value
+}
+
 test "otel_w3c_traceparent_and_spans" {
     assert is_valid_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
     assert !is_valid_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01")
@@ -45,4 +200,42 @@ test "otel_w3c_traceparent_and_spans" {
     let root: SpanContext = SpanContext { trace_hi: 1u64, trace_lo: 2u64, span_id: 10u64, flags: 1u8 }
     let child: SpanContext = child_context(root, 20u64)
     assert is_sampled(child) && child.trace_hi == 1u64 && child.span_id == 20u64
+}
+
+test "otel_user_agent_sampler_env_and_redaction" {
+    assert otlp_user_agent("") == "ferro-otel/0.5.0"
+    assert otlp_user_agent("svc\r\nInject: 1") == "ferro-otel/0.5.0 (svcInject: 1)"
+    assert otlp_user_agent("svc\\)") == "ferro-otel/0.5.0 (svc)"
+    let s_def: Sampler = try { sampler_from_env_values("", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert s_def.kind == SAMPLER_PARENT_ALWAYS_ON && sampler_should_sample(s_def, false, false, 0u64) && !sampler_should_sample(s_def, true, false, 0u64)
+    let s_pao: Sampler = try { sampler_from_env_values("PARENTBASED_ALWAYS_ON", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert s_pao.kind == SAMPLER_PARENT_ALWAYS_ON && sampler_should_sample(s_pao, true, true, 0u64)
+    let s_paf: Sampler = try { sampler_from_env_values("parentbased_always_off", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert s_paf.kind == SAMPLER_PARENT_ALWAYS_OFF && !sampler_should_sample(s_paf, false, false, 0u64) && sampler_should_sample(s_paf, true, true, 0u64)
+    let s_on: Sampler = try { sampler_from_env_values("always_on", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert sampler_should_sample(s_on, true, false, 999999u64)
+    let s_off: Sampler = try { sampler_from_env_values("always_off", "")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert !sampler_should_sample(s_off, true, true, 0u64)
+    let s_rat: Sampler = try { sampler_from_env_values("traceidratio", "0.25")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert s_rat.ratio_ppm == 250000u32 && sampler_should_sample(s_rat, false, false, 100000u64) && !sampler_should_sample(s_rat, false, false, 300000u64)
+    let s_pr: Sampler = try { sampler_from_env_values("parentbased_traceidratio", "0.5000000")? } catch { _ => Sampler { kind: 0u8, ratio_ppm: 0u32 } }
+    assert s_pr.kind == SAMPLER_PARENT_RATIO && s_pr.ratio_ppm == 500000u32 && sampler_should_sample(s_pr, true, true, 999999u64) && !sampler_should_sample(s_pr, true, false, 0u64)
+    // Unknown sampler kind fails closed
+    assert !sampler_should_sample(Sampler { kind: 99u8, ratio_ppm: 1000000u32 }, false, false, 0u64)
+    let bad_s: bool = try { let _ = sampler_from_env_values("unknown_mode", "")?; false } catch { _ => true }
+    let bad_r1: bool = try { let _ = sampler_from_env_values("traceidratio", "1.5")?; false } catch { _ => true }
+    let bad_r2: bool = try { let _ = sampler_from_env_values("traceidratio", "-0.1")?; false } catch { _ => true }
+    let bad_r3: bool = try { let _ = sampler_from_env_values("traceidratio", "NaN")?; false } catch { _ => true }
+    let bad_r4: bool = try { let _ = sampler_from_env_values("traceidratio", "1.0000001")?; false } catch { _ => true }
+    let bad_r5: bool = try { let _ = sampler_from_env_values("traceidratio", "0.0000009")?; false } catch { _ => true }
+    assert bad_s && bad_r1 && bad_r2 && bad_r3 && bad_r4 && bad_r5
+    assert redact_header_value("Authorization", "Bearer secret123") == "[REDACTED]"
+    assert redact_header_value(" x-api-key ", "k_live") == "[REDACTED]"
+    assert redact_header_value("Cookie", "sid=1") == "[REDACTED]"
+    assert redact_header_value("Set-Cookie", "sid=1") == "[REDACTED]"
+    assert redact_header_value("Proxy-Authorization", "Basic x") == "[REDACTED]"
+    assert redact_header_value("X-Amz-Security-Token", "tok") == "[REDACTED]"
+    assert redact_header_value("X-Auth-Token", "tok") == "[REDACTED]"
+    assert redact_header_value("X-Goog-Api-Key", "tok") == "[REDACTED]"
+    assert redact_header_value("Content-Type", "application/json") == "application/json"
 }

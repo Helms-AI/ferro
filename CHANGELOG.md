@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.5.0] — 2026-12-31
+
+### Added
+
+- **100.0% Blood Upstream Functional Parity (Waves 0–5, `38/38` items verified):**
+  - **Ownership, safety & archive integrity (Wave 1):** Ownership helpers, `fork`/`std.Unsafe` guards, and fail-closed `Ffi.archives` SHA-256 verification under offline/frozen/read-only package modes.
+  - **Standard library & IEEE-754 correctness (Wave 2):** `std` math, bits, SIMD, test, and compression parity plus IEEE-754 compiler fixes.
+  - **Codegen & cross-target backend (Wave 3):** LLVM bulk initialization, `-Oz` size helpers, scoped `--pkg` test filtering, WebAssembly trap retirement, and `android-arm64` target support.
+  - **Hardened data & protocol codecs (Wave 4):** `bsqlite` (with cell-count underflow hardening), `parquet` (with `LIST<BOOL>` allocation bounds), `grpc` (with bounded inflate and `gzip` alias), `regex`, and `xz`.
+  - **Crypto, cloud, observability & formats (Wave 5):** TLS/crypto guards, RFC 9106 Argon2id (`idx & 127` fix), X25519/Ed25519, OTel (`ferro-otel/0.5.0`), MCP, SigV4 (bounded headers), font checksum hardening, BibTeX, and EPUB.
+
+### Changed
+
+- **Automated GitFlow back-merge (`ferro-workflows@v1.4.0`):** Updated `.github/workflows/ferro.yml` reusable workflow refs to `@v1.4.0` and added the `backmerge` job (`ferro-backmerge-develop.yml@v1.4.0`) to automatically merge `main` back into `develop` after successful release builds.
+- Bumped version strings across `VERSION`, compiler/`ferro-pkg` banners, `ferro_version()`, `pkg/otel`, plugin manifests, `README.md`, and parity tests (`c20`, `c22`) to `0.5.0`.
+
+---
+
 ## [0.4.2] — 2026-12-31
 
 ### Added

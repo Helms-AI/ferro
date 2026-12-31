@@ -1,12 +1,23 @@
-// Ferro pkg.mcp: Model Context Protocol (MCP) Content-Length stdio framing & method dispatch.
+// Ferro pkg.mcp: Model Context Protocol (MCP) Content-Length stdio framing, method dispatch,
+// session header validation, RFC 9728 OAuth protected-resource metadata & Bearer redaction.
 namespace pkg.mcp;
 
-pub const PROTOCOL_VERSION: str = "2025-03-26"
+pub struct Malformed {}
+
+pub fn protocol_version() -> str { "2025-03-26" }
 pub const ROUTE_UNKNOWN: u8 = 0u8
 pub const ROUTE_INIT: u8 = 1u8
 pub const ROUTE_TOOLS_LIST: u8 = 2u8
 pub const ROUTE_TOOLS_CALL: u8 = 3u8
 pub const ROUTE_RESOURCES_LIST: u8 = 4u8
+
+pub fn mcp_session_header_name() -> str { "Mcp-Session-Id" }
+
+pub struct OAuthProtectedResourceMeta {
+    pub resource: str,
+    pub auth_servers: Vec<str>,
+    pub scopes: Vec<str>,
+}
 
 pub fn route_method(method: str) -> u8 {
     if method == "initialize" { ROUTE_INIT }
@@ -24,6 +35,8 @@ pub fn frame_stdio_message(json_body: str) -> str {
     out
 }
 
+pub const MAX_CONTENT_LENGTH: u64 = 16777216u64
+
 pub fn parse_content_length(header: [u8]) -> u64 fails { Malformed } {
     let pref: Bytes = std.bytes.from_str("Content-Length: ")
     if header.len() < pref.len() { fail Malformed {} }
@@ -32,18 +45,276 @@ pub fn parse_content_length(header: [u8]) -> u64 fails { Malformed } {
     let val: u64 = 0u64
     let digits: u64 = 0u64
     while p < header.len() && header[p] >= 48u8 && header[p] <= 57u8 {
-        val = val * 10u64 + (header[p] - 48u8).to_u64()
+        let d: u64 = (header[p] - 48u8).to_u64()
+        if val > (MAX_CONTENT_LENGTH - d) / 10u64 { fail Malformed {} }
+        val = val * 10u64 + d
         p = p + 1u64
         digits = digits + 1u64
     }
     if digits == 0u64 { fail Malformed {} }
+    // Allow optional trailing CRLF / LF (and optional trailing OWS before it) only.
+    while p < header.len() && (header[p] == 32u8 || header[p] == 9u8) { p = p + 1u64 }
+    if p < header.len() {
+        if header[p] == 13u8 {
+            if p + 1u64 >= header.len() || header[p + 1u64] != 10u8 || p + 2u64 != header.len() {
+                fail Malformed {}
+            }
+        } else if header[p] == 10u8 {
+            if p + 1u64 != header.len() { fail Malformed {} }
+        } else {
+            fail Malformed {}
+        }
+    }
     val
+}
+
+pub fn is_valid_session_id(id: str) -> bool {
+    let n: u64 = id.len()
+    if n == 0u64 || n > 256u64 { return false }
+    for i in 0..n {
+        let c: u8 = id.byte(i)
+        if c < 0x21u8 || c > 0x7eu8 { return false }
+    }
+    true
+}
+
+pub fn format_session_header(id: str) -> str fails { Malformed } {
+    if !is_valid_session_id(id) { fail Malformed {} }
+    let out: str = mcp_session_header_name()
+    out.push(": ")
+    out.push(id)
+    out
+}
+
+priv fn starts_with_lit(s: str, off: u64, pref: str) -> bool {
+    if off + pref.len() > s.len() { return false }
+    for i in 0..pref.len() { if s.byte(off + i) != pref.byte(i) { return false } }
+    true
+}
+
+priv fn is_host_char(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        || c == 45u8 || c == 46u8
+}
+
+priv fn is_valid_authority(url: str, start: u64) -> bool {
+    let n: u64 = url.len()
+    let i: u64 = start
+    if i >= n { return false }
+    if url.byte(i) == 91u8 {
+        // Bracketed IPv6 literal, only allowed for loopback [::1]
+        if !starts_with_lit(url, i, "[::1]") { return false }
+        i = i + 5u64
+    } else {
+        let host_start: u64 = i
+        let lbl_len: u64 = 0u64
+        let prev: u8 = 46u8
+        while i < n && url.byte(i) != 47u8 && url.byte(i) != 63u8 && url.byte(i) != 58u8 {
+            let hc: u8 = url.byte(i)
+            if !is_host_char(hc) { return false }
+            if hc == 46u8 {
+                if lbl_len == 0u64 || prev == 45u8 { return false }
+                lbl_len = 0u64
+            } else {
+                if lbl_len == 0u64 && hc == 45u8 { return false }
+                lbl_len = lbl_len + 1u64
+                if lbl_len > 63u64 { return false }
+            }
+            prev = hc
+            i = i + 1u64
+        }
+        if i == host_start || lbl_len == 0u64 || prev == 45u8 { return false }
+    }
+    if i < n && url.byte(i) == 58u8 {
+        i = i + 1u64
+        let port: u64 = 0u64
+        let pd: u64 = 0u64
+        while i < n && url.byte(i) != 47u8 && url.byte(i) != 63u8 {
+            let c: u8 = url.byte(i)
+            if c < 48u8 || c > 57u8 { return false }
+            pd = pd + 1u64
+            if pd > 5u64 { return false }
+            port = port * 10u64 + (c - 48u8).to_u64()
+            i = i + 1u64
+        }
+        if pd == 0u64 || port == 0u64 || port > 65535u64 { return false }
+    }
+    // Reject backslashes in path/query too
+    while i < n {
+        if url.byte(i) == 92u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn is_loopback_boundary(url: str, pos: u64) -> bool {
+    pos == url.len() || url.byte(pos) == 47u8 || url.byte(pos) == 58u8 || url.byte(pos) == 63u8
+}
+
+pub fn is_allowed_oauth_url(url: str) -> bool {
+    let n: u64 = url.len()
+    if n < 9u64 { return false }
+    for i in 0..n {
+        let c: u8 = url.byte(i)
+        if c <= 0x20u8 || c >= 0x7fu8 || c == 35u8 { return false }
+    }
+    let host_off: u64 = 0u64
+    if starts_with_lit(url, 0u64, "https://") {
+        host_off = 8u64
+    } else if starts_with_lit(url, 0u64, "http://localhost") && is_loopback_boundary(url, 16u64) {
+        host_off = 7u64
+    } else if starts_with_lit(url, 0u64, "http://127.0.0.1") && is_loopback_boundary(url, 16u64) {
+        host_off = 7u64
+    } else if starts_with_lit(url, 0u64, "http://[::1]") && is_loopback_boundary(url, 12u64) {
+        host_off = 7u64
+    } else {
+        return false
+    }
+    is_valid_authority(url, host_off)
+}
+
+pub fn validate_oauth_metadata(m: OAuthProtectedResourceMeta) -> bool {
+    if !is_allowed_oauth_url(m.resource) { return false }
+    if m.auth_servers.len() == 0u64 { return false }
+    for i in 0..m.auth_servers.len() {
+        if !is_allowed_oauth_url(m.auth_servers[i]) { return false }
+    }
+    for i in 0..m.scopes.len() {
+        let sc: str = m.scopes[i]
+        if sc.len() == 0u64 { return false }
+        for j in 0..sc.len() {
+            let c: u8 = sc.byte(j)
+            if c < 0x21u8 || c > 0x7eu8 || c == 34u8 || c == 92u8 { return false }
+        }
+    }
+    true
+}
+
+priv fn push_json_str(mut out: str, s: str) {
+    let hex: str = "0123456789abcdef"
+    let b: Bytes = Bytes.with_capacity(s.len() + 2u64)
+    b.push_byte(34u8)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == 34u8 { b.push_byte(92u8); b.push_byte(34u8) }
+        else if c == 92u8 { b.push_byte(92u8); b.push_byte(92u8) }
+        else if c == 8u8 { b.push_byte(92u8); b.push_byte(98u8) }
+        else if c == 12u8 { b.push_byte(92u8); b.push_byte(102u8) }
+        else if c == 10u8 { b.push_byte(92u8); b.push_byte(110u8) }
+        else if c == 13u8 { b.push_byte(92u8); b.push_byte(114u8) }
+        else if c == 9u8 { b.push_byte(92u8); b.push_byte(116u8) }
+        else if c < 0x20u8 {
+            b.push_byte(92u8); b.push_byte(117u8); b.push_byte(48u8); b.push_byte(48u8)
+            b.push_byte(hex.byte((c.to_u64() >> 4u64) & 15u64))
+            b.push_byte(hex.byte(c.to_u64() & 15u64))
+        } else { b.push_byte(c) }
+    }
+    b.push_byte(34u8)
+    out.push(std.bytes.to_str(b.view_of()))
+}
+
+pub fn render_oauth_metadata_json(m: OAuthProtectedResourceMeta) -> str fails { Malformed } {
+    if !validate_oauth_metadata(m) { fail Malformed {} }
+    let out: str = "{\"resource\":"
+    push_json_str(mut out, m.resource)
+    out.push(",\"authorization_servers\":[")
+    for i in 0..m.auth_servers.len() {
+        if i > 0u64 { out.push(",") }
+        push_json_str(mut out, m.auth_servers[i])
+    }
+    out.push("],\"scopes_supported\":[")
+    for i in 0..m.scopes.len() {
+        if i > 0u64 { out.push(",") }
+        push_json_str(mut out, m.scopes[i])
+    }
+    out.push("]}")
+    out
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn is_alnum(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+}
+
+pub fn redact_bearer_secret(line: str) -> str {
+    let pref: str = "bearer"
+    let n: u64 = line.len()
+    let out: Bytes = Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let matched: bool = false
+        let prev_ok: bool = i == 0u64 || !is_alnum(line.byte(i - 1u64))
+        if prev_ok && i + 7u64 <= n && (line.byte(i + 6u64) == 32u8 || line.byte(i + 6u64) == 9u8) {
+            matched = true
+            for k in 0..6u64 {
+                if ascii_lower(line.byte(i + k)) != pref.byte(k) { matched = false; break }
+            }
+        }
+        if matched {
+            for k in 0..6u64 { out.push_byte(line.byte(i + k)) }
+            i = i + 6u64
+            while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) {
+                out.push_byte(line.byte(i))
+                i = i + 1u64
+            }
+            let rep: str = "[REDACTED]"
+            for k in 0..rep.len() { out.push_byte(rep.byte(k)) }
+            while i < n && line.byte(i) > 0x20u8 && line.byte(i) != 34u8 && line.byte(i) != 44u8 && line.byte(i) != 59u8 {
+                i = i + 1u64
+            }
+        } else {
+            out.push_byte(line.byte(i))
+            i = i + 1u64
+        }
+    }
+    std.bytes.to_str(out.view_of())
 }
 
 test "mcp_stdio_framing_and_routing" {
     assert route_method("initialize") == ROUTE_INIT && route_method("tools/call") == ROUTE_TOOLS_CALL
     let framed: str = frame_stdio_message("{\"jsonrpc\":\"2.0\",\"id\":1}")
     let fb: Bytes = std.bytes.from_str(framed)
-    let cl: u64 = try { parse_content_length(fb.view_of())? } catch { _ => 0u64 }
-    assert cl == 24u64 && PROTOCOL_VERSION == "2025-03-26"
+    let cl: u64 = try { parse_content_length(std.bytes.from_str("Content-Length: 24\r\n").view_of())? } catch { _ => 0u64 }
+    let cl_eof: u64 = try { parse_content_length(std.bytes.from_str("Content-Length: 24").view_of())? } catch { _ => 0u64 }
+    assert cl == 24u64 && cl_eof == 24u64 && fb.len() > 24u64 && protocol_version() == "2025-03-26"
+    // Reject u64 wrap overflow & trailing garbage
+    let ov_rej: bool = try { let _ = parse_content_length(std.bytes.from_str("Content-Length: 18446744073709551617").view_of())?; false } catch { _ => true }
+    let tr_rej: bool = try { let _ = parse_content_length(std.bytes.from_str("Content-Length: 12abc").view_of())?; false } catch { _ => true }
+    let cr_rej: bool = try { let _ = parse_content_length(std.bytes.from_str("Content-Length: 12\rX: 1").view_of())?; false } catch { _ => true }
+    assert ov_rej && tr_rej && cr_rej
+}
+
+test "mcp_session_oauth_metadata_and_bearer_redaction" {
+    assert is_valid_session_id("sess_01abc-XYZ")
+    assert !is_valid_session_id("") && !is_valid_session_id("bad\r\nX: 1") && !is_valid_session_id("has space")
+    let hdr: str = try { format_session_header("sess-42")? } catch { _ => "" }
+    assert hdr == "Mcp-Session-Id: sess-42"
+    let bad_hdr: bool = try { let _ = format_session_header("bad\nid")?; false } catch { _ => true }
+    assert bad_hdr
+    assert is_allowed_oauth_url("https://mcp.example.com") && is_allowed_oauth_url("http://127.0.0.1:8080/auth")
+    assert is_allowed_oauth_url("http://localhost?a=1") && is_allowed_oauth_url("http://[::1]:8080/cb")
+    assert !is_allowed_oauth_url("http://evil.com/auth") && !is_allowed_oauth_url("https://user:pw@example.com")
+    assert !is_allowed_oauth_url("https://:443/path") && !is_allowed_oauth_url("https://example.com:notaport")
+    assert !is_allowed_oauth_url("https://example.com:99999") && !is_allowed_oauth_url("https://evil.com\\foo")
+    assert !is_allowed_oauth_url("https://<script>") && !is_allowed_oauth_url("http://localhost.evil.com")
+    assert !is_allowed_oauth_url("https://.") && !is_allowed_oauth_url("https://..")
+    assert !is_allowed_oauth_url("https://.a") && !is_allowed_oauth_url("https://a..b")
+    assert !is_allowed_oauth_url("https://-a.com") && !is_allowed_oauth_url("https://a-.com")
+    assert !is_allowed_oauth_url("https://a.com.")
+    let meta: OAuthProtectedResourceMeta = OAuthProtectedResourceMeta {
+        resource: "https://mcp.ferro.dev",
+        auth_servers: ["https://auth.ferro.dev"],
+        scopes: ["read", "tools:call"],
+    }
+    let js: str = try { render_oauth_metadata_json(meta)? } catch { _ => "" }
+    assert js == "{\"resource\":\"https://mcp.ferro.dev\",\"authorization_servers\":[\"https://auth.ferro.dev\"],\"scopes_supported\":[\"read\",\"tools:call\"]}"
+    let esc: str = ""
+    push_json_str(mut esc, "a\nb\tc\r\x01\"\\")
+    assert esc == "\"a\\nb\\tc\\r\\u0001\\\"\\\\\""
+    assert redact_bearer_secret("Authorization: Bearer sk_secret_token, ok") == "Authorization: Bearer [REDACTED], ok"
+    assert redact_bearer_secret("Authorization: Bearer  sk_secret_two") == "Authorization: Bearer  [REDACTED]"
+    assert redact_bearer_secret("Authorization: Bearer\tsk_secret_tab; ok") == "Authorization: Bearer\t[REDACTED]; ok"
 }

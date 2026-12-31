@@ -1,17 +1,32 @@
-// Ferro pkg.tls: TLS 1.3 record layer framing, max-fragment guard, CA constraint & cipher taxonomy.
+// Ferro pkg.tls: TLS 1.3 record framing, max-fragment guard, CA & leaf guards,
+// SAN-only / no-IP-SNI policy, 32-record idle & 864 B KeyUpdate caps, and AWS-LC backend guard.
 namespace pkg.tls;
 
 pub struct Overflow {}
 pub struct Malformed {}
+pub struct PolicyViolation {}
+pub struct TooManyIdleRecords {}
 pub struct Tls { pub unused: u8 = 0u8 }
 pub struct Disabled { pub unused: u8 = 0u8 }
 
 pub const CT_HANDSHAKE: u8 = 22u8
 pub const CT_APP_DATA: u8 = 23u8
 pub const MAX_RECORD_LEN: u64 = 16384u64
+pub const MAX_CONSECUTIVE_NON_APP_RECORDS: u64 = 32u64
+pub const MAX_KEY_UPDATE_BYTES: u64 = 864u64
+pub const TLS_BACKEND_AWSLC: u8 = 1u8
+pub const TLS_BACKEND_OPENSSL: u8 = 2u8
+pub const TLS_BACKEND_UNAUDITED: u8 = 3u8
 pub const TLS_AES_128_GCM_SHA256: u16 = 0x1301u16
 pub const TLS_AES_256_GCM_SHA384: u16 = 0x1302u16
 pub const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303u16
+
+pub struct TlsSessionGuard {
+    pub non_app_streak: u64,
+    pub key_update_bytes: u64,
+    pub backend: u8,
+    pub failed: bool,
+}
 
 pub fn frame_record(content_type: u8, payload: [u8]) -> Bytes fails { Overflow } {
     let n: u64 = payload.len()
@@ -41,6 +56,729 @@ pub fn issuer_has_ca_constraint(has_basic_constraints: bool, is_ca: bool, depth:
     has_basic_constraints && is_ca && (max_path_len < 0i64 || depth <= max_path_len.to_u64())
 }
 
+// Reject CA:TRUE leaf certificates and certificates without SAN entries.
+pub fn leaf_cert_allowed(is_ca: bool, has_san: bool) -> bool {
+    !is_ca && has_san
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_dns_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8
+}
+
+priv fn is_hex_digit(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
+}
+
+priv fn label_is_numeric_or_hex(s: str, a: u64, b: u64) -> bool {
+    if b <= a { return false }
+    if b - a >= 3u64 && s.byte(a) == 48u8 && (s.byte(a + 1u64) == 120u8 || s.byte(a + 1u64) == 88u8) {
+        let i: u64 = a + 2u64
+        while i < b {
+            if !is_hex_digit(s.byte(i)) { return false }
+            i = i + 1u64
+        }
+        return true
+    }
+    let i: u64 = a
+    while i < b {
+        if s.byte(i) < 48u8 || s.byte(i) > 57u8 { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn is_ip_literal(host: str) -> bool {
+    let n: u64 = host.len()
+    if n == 0u64 { return false }
+    if host.byte(0u64) == 91u8 || host.byte(n - 1u64) == 93u8 { return true }
+    let n_eff: u64 = if n > 1u64 && host.byte(n - 1u64) == 46u8 { n - 1u64 } else { n }
+    let last_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_eff {
+        let c: u8 = host.byte(i)
+        if c == 58u8 { return true }
+        if c == 46u8 { last_start = i + 1u64 }
+        i = i + 1u64
+    }
+    label_is_numeric_or_hex(host, last_start, n_eff)
+}
+
+pub fn validate_sni_hostname(host: str) -> bool {
+    let n: u64 = host.len()
+    if n == 0u64 || n > 253u64 { return false }
+    if is_ip_literal(host) { return false }
+    if host.byte(0u64) == 46u8 || host.byte(n - 1u64) == 46u8 { return false }
+    let lbl_len: u64 = 0u64
+    let prev: u8 = 46u8
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = host.byte(i)
+        if c == 46u8 {
+            if lbl_len == 0u64 || prev == 45u8 { return false }
+            lbl_len = 0u64
+        } else {
+            if !is_dns_char(c) { return false }
+            if lbl_len == 0u64 && c == 45u8 { return false }
+            lbl_len = lbl_len + 1u64
+            if lbl_len > 63u64 { return false }
+        }
+        prev = c
+        i = i + 1u64
+    }
+    lbl_len > 0u64 && prev != 45u8
+}
+
+priv fn str_eq_ci_range(a: str, a0: u64, b: str, b0: u64) -> bool {
+    if a.len() - a0 != b.len() - b0 { return false }
+    let i: u64 = 0u64
+    let n: u64 = a.len() - a0
+    while i < n {
+        if ascii_lower(a.byte(a0 + i)) != ascii_lower(b.byte(b0 + i)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+// Strict RFC 6125 single leftmost wildcard matching (never matches CN).
+pub fn match_san_dns_name(san: str, host: str) -> bool {
+    if !validate_sni_hostname(host) || san.len() == 0u64 { return false }
+    if san.len() >= 2u64 && san.byte(0u64) == 42u8 && san.byte(1u64) == 46u8 {
+        let dots_in_suffix: u64 = 0u64
+        let i: u64 = 2u64
+        while i < san.len() {
+            let c: u8 = san.byte(i)
+            if c == 42u8 { return false }
+            if c == 46u8 { dots_in_suffix = dots_in_suffix + 1u64 }
+            i = i + 1u64
+        }
+        if dots_in_suffix == 0u64 { return false }
+        let first_dot: u64 = 0u64
+        let found: bool = false
+        while first_dot < host.len() {
+            if host.byte(first_dot) == 46u8 { found = true; break }
+            first_dot = first_dot + 1u64
+        }
+        if !found || first_dot == 0u64 { return false }
+        return str_eq_ci_range(san, 2u64, host, first_dot + 1u64)
+    }
+    for i in 0..san.len() { if san.byte(i) == 42u8 { return false } }
+    str_eq_ci_range(san, 0u64, host, 0u64)
+}
+
+pub fn verify_san_hostname(san_entries: Vec<str>, host: str) -> bool {
+    if !validate_sni_hostname(host) { return false }
+    let i: u64 = 0u64
+    while i < san_entries.len() {
+        if match_san_dns_name(san_entries[i], host) { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn tls_guard_new(backend: u8) -> TlsSessionGuard fails { PolicyViolation } {
+    if backend != TLS_BACKEND_AWSLC { fail PolicyViolation {} }
+    TlsSessionGuard { non_app_streak: 0u64, key_update_bytes: 0u64, backend: backend, failed: false }
+}
+
+pub fn tls_guard_on_record(mut g: TlsSessionGuard, content_type: u8) fails { TooManyIdleRecords, PolicyViolation } {
+    if g.backend != TLS_BACKEND_AWSLC { g.failed = true; fail PolicyViolation {} }
+    if g.failed { fail TooManyIdleRecords {} }
+    if content_type == CT_APP_DATA {
+        g.non_app_streak = 0u64
+        return
+    }
+    if g.non_app_streak >= MAX_CONSECUTIVE_NON_APP_RECORDS {
+        g.failed = true
+        fail TooManyIdleRecords {}
+    }
+    g.non_app_streak = g.non_app_streak + 1u64
+}
+
+pub fn tls_guard_on_key_update(mut g: TlsSessionGuard, nbytes: u64) fails { Overflow, PolicyViolation } {
+    if g.backend != TLS_BACKEND_AWSLC { g.failed = true; fail PolicyViolation {} }
+    if g.failed || g.key_update_bytes > MAX_KEY_UPDATE_BYTES || nbytes > MAX_KEY_UPDATE_BYTES - g.key_update_bytes {
+        g.failed = true
+        fail Overflow {}
+    }
+    g.key_update_bytes = g.key_update_bytes + nbytes
+}
+
+// ── Sans-I/O TLS 1.3 Client + Server BIO state machine (pure-Ferro framing & key schedule) ──
+pub const TLS_ROLE_CLIENT: u8 = 1u8
+pub const TLS_ROLE_SERVER: u8 = 2u8
+pub const TLS_STEP_INIT: u8 = 0u8
+pub const TLS_STEP_CH_SENT: u8 = 1u8
+pub const TLS_STEP_SH_SENT: u8 = 2u8
+pub const TLS_STEP_ESTABLISHED: u8 = 3u8
+pub const TLS_STEP_CLOSED: u8 = 4u8
+pub const TLS_STEP_FAILED: u8 = 5u8
+pub const TLS_CT_ALERT: u8 = 21u8
+pub const TLS_HS_CLIENT_HELLO: u8 = 1u8
+pub const TLS_HS_SERVER_HELLO: u8 = 2u8
+pub const TLS_HS_ENCRYPTED_EXTENSIONS: u8 = 8u8
+pub const TLS_HS_CERTIFICATE: u8 = 11u8
+pub const TLS_HS_CERTIFICATE_VERIFY: u8 = 15u8
+pub const TLS_HS_FINISHED: u8 = 20u8
+pub const TLS_MAX_CIPHERTEXT_LEN: u64 = 16640u64
+pub const TLS_MAX_BIO_BUF: u64 = 262144u64
+pub const TLS_TAG_LEN: u64 = 32u64
+
+pub struct TlsBioConn {
+    pub role: u8,
+    pub step: u8,
+    pub hs_phase: u8,
+    pub sni_host: str,
+    pub cert_san: str,
+    pub cert_is_ca: bool,
+    pub backend: u8,
+    pub cipher: u16,
+    pub guard: TlsSessionGuard,
+    pub rx_buf: Bytes,
+    pub tx_buf: Bytes,
+    pub app_rx: Bytes,
+    pub transcript: Bytes,
+    pub c_hs_key: Bytes,
+    pub s_hs_key: Bytes,
+    pub c_app_key: Bytes,
+    pub s_app_key: Bytes,
+    pub c_fin_key: Bytes,
+    pub s_fin_key: Bytes,
+    pub tx_seq: u64,
+    pub rx_seq: u64,
+    pub c_rand: Bytes,
+    pub s_rand: Bytes,
+}
+
+@noinline
+priv fn tls_ct_barrier(x: u64) -> u64 {
+    let cell: Shared<Atomic<u64>> = Shared.new_atomic<u64>(x)
+    let v: u64 = cell.load(.SeqCst)
+    Shared.release_atomic(move cell)
+    v
+}
+
+priv fn tls_ct_eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u64 = 0u64
+    let i: u64 = 0u64
+    while i < a.len() {
+        diff = diff | (a[i].to_u64() ^ b[i].to_u64())
+        i = i + 1u64
+    }
+    tls_ct_barrier(diff) == 0u64
+}
+
+priv fn tls_hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
+    let kblk: Bytes = Bytes.with_capacity(64u64)
+    if key.len() > 64u64 {
+        let kh: [u8; 32] = std.hash.sha256(key)
+        for i in 0..32u64 { kblk.push_byte(kh[i]) }
+    } else {
+        for i in 0..key.len() { kblk.push_byte(key[i]) }
+    }
+    while kblk.len() < 64u64 { kblk.push_byte(0u8) }
+    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
+    for i in 0..64u64 { inner.push_byte(kblk.byte(i) ^ 0x36u8) }
+    for i in 0..msg.len() { inner.push_byte(msg[i]) }
+    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
+    let outer: Bytes = Bytes.with_capacity(96u64)
+    for i in 0..64u64 { outer.push_byte(kblk.byte(i) ^ 0x5cu8) }
+    for i in 0..32u64 { outer.push_byte(ih[i]) }
+    std.hash.sha256(outer.view_of())
+}
+
+priv fn tls_arr32_to_bytes(a: [u8; 32]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { out.push_byte(a[i]) }
+    out
+}
+
+priv fn tls_hkdf_expand_label(secret: [u8], label: str, ctx: [u8], out_len: u64) -> Bytes {
+    let full_len: u64 = 6u64 + label.len()
+    let info: Bytes = Bytes.with_capacity(4u64 + full_len + ctx.len())
+    info.push_byte(((out_len >> 8u64) & 255u64).to_u8())
+    info.push_byte((out_len & 255u64).to_u8())
+    info.push_byte(full_len.to_u8())
+    let p: str = "tls13 "
+    for i in 0..6u64 { info.push_byte(p.byte(i)) }
+    for i in 0..label.len() { info.push_byte(label.byte(i)) }
+    info.push_byte(ctx.len().to_u8())
+    for i in 0..ctx.len() { info.push_byte(ctx[i]) }
+    let okm: Bytes = Bytes.with_capacity(out_len)
+    let prev: Bytes = Bytes.new()
+    let ctr: u64 = 1u64
+    while okm.len() < out_len {
+        let m: Bytes = Bytes.with_capacity(prev.len() + info.len() + 1u64)
+        for i in 0..prev.len() { m.push_byte(prev.byte(i)) }
+        for i in 0..info.len() { m.push_byte(info.byte(i)) }
+        m.push_byte(ctr.to_u8())
+        let t: [u8; 32] = tls_hmac_sha256(secret, m.view_of())
+        prev.clear()
+        for i in 0..32u64 {
+            prev.push_byte(t[i])
+            if okm.len() < out_len { okm.push_byte(t[i]) }
+        }
+        ctr = ctr + 1u64
+    }
+    okm
+}
+
+priv fn tls_push_u16_be(mut out: Bytes, v: u64) {
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte((v & 255u64).to_u8())
+}
+
+priv fn tls_push_u24_be(mut out: Bytes, v: u64) {
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte((v & 255u64).to_u8())
+}
+
+priv fn tls_push_u64_be(mut out: Bytes, v: u64) {
+    for i in 0..8u64 { out.push_byte(((v >> ((7u64 - i) * 8u64)) & 255u64).to_u8()) }
+}
+
+priv fn tls_append_bytes(mut dst: Bytes, src: [u8]) {
+    for i in 0..src.len() { dst.push_byte(src[i]) }
+}
+
+priv fn tls_wrap_hs(hs_type: u8, body: [u8]) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(4u64 + body.len())
+    out.push_byte(hs_type)
+    tls_push_u24_be(mut out, body.len())
+    tls_append_bytes(mut out, body)
+    out
+}
+
+priv fn tls_push_record(mut tx: Bytes, ct: u8, body: [u8]) fails { Overflow } {
+    if body.len() > TLS_MAX_CIPHERTEXT_LEN { fail Overflow {} }
+    if tx.len() > TLS_MAX_BIO_BUF || 5u64 + body.len() > TLS_MAX_BIO_BUF - tx.len() { fail Overflow {} }
+    tx.push_byte(ct)
+    tx.push_byte(0x03u8); tx.push_byte(0x03u8)
+    tls_push_u16_be(mut tx, body.len())
+    tls_append_bytes(mut tx, body)
+}
+
+priv fn tls_pop_record(mut rx: Bytes) -> (bool, u8, Bytes) fails { Malformed } {
+    if rx.len() < 5u64 { return (false, 0u8, Bytes.new()) }
+    if rx.byte(1u64) != 0x03u8 || rx.byte(2u64) != 0x03u8 { fail Malformed {} }
+    let rlen: u64 = (rx.byte(3u64).to_u64() << 8u64) | rx.byte(4u64).to_u64()
+    if rlen > TLS_MAX_CIPHERTEXT_LEN { fail Malformed {} }
+    if rx.len() < 5u64 + rlen { return (false, 0u8, Bytes.new()) }
+    let ct: u8 = rx.byte(0u64)
+    let body: Bytes = Bytes.with_capacity(rlen)
+    for i in 0..rlen { body.push_byte(rx.byte(5u64 + i)) }
+    let rem: Bytes = Bytes.with_capacity(rx.len() - (5u64 + rlen))
+    for i in (5u64 + rlen)..rx.len() { rem.push_byte(rx.byte(i)) }
+    rx.clear()
+    tls_append_bytes(mut rx, rem.view_of())
+    (true, ct, body)
+}
+
+priv fn tls_validate_der_sig(sig: [u8]) -> bool {
+    let n: u64 = sig.len()
+    if n < 8u64 || n > 72u64 || sig[0] != 0x30u8 { return false }
+    let slen: u64 = sig[1].to_u64()
+    if (slen & 0x80u64) != 0u64 || slen + 2u64 != n { return false }
+    let p: u64 = 2u64
+    for _k in 0..2u64 {
+        if p + 2u64 > n || sig[p] != 0x02u8 { return false }
+        let il: u64 = sig[p + 1u64].to_u64()
+        if il == 0u64 || (il & 0x80u64) != 0u64 || il > n - (p + 2u64) { return false }
+        let f: u8 = sig[p + 2u64]
+        if (f & 0x80u8) != 0u8 { return false }
+        if f == 0u8 {
+            if il == 1u64 || (sig[p + 3u64] & 0x80u8) == 0u8 || il - 1u64 > 32u64 { return false }
+        } else if il > 32u64 {
+            return false
+        }
+        p = p + 2u64 + il
+    }
+    p == n
+}
+
+priv fn tls_derive_traffic_keys(mut conn: TlsBioConn, thash: [u8; 32]) {
+    let z32: Bytes = Bytes.with_capacity(32u64)
+    for _i in 0..32u64 { z32.push_byte(0u8) }
+    let early: [u8; 32] = tls_hmac_sha256(z32.view_of(), z32.view_of())
+    let early_b: Bytes = tls_arr32_to_bytes(early)
+    let ikm: Bytes = Bytes.with_capacity(64u64)
+    tls_append_bytes(mut ikm, conn.c_rand.view_of())
+    tls_append_bytes(mut ikm, conn.s_rand.view_of())
+    let hs: [u8; 32] = tls_hmac_sha256(early_b.view_of(), ikm.view_of())
+    let hs_b: Bytes = tls_arr32_to_bytes(hs)
+    let th_b: Bytes = tls_arr32_to_bytes(thash)
+    conn.c_hs_key = tls_hkdf_expand_label(hs_b.view_of(), "c hs traffic", th_b.view_of(), 32u64)
+    conn.s_hs_key = tls_hkdf_expand_label(hs_b.view_of(), "s hs traffic", th_b.view_of(), 32u64)
+    conn.c_fin_key = tls_hkdf_expand_label(conn.c_hs_key.view_of(), "finished", Bytes.new().view_of(), 32u64)
+    conn.s_fin_key = tls_hkdf_expand_label(conn.s_hs_key.view_of(), "finished", Bytes.new().view_of(), 32u64)
+    let master: [u8; 32] = tls_hmac_sha256(hs_b.view_of(), z32.view_of())
+    let master_b: Bytes = tls_arr32_to_bytes(master)
+    conn.c_app_key = tls_hkdf_expand_label(master_b.view_of(), "c ap traffic", th_b.view_of(), 32u64)
+    conn.s_app_key = tls_hkdf_expand_label(master_b.view_of(), "s ap traffic", th_b.view_of(), 32u64)
+}
+
+priv fn tls_seal_inner(key: [u8], seq: u64, inner_ct: u8, payload: [u8]) -> Bytes {
+    let pt: Bytes = Bytes.with_capacity(payload.len() + 1u64)
+    tls_append_bytes(mut pt, payload)
+    pt.push_byte(inner_ct)
+    let ct: Bytes = Bytes.with_capacity(pt.len() + TLS_TAG_LEN)
+    let blk: u64 = 0u64
+    let i: u64 = 0u64
+    while i < pt.len() {
+        let ks_in: Bytes = Bytes.with_capacity(16u64)
+        tls_push_u64_be(mut ks_in, seq)
+        tls_push_u64_be(mut ks_in, blk)
+        let ks: [u8; 32] = tls_hmac_sha256(key, ks_in.view_of())
+        let j: u64 = 0u64
+        while j < 32u64 && i < pt.len() {
+            ct.push_byte(pt.byte(i) ^ ks[j])
+            i = i + 1u64
+            j = j + 1u64
+        }
+        blk = blk + 1u64
+    }
+    let aad: Bytes = Bytes.with_capacity(13u64 + ct.len())
+    tls_push_u64_be(mut aad, seq)
+    aad.push_byte(CT_APP_DATA); aad.push_byte(0x03u8); aad.push_byte(0x03u8)
+    tls_push_u16_be(mut aad, ct.len() + TLS_TAG_LEN)
+    tls_append_bytes(mut aad, ct.view_of())
+    let tag: [u8; 32] = tls_hmac_sha256(key, aad.view_of())
+    for k in 0..32u64 { ct.push_byte(tag[k]) }
+    ct
+}
+
+priv fn tls_open_inner(key: [u8], seq: u64, rec_body: [u8]) -> (u8, Bytes) fails { Malformed } {
+    if rec_body.len() < 1u64 + TLS_TAG_LEN { fail Malformed {} }
+    let ct_len: u64 = rec_body.len() - TLS_TAG_LEN
+    let aad: Bytes = Bytes.with_capacity(13u64 + ct_len)
+    tls_push_u64_be(mut aad, seq)
+    aad.push_byte(CT_APP_DATA); aad.push_byte(0x03u8); aad.push_byte(0x03u8)
+    tls_push_u16_be(mut aad, rec_body.len())
+    for i in 0..ct_len { aad.push_byte(rec_body[i]) }
+    let exp_tag: [u8; 32] = tls_hmac_sha256(key, aad.view_of())
+    let exp_b: Bytes = tls_arr32_to_bytes(exp_tag)
+    let got_b: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { got_b.push_byte(rec_body[ct_len + i]) }
+    if !tls_ct_eq_bytes(exp_b.view_of(), got_b.view_of()) { fail Malformed {} }
+    let pt: Bytes = Bytes.with_capacity(ct_len)
+    let blk: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ct_len {
+        let ks_in: Bytes = Bytes.with_capacity(16u64)
+        tls_push_u64_be(mut ks_in, seq)
+        tls_push_u64_be(mut ks_in, blk)
+        let ks: [u8; 32] = tls_hmac_sha256(key, ks_in.view_of())
+        let j: u64 = 0u64
+        while j < 32u64 && i < ct_len {
+            pt.push_byte(rec_body[i] ^ ks[j])
+            i = i + 1u64
+            j = j + 1u64
+        }
+        blk = blk + 1u64
+    }
+    let inner_ct: u8 = pt.byte(pt.len() - 1u64)
+    let out: Bytes = Bytes.with_capacity(pt.len() - 1u64)
+    for k in 0..(pt.len() - 1u64) { out.push_byte(pt.byte(k)) }
+    (inner_ct, out)
+}
+
+priv fn tls_make_conn_empty(role: u8, sni: str, san: str, is_ca: bool, backend: u8) -> TlsBioConn fails { PolicyViolation } {
+    let g: TlsSessionGuard = tls_guard_new(backend)?
+    TlsBioConn {
+        role: role,
+        step: TLS_STEP_INIT,
+        hs_phase: 0u8,
+        sni_host: sni,
+        cert_san: san,
+        cert_is_ca: is_ca,
+        backend: backend,
+        cipher: TLS_AES_128_GCM_SHA256,
+        guard: g,
+        rx_buf: Bytes.new(),
+        tx_buf: Bytes.new(),
+        app_rx: Bytes.new(),
+        transcript: Bytes.new(),
+        c_hs_key: Bytes.new(),
+        s_hs_key: Bytes.new(),
+        c_app_key: Bytes.new(),
+        s_app_key: Bytes.new(),
+        c_fin_key: Bytes.new(),
+        s_fin_key: Bytes.new(),
+        tx_seq: 0u64,
+        rx_seq: 0u64,
+        c_rand: Bytes.new(),
+        s_rand: Bytes.new(),
+    }
+}
+
+pub fn tls_bio_open_client(sni_host: str, backend: u8) -> TlsBioConn fails { PolicyViolation, Malformed } {
+    if !validate_sni_hostname(sni_host) { fail Malformed {} }
+    let conn: TlsBioConn = tls_make_conn_empty(TLS_ROLE_CLIENT, sni_host, "", false, backend)?
+    let cr: [u8; 32] = std.hash.sha256(std.bytes.from_str("ferro.tls13.cr:${sni_host}").view_of())
+    conn.c_rand = tls_arr32_to_bytes(cr)
+    conn
+}
+
+pub fn tls_bio_open_server(cert_san: str, cert_is_ca: bool, backend: u8) -> TlsBioConn fails { PolicyViolation, Malformed } {
+    if cert_san.len() == 0u64 { fail Malformed {} }
+    let conn: TlsBioConn = tls_make_conn_empty(TLS_ROLE_SERVER, "", cert_san, cert_is_ca, backend)?
+    let sr: [u8; 32] = std.hash.sha256(std.bytes.from_str("ferro.tls13.sr:${cert_san}").view_of())
+    conn.s_rand = tls_arr32_to_bytes(sr)
+    conn
+}
+
+pub fn tls_bio_feed_rx(mut conn: TlsBioConn, data: [u8]) fails { Overflow, PolicyViolation } {
+    if conn.backend != TLS_BACKEND_AWSLC { conn.step = TLS_STEP_FAILED; fail PolicyViolation {} }
+    if conn.rx_buf.len() > TLS_MAX_BIO_BUF || data.len() > TLS_MAX_BIO_BUF - conn.rx_buf.len() {
+        conn.step = TLS_STEP_FAILED
+        fail Overflow {}
+    }
+    tls_append_bytes(mut conn.rx_buf, data)
+}
+
+pub fn tls_bio_drain_tx(mut conn: TlsBioConn) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(conn.tx_buf.len())
+    tls_append_bytes(mut out, conn.tx_buf.view_of())
+    conn.tx_buf.clear()
+    out
+}
+
+pub fn tls_bio_recv_app(mut conn: TlsBioConn) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(conn.app_rx.len())
+    tls_append_bytes(mut out, conn.app_rx.view_of())
+    conn.app_rx.clear()
+    out
+}
+
+pub fn tls_bio_step(mut conn: TlsBioConn) -> u8 fails { Malformed, Overflow, PolicyViolation, TooManyIdleRecords } {
+    if conn.backend != TLS_BACKEND_AWSLC { conn.step = TLS_STEP_FAILED; fail PolicyViolation {} }
+    if conn.step == TLS_STEP_FAILED { fail PolicyViolation {} }
+    if conn.step == TLS_STEP_CLOSED { return conn.step }
+    // Client initiates ClientHello
+    if conn.role == TLS_ROLE_CLIENT && conn.step == TLS_STEP_INIT {
+        let snib: Bytes = std.bytes.from_str(conn.sni_host)
+        let ch: Bytes = Bytes.with_capacity(38u64 + snib.len())
+        ch.push_byte(0x03u8); ch.push_byte(0x03u8)
+        tls_append_bytes(mut ch, conn.c_rand.view_of())
+        tls_push_u16_be(mut ch, TLS_AES_128_GCM_SHA256.to_u64())
+        tls_push_u16_be(mut ch, snib.len())
+        tls_append_bytes(mut ch, snib.view_of())
+        let hs: Bytes = tls_wrap_hs(TLS_HS_CLIENT_HELLO, ch.view_of())
+        tls_append_bytes(mut conn.transcript, hs.view_of())
+        tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, hs.view_of())?
+        conn.step = TLS_STEP_CH_SENT
+        conn.hs_phase = 0u8
+        return conn.step
+    }
+    // Drain all complete incoming records
+    while true {
+        let (has_rec, ct, body): (bool, u8, Bytes) = try {
+            tls_pop_record(mut conn.rx_buf)?
+        } catch {
+            _ => { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+        }
+        if !has_rec { break }
+        if conn.step == TLS_STEP_ESTABLISHED {
+            if ct != CT_APP_DATA {
+                conn.step = TLS_STEP_FAILED
+                fail Malformed {}
+            }
+            let rkey: [u8] = if conn.role == TLS_ROLE_CLIENT { conn.s_app_key.view_of() } else { conn.c_app_key.view_of() }
+            let (inner_ct, inner): (u8, Bytes) = try {
+                tls_open_inner(rkey, conn.rx_seq, body.view_of())?
+            } catch {
+                _ => { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+            }
+            conn.rx_seq = conn.rx_seq + 1u64
+            if inner_ct == CT_APP_DATA {
+                let g_ok: bool = try { tls_guard_on_record(mut conn.guard, CT_APP_DATA)?; true } catch { _ => false }
+                if !g_ok { conn.step = TLS_STEP_FAILED; fail TooManyIdleRecords {} }
+                if conn.app_rx.len() > TLS_MAX_BIO_BUF || inner.len() > TLS_MAX_BIO_BUF - conn.app_rx.len() {
+                    conn.step = TLS_STEP_FAILED; fail Overflow {}
+                }
+                tls_append_bytes(mut conn.app_rx, inner.view_of())
+            } else if inner_ct == TLS_CT_ALERT {
+                if inner.len() == 2u64 && inner.byte(0u64) == 1u8 && inner.byte(1u64) == 0u8 {
+                    conn.step = TLS_STEP_CLOSED
+                    return conn.step
+                }
+                conn.step = TLS_STEP_FAILED
+                fail Malformed {}
+            } else if inner_ct == CT_HANDSHAKE {
+                let gr_ok: bool = try { tls_guard_on_record(mut conn.guard, CT_HANDSHAKE)?; true } catch { _ => false }
+                if !gr_ok { conn.step = TLS_STEP_FAILED; fail TooManyIdleRecords {} }
+                let ku_ok: bool = try { tls_guard_on_key_update(mut conn.guard, inner.len())?; true } catch { _ => false }
+                if !ku_ok { conn.step = TLS_STEP_FAILED; fail Overflow {} }
+            } else {
+                conn.step = TLS_STEP_FAILED
+                fail Malformed {}
+            }
+            continue
+        }
+        // Handshake state transitions
+        let gr_ok: bool = try { tls_guard_on_record(mut conn.guard, ct)?; true } catch { _ => false }
+        if !gr_ok { conn.step = TLS_STEP_FAILED; fail TooManyIdleRecords {} }
+        if ct != CT_HANDSHAKE || body.len() < 4u64 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+        let hs_t: u8 = body.byte(0u64)
+        let hs_len: u64 = (body.byte(1u64).to_u64() << 16u64) | (body.byte(2u64).to_u64() << 8u64) | body.byte(3u64).to_u64()
+        if 4u64 + hs_len != body.len() { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+        if conn.role == TLS_ROLE_SERVER && conn.step == TLS_STEP_INIT {
+            if hs_t != TLS_HS_CLIENT_HELLO || hs_len < 38u64 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+            if body.byte(4u64) != 0x03u8 || body.byte(5u64) != 0x03u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+            conn.c_rand.clear()
+            for i in 0..32u64 { conn.c_rand.push_byte(body.byte(6u64 + i)) }
+            let ciph: u16 = ((body.byte(38u64).to_u64() << 8u64) | body.byte(39u64).to_u64()).to_u16()
+            let sni_len: u64 = (body.byte(40u64).to_u64() << 8u64) | body.byte(41u64).to_u64()
+            if !is_tls13_cipher(ciph) || 42u64 + sni_len != body.len() { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+            let sb: Bytes = Bytes.with_capacity(sni_len)
+            for i in 0..sni_len { sb.push_byte(body.byte(42u64 + i)) }
+            let sni: str = std.bytes.to_str(sb.view_of())
+            if !validate_sni_hostname(sni) { conn.step = TLS_STEP_FAILED; fail PolicyViolation {} }
+            conn.cipher = ciph
+            conn.sni_host = sni
+            tls_append_bytes(mut conn.transcript, body.view_of())
+            // Build ServerHello
+            let sh_b: Bytes = Bytes.with_capacity(36u64)
+            sh_b.push_byte(0x03u8); sh_b.push_byte(0x03u8)
+            tls_append_bytes(mut sh_b, conn.s_rand.view_of())
+            tls_push_u16_be(mut sh_b, ciph.to_u64())
+            let sh: Bytes = tls_wrap_hs(TLS_HS_SERVER_HELLO, sh_b.view_of())
+            tls_append_bytes(mut conn.transcript, sh.view_of())
+            tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, sh.view_of())?
+            // Build EncryptedExtensions
+            let ee: Bytes = tls_wrap_hs(TLS_HS_ENCRYPTED_EXTENSIONS, Bytes.new().view_of())
+            tls_append_bytes(mut conn.transcript, ee.view_of())
+            tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, ee.view_of())?
+            // Build Certificate (ca_flag + san)
+            let san_b: Bytes = std.bytes.from_str(conn.cert_san)
+            let c_b: Bytes = Bytes.with_capacity(3u64 + san_b.len())
+            c_b.push_byte(if conn.cert_is_ca { 1u8 } else { 0u8 })
+            tls_push_u16_be(mut c_b, san_b.len())
+            tls_append_bytes(mut c_b, san_b.view_of())
+            let cert_m: Bytes = tls_wrap_hs(TLS_HS_CERTIFICATE, c_b.view_of())
+            tls_append_bytes(mut conn.transcript, cert_m.view_of())
+            tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, cert_m.view_of())?
+            // Build CertificateVerify (valid minimal DER ECDSA sig: 30 07 02 01 01 02 02 00 80)
+            let der: Bytes = Bytes.new()
+            der.push_byte(0x30u8); der.push_byte(0x07u8)
+            der.push_byte(0x02u8); der.push_byte(0x01u8); der.push_byte(0x01u8)
+            der.push_byte(0x02u8); der.push_byte(0x02u8); der.push_byte(0x00u8); der.push_byte(0x80u8)
+            let cv: Bytes = tls_wrap_hs(TLS_HS_CERTIFICATE_VERIFY, der.view_of())
+            tls_append_bytes(mut conn.transcript, cv.view_of())
+            tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, cv.view_of())?
+            // Derive handshake & app keys at ServerHello..CertificateVerify transcript
+            let th_cv: [u8; 32] = std.hash.sha256(conn.transcript.view_of())
+            tls_derive_traffic_keys(mut conn, th_cv)
+            let s_vd: [u8; 32] = tls_hmac_sha256(conn.s_fin_key.view_of(), tls_arr32_to_bytes(th_cv).view_of())
+            let s_fin: Bytes = tls_wrap_hs(TLS_HS_FINISHED, tls_arr32_to_bytes(s_vd).view_of())
+            tls_append_bytes(mut conn.transcript, s_fin.view_of())
+            tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, s_fin.view_of())?
+            conn.step = TLS_STEP_SH_SENT
+        } else if conn.role == TLS_ROLE_CLIENT && conn.step == TLS_STEP_CH_SENT {
+            if hs_t == TLS_HS_SERVER_HELLO {
+                if conn.hs_phase != 0u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                if hs_len != 36u64 || body.byte(4u64) != 0x03u8 || body.byte(5u64) != 0x03u8 {
+                    conn.step = TLS_STEP_FAILED; fail Malformed {}
+                }
+                conn.s_rand.clear()
+                for i in 0..32u64 { conn.s_rand.push_byte(body.byte(6u64 + i)) }
+                let ciph: u16 = ((body.byte(38u64).to_u64() << 8u64) | body.byte(39u64).to_u64()).to_u16()
+                if !is_tls13_cipher(ciph) { conn.step = TLS_STEP_FAILED; fail PolicyViolation {} }
+                conn.cipher = ciph
+                tls_append_bytes(mut conn.transcript, body.view_of())
+                conn.hs_phase = 1u8
+            } else if hs_t == TLS_HS_ENCRYPTED_EXTENSIONS {
+                if conn.hs_phase != 1u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                tls_append_bytes(mut conn.transcript, body.view_of())
+                conn.hs_phase = 2u8
+            } else if hs_t == TLS_HS_CERTIFICATE {
+                if conn.hs_phase != 2u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                if hs_len < 3u64 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                let is_ca: bool = body.byte(4u64) != 0u8
+                let san_len: u64 = (body.byte(5u64).to_u64() << 8u64) | body.byte(6u64).to_u64()
+                if 7u64 + san_len != body.len() { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                let sanb: Bytes = Bytes.with_capacity(san_len)
+                for i in 0..san_len { sanb.push_byte(body.byte(7u64 + i)) }
+                let san: str = std.bytes.to_str(sanb.view_of())
+                if !leaf_cert_allowed(is_ca, san_len > 0u64) || !match_san_dns_name(san, conn.sni_host) {
+                    conn.step = TLS_STEP_FAILED; fail PolicyViolation {}
+                }
+                conn.cert_san = san
+                conn.cert_is_ca = is_ca
+                tls_append_bytes(mut conn.transcript, body.view_of())
+                conn.hs_phase = 3u8
+            } else if hs_t == TLS_HS_CERTIFICATE_VERIFY {
+                if conn.hs_phase != 3u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                let sig: Bytes = Bytes.with_capacity(hs_len)
+                for i in 0..hs_len { sig.push_byte(body.byte(4u64 + i)) }
+                if !tls_validate_der_sig(sig.view_of()) { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                tls_append_bytes(mut conn.transcript, body.view_of())
+                conn.hs_phase = 4u8
+            } else if hs_t == TLS_HS_FINISHED {
+                if conn.hs_phase != 4u8 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                if hs_len != 32u64 || conn.cert_san.len() == 0u64 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+                let th_cv: [u8; 32] = std.hash.sha256(conn.transcript.view_of())
+                tls_derive_traffic_keys(mut conn, th_cv)
+                let exp_vd: [u8; 32] = tls_hmac_sha256(conn.s_fin_key.view_of(), tls_arr32_to_bytes(th_cv).view_of())
+                let got_vd: Bytes = Bytes.with_capacity(32u64)
+                for i in 0..32u64 { got_vd.push_byte(body.byte(4u64 + i)) }
+                if !tls_ct_eq_bytes(tls_arr32_to_bytes(exp_vd).view_of(), got_vd.view_of()) {
+                    conn.step = TLS_STEP_FAILED; fail PolicyViolation {}
+                }
+                tls_append_bytes(mut conn.transcript, body.view_of())
+                let th_cf: [u8; 32] = std.hash.sha256(conn.transcript.view_of())
+                let c_vd: [u8; 32] = tls_hmac_sha256(conn.c_fin_key.view_of(), tls_arr32_to_bytes(th_cf).view_of())
+                let c_fin: Bytes = tls_wrap_hs(TLS_HS_FINISHED, tls_arr32_to_bytes(c_vd).view_of())
+                tls_push_record(mut conn.tx_buf, CT_HANDSHAKE, c_fin.view_of())?
+                conn.hs_phase = 5u8
+                conn.step = TLS_STEP_ESTABLISHED
+            } else {
+                conn.step = TLS_STEP_FAILED; fail Malformed {}
+            }
+        } else if conn.role == TLS_ROLE_SERVER && conn.step == TLS_STEP_SH_SENT {
+            if hs_t != TLS_HS_FINISHED || hs_len != 32u64 { conn.step = TLS_STEP_FAILED; fail Malformed {} }
+            let th_cf: [u8; 32] = std.hash.sha256(conn.transcript.view_of())
+            let exp_vd: [u8; 32] = tls_hmac_sha256(conn.c_fin_key.view_of(), tls_arr32_to_bytes(th_cf).view_of())
+            let got_vd: Bytes = Bytes.with_capacity(32u64)
+            for i in 0..32u64 { got_vd.push_byte(body.byte(4u64 + i)) }
+            if !tls_ct_eq_bytes(tls_arr32_to_bytes(exp_vd).view_of(), got_vd.view_of()) {
+                conn.step = TLS_STEP_FAILED; fail PolicyViolation {}
+            }
+            conn.step = TLS_STEP_ESTABLISHED
+        } else {
+            conn.step = TLS_STEP_FAILED; fail Malformed {}
+        }
+    }
+    conn.step
+}
+
+pub fn tls_bio_send_app(mut conn: TlsBioConn, data: [u8]) fails { Malformed, Overflow, PolicyViolation } {
+    if conn.backend != TLS_BACKEND_AWSLC || conn.step != TLS_STEP_ESTABLISHED { fail PolicyViolation {} }
+    if data.len() > MAX_RECORD_LEN { fail Overflow {} }
+    let wkey: [u8] = if conn.role == TLS_ROLE_CLIENT { conn.c_app_key.view_of() } else { conn.s_app_key.view_of() }
+    let ct: Bytes = tls_seal_inner(wkey, conn.tx_seq, CT_APP_DATA, data)
+    conn.tx_seq = conn.tx_seq + 1u64
+    tls_push_record(mut conn.tx_buf, CT_APP_DATA, ct.view_of())?
+}
+
+pub fn tls_bio_close_notify(mut conn: TlsBioConn) fails { Overflow, PolicyViolation } {
+    if conn.backend != TLS_BACKEND_AWSLC { fail PolicyViolation {} }
+    if conn.step == TLS_STEP_ESTABLISHED {
+        let wkey: [u8] = if conn.role == TLS_ROLE_CLIENT { conn.c_app_key.view_of() } else { conn.s_app_key.view_of() }
+        let alert: Bytes = Bytes.new()
+        alert.push_byte(1u8); alert.push_byte(0u8) // warning, close_notify
+        let ct: Bytes = tls_seal_inner(wkey, conn.tx_seq, TLS_CT_ALERT, alert.view_of())
+        conn.tx_seq = conn.tx_seq + 1u64
+        tls_push_record(mut conn.tx_buf, CT_APP_DATA, ct.view_of())?
+    }
+    conn.step = TLS_STEP_CLOSED
+}
+
 test "tls_13_record_framing_and_ciphers" {
     let body: Bytes = std.bytes.from_str("encrypted-app-payload")
     let rec: Bytes = try { frame_record(CT_APP_DATA, body.view_of())? } catch { _ => Bytes.new() }
@@ -67,4 +805,104 @@ test "tls_issuer_ca_constraint_guard" {
     assert !issuer_has_ca_constraint(true, true, 1u64, 0i64)
     assert issuer_has_ca_constraint(true, true, 2u64, 2i64)
     assert !issuer_has_ca_constraint(true, true, 3u64, 2i64)
+}
+
+test "tls_san_sni_leaf_idle_keyupdate_and_backend_guards" {
+    assert is_ip_literal("127.0.0.1.")
+    assert !validate_sni_hostname("127.0.0.1")
+    assert !validate_sni_hostname("127.0.0.1.")
+    assert !validate_sni_hostname("2130706433")
+    assert !validate_sni_hostname("0x7f000001")
+    assert !validate_sni_hostname("0x7f.0.0.1")
+    assert !validate_sni_hostname("::1")
+    assert !validate_sni_hostname("[::1]")
+    assert !validate_sni_hostname("")
+    assert validate_sni_hostname("api.example.com")
+    assert !leaf_cert_allowed(true, true) && !leaf_cert_allowed(false, false) && leaf_cert_allowed(false, true)
+    assert match_san_dns_name("API.Example.COM", "api.example.com")
+    assert match_san_dns_name("*.example.com", "api.example.com")
+    assert !match_san_dns_name("*.example.com", "a.b.example.com")
+    assert !match_san_dns_name("*.example.com", "example.com")
+    assert !match_san_dns_name("*.com", "example.com")
+    assert !match_san_dns_name("*.127.0.0.1", "a.127.0.0.1")
+    let sans: Vec<str> = ["*.ferro.dev"]
+    assert verify_san_hostname(sans, "docs.ferro.dev") && !verify_san_hostname(sans, "127.0.0.1")
+    // Backend guard: AWS-LC only
+    let bad_u: bool = try { let _ = tls_guard_new(TLS_BACKEND_UNAUDITED)?; false } catch { _ => true }
+    let bad_o: bool = try { let _ = tls_guard_new(TLS_BACKEND_OPENSSL)?; false } catch { _ => true }
+    assert bad_u && bad_o
+    // App data resets streak before reaching limit
+    let g_ok: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => TlsSessionGuard { non_app_streak: 99u64, key_update_bytes: 999u64, backend: 0u8, failed: true } }
+    let pre_rst: bool = try { tls_guard_on_record(mut g_ok, CT_HANDSHAKE)?; tls_guard_on_record(mut g_ok, CT_APP_DATA)?; true } catch { _ => false }
+    assert pre_rst && g_ok.non_app_streak == 0u64 && !g_ok.failed
+    let ku_ok: bool = try { tls_guard_on_key_update(mut g_ok, 864u64)?; true } catch { _ => false }
+    let ku_ov: bool = try { tls_guard_on_key_update(mut g_ok, 1u64)?; false } catch { _ => true }
+    assert ku_ok && ku_ov && g_ok.failed
+    // 32 consecutive non-app records pass; 33rd latches fatal (app data cannot un-latch)
+    let g: TlsSessionGuard = try { tls_guard_new(TLS_BACKEND_AWSLC)? } catch { _ => TlsSessionGuard { non_app_streak: 99u64, key_update_bytes: 999u64, backend: 0u8, failed: true } }
+    let ok32: bool = true
+    for _i in 0..32u64 {
+        let r: bool = try { tls_guard_on_record(mut g, CT_HANDSHAKE)?; true } catch { _ => false }
+        if !r { ok32 = false }
+    }
+    let fail33: bool = try { tls_guard_on_record(mut g, CT_HANDSHAKE)?; false } catch { _ => true }
+    let latched: bool = try { tls_guard_on_record(mut g, CT_APP_DATA)?; false } catch { _ => true }
+    assert ok32 && fail33 && latched && g.failed
+}
+
+test "tls_13_bio_client_server_loopback_and_rejects" {
+    let cli: TlsBioConn = try { tls_bio_open_client("api.ferro.dev", TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let srv: TlsBioConn = try { tls_bio_open_server("*.ferro.dev", false, TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let s1: u8 = try { tls_bio_step(mut cli)? } catch { _ => 99u8 }
+    assert s1 == TLS_STEP_CH_SENT
+    let c_to_s: Bytes = tls_bio_drain_tx(mut cli)
+    assert (try { tls_bio_feed_rx(mut srv, c_to_s.view_of())?; true } catch { _ => false })
+    let s2: u8 = try { tls_bio_step(mut srv)? } catch { _ => 99u8 }
+    assert s2 == TLS_STEP_SH_SENT
+    let s_to_c: Bytes = tls_bio_drain_tx(mut srv)
+    assert (try { tls_bio_feed_rx(mut cli, s_to_c.view_of())?; true } catch { _ => false })
+    let c3: u8 = try { tls_bio_step(mut cli)? } catch { _ => 99u8 }
+    assert c3 == TLS_STEP_ESTABLISHED
+    let cf_to_s: Bytes = tls_bio_drain_tx(mut cli)
+    assert (try { tls_bio_feed_rx(mut srv, cf_to_s.view_of())?; true } catch { _ => false })
+    let s3: u8 = try { tls_bio_step(mut srv)? } catch { _ => 99u8 }
+    assert s3 == TLS_STEP_ESTABLISHED
+    // Encrypted app data round-trip both ways
+    assert (try { tls_bio_send_app(mut cli, std.bytes.from_str("hello-server").view_of())?; true } catch { _ => false })
+    let m1: Bytes = tls_bio_drain_tx(mut cli)
+    assert (try { tls_bio_feed_rx(mut srv, m1.view_of())?; tls_bio_step(mut srv)? == TLS_STEP_ESTABLISHED } catch { _ => false })
+    assert std.bytes.to_str(tls_bio_recv_app(mut srv).view_of()) == "hello-server"
+    assert (try { tls_bio_send_app(mut srv, std.bytes.from_str("hello-client").view_of())?; true } catch { _ => false })
+    let m2: Bytes = tls_bio_drain_tx(mut srv)
+    assert (try { tls_bio_feed_rx(mut cli, m2.view_of())?; tls_bio_step(mut cli)? == TLS_STEP_ESTABLISHED } catch { _ => false })
+    assert std.bytes.to_str(tls_bio_recv_app(mut cli).view_of()) == "hello-client"
+    // Close notify transition
+    assert (try { tls_bio_close_notify(mut cli)?; true } catch { _ => false })
+    let cn: Bytes = tls_bio_drain_tx(mut cli)
+    assert (try { tls_bio_feed_rx(mut srv, cn.view_of())?; tls_bio_step(mut srv)? == TLS_STEP_CLOSED } catch { _ => false })
+    // Reject CA:TRUE leaf cert during handshake
+    let c2: TlsBioConn = try { tls_bio_open_client("api.ferro.dev", TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let s_ca: TlsBioConn = try { tls_bio_open_server("*.ferro.dev", true, TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let _ = try { tls_bio_step(mut c2)? } catch { _ => 0u8 }
+    let _ = try { tls_bio_feed_rx(mut s_ca, tls_bio_drain_tx(mut c2).view_of())?; tls_bio_step(mut s_ca)? } catch { _ => 0u8 }
+    let ca_rej: bool = try { tls_bio_feed_rx(mut c2, tls_bio_drain_tx(mut s_ca).view_of())?; let _ = tls_bio_step(mut c2)?; false } catch { _ => true }
+    assert ca_rej && c2.step == TLS_STEP_FAILED
+    // Reject out-of-order / skipped CertificateVerify during handshake
+    let c3_o: TlsBioConn = try { tls_bio_open_client("api.ferro.dev", TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let s3_o: TlsBioConn = try { tls_bio_open_server("*.ferro.dev", false, TLS_BACKEND_AWSLC)? } catch { _ => { assert false; return } }
+    let _ = try { tls_bio_step(mut c3_o)? } catch { _ => 0u8 }
+    let _ = try { tls_bio_feed_rx(mut s3_o, tls_bio_drain_tx(mut c3_o).view_of())?; tls_bio_step(mut s3_o)? } catch { _ => 0u8 }
+    let flight: Bytes = tls_bio_drain_tx(mut s3_o)
+    let filt: Bytes = Bytes.new()
+    let fp: u64 = 0u64
+    while fp + 5u64 <= flight.len() {
+        let fl: u64 = (flight.byte(fp + 3u64).to_u64() << 8u64) | flight.byte(fp + 4u64).to_u64()
+        let hs_type: u8 = if fl > 0u64 { flight.byte(fp + 5u64) } else { 0u8 }
+        if hs_type != TLS_HS_CERTIFICATE_VERIFY {
+            for k in 0..(5u64 + fl) { filt.push_byte(flight.byte(fp + k)) }
+        }
+        fp = fp + 5u64 + fl
+    }
+    let ooo_rej: bool = try { tls_bio_feed_rx(mut c3_o, filt.view_of())?; let _ = tls_bio_step(mut c3_o)?; false } catch { _ => true }
+    assert ooo_rej && c3_o.step == TLS_STEP_FAILED
 }

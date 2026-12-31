@@ -30,6 +30,15 @@ pub fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x >
 pub fn i64_in_range(v: i64, lo: i64, hi: i64) -> bool { lo <= hi && v >= lo && v <= hi }
 pub fn i64_ranges_disjoint(a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) -> bool { a_lo > a_hi || b_lo > b_hi || a_hi < b_lo || b_hi < a_lo }
 
+// Single-NaN-branch total order: finite/Inf fast path skips NaN checks; NaN > +Inf, NaN == NaN.
+pub fn f64_fast_cmp(a: f64, b: f64) -> i32 {
+    if a < b { -1i32 }
+    else if a > b { 1i32 }
+    else if a == b { 0i32 }
+    else if a != a { if b != b { 0i32 } else { 1i32 } }
+    else { -1i32 }
+}
+
 test "core_show_and_order" {
     let s: str = ""
     show_bool(true, mut s)
@@ -46,4 +55,8 @@ test "core_show_and_order" {
     let imin: i64 = 0i64 - 9223372036854775807i64 - 1i64
     assert i64_in_range(0i64, -5i64, 5i64) && !i64_in_range(6i64, -5i64, 5i64) && !i64_in_range(0i64, 5i64, -5i64) && i64_in_range(imin, imin, imax)
     assert i64_ranges_disjoint(imin, -1i64, 0i64, imax) && !i64_ranges_disjoint(imin, 0i64, 0i64, imax) && i64_ranges_disjoint(5i64, 1i64, 0i64, 10i64)
+    let nan_v: f64 = std.f64.from_bits(0x7ff8000000000000u64)
+    let inf_v: f64 = std.f64.from_bits(0x7ff0000000000000u64)
+    assert f64_fast_cmp(1.0, 2.0) == -1i32 && f64_fast_cmp(2.0, 1.0) == 1i32 && f64_fast_cmp(0.0, -0.0) == 0i32
+    assert f64_fast_cmp(nan_v, inf_v) == 1i32 && f64_fast_cmp(inf_v, nan_v) == -1i32 && f64_fast_cmp(nan_v, nan_v) == 0i32
 }

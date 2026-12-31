@@ -1,0 +1,272 @@
+// Ferro pkg.bibtex: bounds-checked BibTeX parser with @string expansion, # concat & depth limits.
+namespace pkg.bibtex;
+
+pub struct Malformed {}
+pub struct TooLarge {}
+
+pub const MAX_INPUT_BYTES: u64 = 4194304u64
+pub const MAX_BRACE_DEPTH: u64 = 32u64
+pub const MAX_ENTRIES: u64 = 10000u64
+pub const MAX_MACROS: u64 = 256u64
+pub const MAX_MACRO_VALUE_BYTES: u64 = 16384u64
+pub const MAX_FIELD_VALUE_BYTES: u64 = 65536u64
+pub const MAX_TOTAL_EXPANDED_BYTES: u64 = 1048576u64
+pub const MAX_FIELDS_PER_ENTRY: u64 = 256u64
+pub const MAX_CONCAT_PARTS: u64 = 64u64
+
+pub struct BibField {
+    pub key: str,
+    pub value: str,
+}
+
+pub struct BibEntry {
+    pub entry_type: str,
+    pub cite_key: str,
+    pub fields: Vec<BibField>,
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn is_ws(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+}
+
+priv fn is_ident_char(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        || c == 95u8 || c == 45u8 || c == 58u8 || c == 46u8 || c == 47u8
+}
+
+priv fn skip_ws(src: str, mut pos: u64) {
+    while pos < src.len() && is_ws(src.byte(pos)) { pos = pos + 1u64 }
+}
+
+priv fn slice_lower(src: str, s: u64, e: u64) -> str {
+    let out: Bytes = Bytes.with_capacity(e - s)
+    let i: u64 = s
+    while i < e { out.push_byte(ascii_lower(src.byte(i))); i = i + 1u64 }
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn slice_raw(src: str, s: u64, e: u64) -> str {
+    let out: Bytes = Bytes.with_capacity(e - s)
+    let i: u64 = s
+    while i < e { out.push_byte(src.byte(i)); i = i + 1u64 }
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn lookup_macro(mkeys: Vec<str>, mvals: Vec<str>, name: str) -> (bool, str) {
+    let i: u64 = 0u64
+    while i < mkeys.len() {
+        if mkeys[i] == name { return (true, mvals[i]) }
+        i = i + 1u64
+    }
+    (false, name)
+}
+
+priv fn parse_braced_value(src: str, mut pos: u64) -> str fails { Malformed, TooLarge } {
+    if pos >= src.len() || src.byte(pos) != 123u8 { fail Malformed {} }
+    pos = pos + 1u64
+    let depth: u64 = 1u64
+    let start: u64 = pos
+    while pos < src.len() && depth > 0u64 {
+        let c: u8 = src.byte(pos)
+        if c == 123u8 {
+            depth = depth + 1u64
+            if depth > MAX_BRACE_DEPTH { fail TooLarge {} }
+        } else if c == 125u8 {
+            depth = depth - 1u64
+            if depth == 0u64 {
+                let val: str = slice_raw(src, start, pos)
+                pos = pos + 1u64
+                return val
+            }
+        }
+        pos = pos + 1u64
+    }
+    fail Malformed {}
+}
+
+priv fn parse_quoted_value(src: str, mut pos: u64) -> str fails { Malformed, TooLarge } {
+    if pos >= src.len() || src.byte(pos) != 34u8 { fail Malformed {} }
+    pos = pos + 1u64
+    let depth: u64 = 0u64
+    let start: u64 = pos
+    while pos < src.len() {
+        let c: u8 = src.byte(pos)
+        if c == 123u8 {
+            depth = depth + 1u64
+            if depth > MAX_BRACE_DEPTH { fail TooLarge {} }
+        } else if c == 125u8 {
+            if depth == 0u64 { fail Malformed {} }
+            depth = depth - 1u64
+        } else if c == 34u8 && depth == 0u64 {
+            let val: str = slice_raw(src, start, pos)
+            pos = pos + 1u64
+            return val
+        }
+        pos = pos + 1u64
+    }
+    fail Malformed {}
+}
+
+priv fn parse_value_expr(src: str, mut pos: u64, mkeys: Vec<str>, mvals: Vec<str>, max_len: u64, mut total_expanded: u64) -> str fails { Malformed, TooLarge } {
+    let out: str = ""
+    let expect_operand: bool = true
+    let parts: u64 = 0u64
+    while true {
+        skip_ws(src, mut pos)
+        if pos >= src.len() { fail Malformed {} }
+        parts = parts + 1u64
+        if parts > MAX_CONCAT_PARTS { fail TooLarge {} }
+        let c: u8 = src.byte(pos)
+        let piece: str = ""
+        if c == 123u8 {
+            piece = parse_braced_value(src, mut pos)?
+        } else if c == 34u8 {
+            piece = parse_quoted_value(src, mut pos)?
+        } else if is_ident_char(c) {
+            let s: u64 = pos
+            while pos < src.len() && is_ident_char(src.byte(pos)) { pos = pos + 1u64 }
+            let low: str = slice_lower(src, s, pos)
+            let (found, expanded): (bool, str) = lookup_macro(mkeys, mvals, low)
+            piece = if found { expanded } else { slice_raw(src, s, pos) }
+        } else {
+            if expect_operand { fail Malformed {} }
+            break
+        }
+        if piece.len() > max_len || out.len() > max_len - piece.len() { fail TooLarge {} }
+        if total_expanded > MAX_TOTAL_EXPANDED_BYTES || piece.len() > MAX_TOTAL_EXPANDED_BYTES - total_expanded {
+            fail TooLarge {}
+        }
+        total_expanded = total_expanded + piece.len()
+        out.push(piece)
+        expect_operand = false
+        skip_ws(src, mut pos)
+        if pos < src.len() && src.byte(pos) == 35u8 {
+            pos = pos + 1u64
+            expect_operand = true
+            continue
+        }
+        break
+    }
+    out
+}
+
+pub fn parse_bibtex(src: str) -> Vec<BibEntry> fails { Malformed, TooLarge } {
+    if src.len() > MAX_INPUT_BYTES { fail TooLarge {} }
+    let entries: Vec<BibEntry> = Vec.new<BibEntry>()
+    let mkeys: Vec<str> = Vec.new<str>()
+    let mvals: Vec<str> = Vec.new<str>()
+    let total_expanded: u64 = 0u64
+    let pos: u64 = 0u64
+    let n: u64 = src.len()
+    while pos < n {
+        while pos < n && src.byte(pos) != 64u8 { pos = pos + 1u64 }
+        if pos >= n { break }
+        pos = pos + 1u64
+        let ts: u64 = pos
+        while pos < n && is_ident_char(src.byte(pos)) { pos = pos + 1u64 }
+        if pos == ts { fail Malformed {} }
+        let etype: str = slice_lower(src, ts, pos)
+        skip_ws(src, mut pos)
+        if pos >= n || src.byte(pos) != 123u8 { fail Malformed {} }
+        if etype == "comment" || etype == "preamble" {
+            let _ = parse_braced_value(src, mut pos)?
+            continue
+        }
+        pos = pos + 1u64
+        skip_ws(src, mut pos)
+        if etype == "string" {
+            if mkeys.len() >= MAX_MACROS { fail TooLarge {} }
+            let ks: u64 = pos
+            while pos < n && is_ident_char(src.byte(pos)) { pos = pos + 1u64 }
+            if pos == ks { fail Malformed {} }
+            let mk: str = slice_lower(src, ks, pos)
+            skip_ws(src, mut pos)
+            if pos >= n || src.byte(pos) != 61u8 { fail Malformed {} }
+            pos = pos + 1u64
+            let mv: str = parse_value_expr(src, mut pos, mkeys, mvals, MAX_MACRO_VALUE_BYTES, mut total_expanded)?
+            skip_ws(src, mut pos)
+            if pos >= n || src.byte(pos) != 125u8 { fail Malformed {} }
+            pos = pos + 1u64
+            mkeys.push(mk)
+            mvals.push(mv)
+            continue
+        }
+        if entries.len() >= MAX_ENTRIES { fail TooLarge {} }
+        let cks: u64 = pos
+        while pos < n && is_ident_char(src.byte(pos)) { pos = pos + 1u64 }
+        if pos == cks { fail Malformed {} }
+        let ckey: str = slice_raw(src, cks, pos)
+        let fields: Vec<BibField> = Vec.new<BibField>()
+        skip_ws(src, mut pos)
+        while pos < n && src.byte(pos) != 125u8 {
+            if src.byte(pos) != 44u8 { fail Malformed {} }
+            pos = pos + 1u64
+            skip_ws(src, mut pos)
+            if pos < n && src.byte(pos) == 125u8 { break }
+            if fields.len() >= MAX_FIELDS_PER_ENTRY { fail TooLarge {} }
+            let fks: u64 = pos
+            while pos < n && is_ident_char(src.byte(pos)) { pos = pos + 1u64 }
+            if pos == fks { fail Malformed {} }
+            let fkey: str = slice_lower(src, fks, pos)
+            skip_ws(src, mut pos)
+            if pos >= n || src.byte(pos) != 61u8 { fail Malformed {} }
+            pos = pos + 1u64
+            let fval: str = parse_value_expr(src, mut pos, mkeys, mvals, MAX_FIELD_VALUE_BYTES, mut total_expanded)?
+            fields.push(BibField { key: fkey, value: fval })
+            skip_ws(src, mut pos)
+        }
+        if pos >= n || src.byte(pos) != 125u8 { fail Malformed {} }
+        pos = pos + 1u64
+        entries.push(BibEntry { entry_type: etype, cite_key: ckey, fields: fields })
+    }
+    entries
+}
+
+pub fn bib_get_field(e: BibEntry, key: str) -> str {
+    let i: u64 = 0u64
+    while i < e.fields.len() {
+        if e.fields[i].key == key { return e.fields[i].value }
+        i = i + 1u64
+    }
+    ""
+}
+
+test "bibtex_parse_macros_concat_nested_and_bounds" {
+    let doc: str = "@comment{ignored entry}\n@string{jname = \"Ferro Journal\"}\n@Article{helms2026,\n  Author = {Ryan {Helms}},\n  title = \"Zero \" # \"Overhead\",\n  journal = jname,\n  year = 2026,\n}\n"
+    let es: Vec<BibEntry> = try { parse_bibtex(doc)? } catch { _ => Vec.new<BibEntry>() }
+    assert es.len() == 1u64
+    assert es[0].entry_type == "article" && es[0].cite_key == "helms2026"
+    assert bib_get_field(es[0], "author") == "Ryan {Helms}"
+    assert bib_get_field(es[0], "title") == "Zero Overhead"
+    assert bib_get_field(es[0], "journal") == "Ferro Journal"
+    assert bib_get_field(es[0], "year") == "2026"
+    // Reject > 32 brace depth (both braced & quoted)
+    let deep: str = "@misc{k, t = "
+    for _i in 0..35u64 { deep.push("{") }
+    deep.push("x")
+    for _i in 0..35u64 { deep.push("}") }
+    deep.push("}")
+    let deep_rej: bool = try { let _ = parse_bibtex(deep)?; false } catch { _ => true }
+    let qdeep: str = "@misc{k, t = \""
+    for _i in 0..35u64 { qdeep.push("{") }
+    qdeep.push("x")
+    for _i in 0..35u64 { qdeep.push("}") }
+    qdeep.push("\"}")
+    let qdeep_rej: bool = try { let _ = parse_bibtex(qdeep)?; false } catch { _ => true }
+    assert deep_rej && qdeep_rej
+    // Reject exponential @string Billion Laughs expansion
+    let bomb: str = "@string{a = \"AAAAAAAAAA\"}\n@string{b = a#a#a#a#a#a#a#a#a#a}\n@string{c = b#b#b#b#b#b#b#b#b#b}\n@string{d = c#c#c#c#c#c#c#c#c#c}\n@string{e = d#d#d#d#d#d#d#d#d#d}\n"
+    let bomb_rej: bool = try { let _ = parse_bibtex(bomb)?; false } catch { _ => true }
+    assert bomb_rej
+    // Reject unclosed brace, empty cite key & dangling '#'
+    let unc_rej: bool = try { let _ = parse_bibtex("@book{k, title = {unclosed")?; false } catch { _ => true }
+    let ekey_rej: bool = try { let _ = parse_bibtex("@book{, title = {x}}")?; false } catch { _ => true }
+    let tr_hash: bool = try { let _ = parse_bibtex("@book{k, title = \"a\" # }")?; false } catch { _ => true }
+    let ld_hash: bool = try { let _ = parse_bibtex("@book{k, title = # \"a\"}")?; false } catch { _ => true }
+    let dbl_hash: bool = try { let _ = parse_bibtex("@book{k, title = \"a\" # # \"b\"}")?; false } catch { _ => true }
+    assert unc_rej && ekey_rej && tr_hash && ld_hash && dbl_hash
+}

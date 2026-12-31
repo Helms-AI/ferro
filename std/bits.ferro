@@ -92,6 +92,76 @@ pub fn clmul(lhs: u64, rhs: u64) -> u64 {
 
 pub fn prefix_xor(x: u64) -> u64 { clmul(x, 0xffffffffffffffff) }
 
+// Scalar PEXT: pack bits of x selected by mask into contiguous low bits.
+@overflow(wrap)
+pub fn compress_bits(x: u64, mask: u64) -> u64 {
+    let out: u64 = 0u64
+    let out_pos: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 64u64 {
+        if ((mask >> i) & 1u64) != 0u64 {
+            out = out | (((x >> i) & 1u64) << out_pos)
+            out_pos = out_pos + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+// Scalar PDEP: scatter low bits of x into bit positions set in mask.
+@overflow(wrap)
+pub fn expand_bits(x: u64, mask: u64) -> u64 {
+    let out: u64 = 0u64
+    let in_pos: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 64u64 {
+        if ((mask >> i) & 1u64) != 0u64 {
+            out = out | (((x >> in_pos) & 1u64) << i)
+            in_pos = in_pos + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+// Castagnoli CRC-32C (0x82f63b78 reflected) scalar primitives & slice checksum.
+@overflow(wrap)
+pub fn crc32c_raw_u8(crc0: u32, b: u8) -> u32 {
+    let c: u64 = crc0.to_u64() ^ b.to_u64()
+    for _k in 0..8u64 {
+        let m: u64 = 0u64 - (c & 1u64)
+        c = (c >> 1u64) ^ (0x82f63b78u64 & m)
+    }
+    (c & 0xffffffffu64).to_u32()
+}
+
+@overflow(wrap)
+pub fn crc32c_raw_u64(crc0: u32, word: u64) -> u32 {
+    let c: u32 = crc0
+    for i in 0..8u64 {
+        c = crc32c_raw_u8(c, ((word >> (i * 8u64)) & 0xffu64).to_u8())
+    }
+    c
+}
+
+@overflow(wrap)
+pub fn crc32c(data: [u8]) -> u32 {
+    let c: u32 = 0xffffffffu32
+    let i: u64 = 0u64
+    let n: u64 = data.len()
+    while i + 8u64 <= n {
+        let w: u64 = 0u64
+        for j in 0..8u64 { w = w | (data[i + j].to_u64() << (j * 8u64)) }
+        c = crc32c_raw_u64(c, w)
+        i = i + 8u64
+    }
+    while i < n {
+        c = crc32c_raw_u8(c, data[i])
+        i = i + 1u64
+    }
+    c ^ 0xffffffffu32
+}
+
 test "bits_core" {
     let w: WideU64 = mul_wide(0xffffffffffffffff, 0xffffffffffffffff)
     assert w.hi == 0xfffffffffffffffe && w.lo == 1 && mul_hi(1u64 << 40, 1u64 << 40) == (1u64 << 16)
@@ -102,4 +172,21 @@ test "bits_core" {
     assert swap_bytes(0x0123456789abcdef) == 0xefcdab8967452301 && reverse_bits(reverse_bits(0xdeadbeef12345678)) == 0xdeadbeef12345678
     assert rotate_right(rotate_left(0x123456789abcdef0, 17), 17) == 0x123456789abcdef0
     assert bit(8, 3) && !bit(8, 2) && clear_lowest(0x18) == 0x10 && mask_below(8) == 0xff && prefix_xor(0x14) == 0x0c
+}
+
+test "bits_pext_pdep_and_crc32c" {
+    let mask: u64 = 0x00ff00ff00aa0055u64
+    let val: u64 = 0xdeadbeef12345678u64
+    let packed: u64 = compress_bits(val, mask)
+    assert expand_bits(packed, mask) == (val & mask)
+    assert compress_bits(0x0f0fu64, 0x0a0au64) == 0x0fu64
+    assert expand_bits(0x05u64, 0x0f00u64) == 0x0500u64
+    assert compress_bits(val, 0u64) == 0u64 && expand_bits(val, 0u64) == 0u64
+    assert compress_bits(val, 0xffffffffffffffffu64) == val && expand_bits(val, 0xffffffffffffffffu64) == val
+    let digits: Bytes = std.bytes.from_str("123456789")
+    assert crc32c(digits.view_of()) == 0xe3069283u32
+    let word: u64 = 0x0807060504030201u64
+    let c_u8: u32 = 0xffffffffu32
+    for i in 0..8u64 { c_u8 = crc32c_raw_u8(c_u8, ((word >> (i * 8u64)) & 0xffu64).to_u8()) }
+    assert crc32c_raw_u64(0xffffffffu32, word) == c_u8
 }

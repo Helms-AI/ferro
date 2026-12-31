@@ -2,13 +2,13 @@
 namespace compiler.selfhost;
 
 pub fn print_help() {
-    std.sys.Stdio.write_out("Ferro 0.4.2 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
+    std.sys.Stdio.write_out("Ferro 0.5.0 (Pure-Ferro Self-Hosted Compiler & Toolchain)\n\n")
     std.sys.Stdio.write_out("Usage: ferro <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  check [--json] [--target <t>] [--plugger <lock>] <path> Parse, resolve & type-check sources\n")
-    std.sys.Stdio.write_out("  build <path> [-o <out>] [--target <t>] [--plugger <lock>] [--emit-llvm <f>] [--json] Compile\n")
+    std.sys.Stdio.write_out("  build <path> [-o <out>] [--target <t>] [--emit <exe|obj|staticlib>] [--plugger <lock>] [--emit-llvm <f>] [--json] Compile\n")
     std.sys.Stdio.write_out("  run <path>                                Compile and run a .ferro/.blood program\n")
-    std.sys.Stdio.write_out("  test [--json] <path> [-k <filter>]        Compile and execute embedded test blocks\n")
+    std.sys.Stdio.write_out("  test [--json] [--pkg <name>] <path> [-k <filter>] Compile and execute embedded test blocks\n")
     std.sys.Stdio.write_out("  fmt [--check] <file.ferro>                Verify/format .ferro/.blood source\n")
     std.sys.Stdio.write_out("  new <dir> [--name <pkg>]                  Create a new Ferro package\n")
     std.sys.Stdio.write_out("  pkg <add|remove|update|lock|fetch|why|info> Manage zero-registry GitHub packages\n")
@@ -32,6 +32,7 @@ pub fn parse_target_arg(t: str) -> i32 {
     if t == "macos-arm64" || t == "aarch64-apple-darwin" || t == "arm64-apple-darwin" { return TGT_MACOS_ARM64.to_i32() }
     if t == "linux-x86_64" || t == "x86_64-unknown-linux-gnu" { return TGT_LINUX_X64.to_i32() }
     if t == "linux-aarch64" || t == "aarch64-unknown-linux-gnu" { return TGT_LINUX_ARM64.to_i32() }
+    if t == "android-arm64" || t == "aarch64-linux-android" { return TGT_ANDROID_ARM64.to_i32() }
     if t == "wasm32" || t == "wasm32-unknown-unknown" { return TGT_WASM32.to_i32() }
     if t == "windows-x86_64" || t == "x86_64-pc-windows-msvc" { return TGT_WIN_X64.to_i32() }
     -1i32
@@ -83,7 +84,7 @@ pub fn main() -> u8 {
         return 0u8
     }
     if cmd == "--version" || cmd == "-V" {
-        std.sys.Stdio.write_out("ferro 0.4.2 (self-hosted pure-Ferro)\n")
+        std.sys.Stdio.write_out("ferro 0.5.0 (self-hosted pure-Ferro)\n")
         return 0u8
     }
     if cmd == "ratchet" {
@@ -173,6 +174,7 @@ pub fn main() -> u8 {
         let target: str = "."
         let out_path: str = "a.out"
         let emit_ll: str = ""
+        let emit_kind: str = ""
         let tgt_id: u8 = detect_host_target()
         let plugger_p: str = ""
         let json_mode: bool = false
@@ -187,6 +189,24 @@ pub fn main() -> u8 {
             } else if a == "--emit-llvm" && i + 1u64 < argc {
                 emit_ll = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
+            } else if a == "--emit" {
+                if i + 1u64 >= argc {
+                    std.sys.Stdio.write_err("ferro build: missing value for --emit (expected exe, obj, or staticlib)\n")
+                    return 1u8
+                }
+                emit_kind = std.sys.Env.raw_arg(i + 1u64)
+                if !(emit_kind == "exe") && !(emit_kind == "obj") && !(emit_kind == "staticlib") {
+                    std.sys.Stdio.write_err("ferro build: unknown --emit `${emit_kind}` (expected exe, obj, or staticlib)\n")
+                    return 1u8
+                }
+                i = i + 2u64
+            } else if a.starts_with("--emit=") {
+                emit_kind = str_slice(a, 7u64, a.len())
+                if !(emit_kind == "exe") && !(emit_kind == "obj") && !(emit_kind == "staticlib") {
+                    std.sys.Stdio.write_err("ferro build: unknown --emit `${emit_kind}` (expected exe, obj, or staticlib)\n")
+                    return 1u8
+                }
+                i = i + 1u64
             } else if a == "--plugger" && i + 1u64 < argc {
                 plugger_p = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
@@ -228,7 +248,11 @@ pub fn main() -> u8 {
             }
         }
         if !check_frozen_if_needed(std.sys.Env.raw_arg(0u64), target, offline_mode, frozen_mode) { return 1u8 }
-        return cmd_build(target, out_path, emit_ll, false, "", tgt_id, json_mode, plugger_p)
+        let emit_mode: u8 = if emit_kind == "exe" { 1u8 }
+            else if emit_kind == "obj" { 2u8 }
+            else if emit_kind == "staticlib" || (emit_kind.len() == 0u64 && out_path.len() >= 2u64 && str_slice(out_path, out_path.len() - 2u64, out_path.len()) == ".a") { 3u8 }
+            else { 0u8 }
+        return cmd_build_ex(target, out_path, emit_ll, false, "", "", tgt_id, json_mode, plugger_p, emit_mode)
     }
     if cmd == "run" {
         let target: str = "."
@@ -243,6 +267,7 @@ pub fn main() -> u8 {
     if cmd == "test" {
         let target: str = "."
         let filt: str = ""
+        let pkg_scope: str = ""
         let json_mode: bool = false
         let i: u64 = 2u64
         while i < argc {
@@ -250,6 +275,20 @@ pub fn main() -> u8 {
             if a == "-k" && i + 1u64 < argc {
                 filt = std.sys.Env.raw_arg(i + 1u64)
                 i = i + 2u64
+            } else if a == "--pkg" || a == "-p" {
+                if i + 1u64 >= argc {
+                    std.sys.Stdio.write_err("ferro test: missing value for --pkg\n")
+                    return 1u8
+                }
+                pkg_scope = std.sys.Env.raw_arg(i + 1u64)
+                i = i + 2u64
+            } else if a.starts_with("--pkg=") {
+                pkg_scope = str_slice(a, 6u64, a.len())
+                if pkg_scope.len() == 0u64 {
+                    std.sys.Stdio.write_err("ferro test: missing value for --pkg\n")
+                    return 1u8
+                }
+                i = i + 1u64
             } else if a == "--json" {
                 json_mode = true
                 i = i + 1u64
@@ -258,7 +297,7 @@ pub fn main() -> u8 {
                 i = i + 1u64
             }
         }
-        return cmd_test(target, filt, json_mode)
+        return cmd_test_scoped(target, filt, json_mode, pkg_scope)
     }
     if cmd == "fmt" {
         let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(argc - 1u64) } else { "." }

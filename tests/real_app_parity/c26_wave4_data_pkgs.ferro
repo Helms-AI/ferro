@@ -1,0 +1,293 @@
+// Wave 4 parity & bidirectional RFC wire-interop tests for pkg/bsqlite, pkg/parquet, pkg/grpc, pkg/regex, pkg/xz.
+namespace c26;
+
+priv fn c26_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c26_01_wave4_package_suites" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/bsqlite/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/sql/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/parquet/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/grpc/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/regex/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/xz/lib.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c26_02_rfc_gzip_and_zlib_bidirectional_python_interop" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c26_rfc_XXXXXX").trim()
+    assert dir.len() > 0u64
+    // Generate 3 payloads in Python: empty, binary w/ NUL+0xFF, and 65540-byte multi-block binary.
+    let gen_rc: i32 = std.sys.Process.exec_sh("python3 -c 'import gzip, zlib; d=\"${dir}\"; cases=[(\"empty\", b\"\"), (\"bin\", bytes([0,1,2,255,0,42,127,128,254,255])), (\"big\", bytes([(i*31)&255 for i in range(65540)]))]; [open(f\"{d}/{k}.raw\",\"wb\").write(v) for k,v in cases]; [open(f\"{d}/{k}.py.gz\",\"wb\").write(gzip.compress(v,compresslevel=0)) for k,v in cases]; [open(f\"{d}/{k}.py.zl\",\"wb\").write(zlib.compress(v,level=0)) for k,v in cases]'")
+    let pq_src: str = std.sys.Fs.read_str("pkg/parquet/lib.ferro")
+    let gr_src: str = std.sys.Fs.read_str("pkg/grpc/lib.ferro")
+    let pq_main: str = "${pq_src}\npub fn main() -> u8 {\n    let d: str = \"${dir}\"\n    let ks: Vec<str> = [\"empty\", \"bin\", \"big\"]\n    let ki: u64 = 0u64\n    while ki < ks.len() {\n        let k: str = ks[ki]\n        let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.raw\"))\n        let gz: Bytes = gzip_stored_block(raw.view_of())\n        if !std.sys.Fs.write_str(\"\${d}/\${k}.fe.gz\", std.bytes.to_str(gz.view_of())) { return 1u8 }\n        let py_gz: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.py.gz\"))\n        let dec: Bytes = try { gzip_decode_stored_bounded(py_gz.view_of(), 70000u64)? } catch { _ => return 2u8 }\n        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 3u8 }\n        ki = ki + 1u64\n    }\n    0u8\n}\n"
+    let gr_main: str = "${gr_src}\npub fn main() -> u8 {\n    let d: str = \"${dir}\"\n    let ks: Vec<str> = [\"empty\", \"bin\", \"big\"]\n    let ki: u64 = 0u64\n    while ki < ks.len() {\n        let k: str = ks[ki]\n        let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.raw\"))\n        let zl: Bytes = zlib_compress_stored(raw.view_of())\n        if !std.sys.Fs.write_str(\"\${d}/\${k}.fe.zl\", std.bytes.to_str(zl.view_of())) { return 1u8 }\n        let py_zl: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.py.zl\"))\n        let dec: Bytes = try { zlib_decompress_bounded(py_zl.view_of(), 70000u64)? } catch { _ => return 2u8 }\n        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 3u8 }\n        ki = ki + 1u64\n    }\n    0u8\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/pq.ferro", pq_main)
+    let w2: bool = std.sys.Fs.write_str("${dir}/gr.ferro", gr_main)
+    let b1: i32 = if gen_rc == 0i32 && w1 { std.sys.Process.exec_sh("'${bin}' build '${dir}/pq.ferro' -o '${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let b2: i32 = if gen_rc == 0i32 && w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/gr.ferro' -o '${dir}/gr' >/dev/null 2>&1") } else { 1i32 }
+    let r1: i32 = if b1 == 0i32 { std.sys.Process.exec_sh("'${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let r2: i32 = if b2 == 0i32 { std.sys.Process.exec_sh("'${dir}/gr' >/dev/null 2>&1") } else { 1i32 }
+    let py_rc: i32 = if r1 == 0i32 && r2 == 0i32 {
+        std.sys.Process.exec_sh("python3 -c 'import gzip, zlib; d=\"${dir}\"; exec(\"for k in (\\\"empty\\\",\\\"bin\\\",\\\"big\\\"):\\n exp=open(f\\\"{d}/{k}.raw\\\",\\\"rb\\\").read()\\n assert gzip.decompress(open(f\\\"{d}/{k}.fe.gz\\\",\\\"rb\\\").read())==exp\\n assert zlib.decompress(open(f\\\"{d}/{k}.fe.zl\\\",\\\"rb\\\").read())==exp\")'")
+    } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert gen_rc == 0i32 && w1 && w2 && b1 == 0i32 && b2 == 0i32 && r1 == 0i32 && r2 == 0i32 && py_rc == 0i32
+}
+
+test "c26_03_sqlite_btree_parquet_thrift_and_sql_interop" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c26_dbpq_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let gen_py: str = "import sqlite3, sys\n"
+    gen_py.push("d = sys.argv[1]\n")
+    gen_py.push("con = sqlite3.connect(d + '/in.db')\n")
+    gen_py.push("con.execute('PRAGMA page_size=4096')\n")
+    gen_py.push("con.execute('PRAGMA journal_mode=DELETE')\n")
+    gen_py.push("con.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c BLOB)')\n")
+    gen_py.push("rows = [\n")
+    gen_py.push("  (1, None, 'r1_' + 'a'*80, bytes([0,1,255,127])),\n")
+    gen_py.push("  (2, 0, 'r2_' + 'a'*80, b'hi'),\n")
+    gen_py.push("  (3, 1, 'r3_' + 'a'*80, b''),\n")
+    gen_py.push("  (4, -42, 'r4_' + 'a'*80, bytes([42])),\n")
+    gen_py.push("  (5, 1000000000000, 'r5_' + 'a'*80, bytes([9,8,7])),\n")
+    gen_py.push("]\n")
+    gen_py.push("for i in range(6, 201):\n")
+    gen_py.push("  rows.append((i, i*7, 'r' + str(i) + '_' + 'b'*80, bytes([i & 255, 0xaa])))\n")
+    gen_py.push("con.executemany('INSERT INTO items VALUES (?,?,?,?)', rows)\n")
+    gen_py.push("con.commit()\n")
+    gen_py.push("rp = con.execute(\"SELECT rootpage FROM sqlite_master WHERE name='items'\").fetchone()[0]\n")
+    gen_py.push("con.close()\n")
+    gen_py.push("raw = open(d + '/in.db', 'rb').read()\n")
+    gen_py.push("assert len(raw) >= 4 * 4096\n")
+    gen_py.push("open(d + '/rootpage.txt', 'w').write(str(rp))\n")
+    let ver_py: str = "import gzip, sqlite3, struct, sys\n"
+    ver_py.push("d = sys.argv[1]\n")
+    ver_py.push("con = sqlite3.connect(d + '/out.db')\n")
+    ver_py.push("cnt = con.execute('SELECT COUNT(*) FROM items').fetchone()[0]\n")
+    ver_py.push("r1 = con.execute('SELECT id,a,c FROM items WHERE id=1').fetchone()\n")
+    ver_py.push("r5 = con.execute('SELECT a FROM items WHERE id=5').fetchone()\n")
+    ver_py.push("con.close()\n")
+    ver_py.push("assert cnt == 200 and r1 == (1, None, bytes([0,1,255,127])) and r5 == (1000000000000,)\n")
+    ver_py.push("buf = open(d + '/out.parquet', 'rb').read()\n")
+    ver_py.push("assert buf[:4] == b'PAR1' and buf[-4:] == b'PAR1'\n")
+    ver_py.push("flen = struct.unpack('<I', buf[-8:-4])[0]\n")
+    ver_py.push("meta = buf[-8-flen:-8]\n")
+    ver_py.push("def rv(b, i):\n")
+    ver_py.push("  v = 0; s = 0\n")
+    ver_py.push("  while True:\n")
+    ver_py.push("    x = b[i]; i += 1; v |= (x & 127) << s\n")
+    ver_py.push("    if (x & 128) == 0: return v, i\n")
+    ver_py.push("    s += 7\n")
+    ver_py.push("def zz(v): return (v >> 1) ^ -(v & 1)\n")
+    ver_py.push("def skip(b, i, t):\n")
+    ver_py.push("  if t in (1, 2): return i\n")
+    ver_py.push("  if t == 3: return i + 1\n")
+    ver_py.push("  if t in (4, 5, 6): _, i = rv(b, i); return i\n")
+    ver_py.push("  if t == 7: return i + 8\n")
+    ver_py.push("  if t == 8: n, i = rv(b, i); return i + n\n")
+    ver_py.push("  if t in (9, 10):\n")
+    ver_py.push("    h = b[i]; i += 1; sz = h >> 4; et = h & 15\n")
+    ver_py.push("    if sz == 15: sz, i = rv(b, i)\n")
+    ver_py.push("    for _ in range(sz): i = skip(b, i, et)\n")
+    ver_py.push("    return i\n")
+    ver_py.push("  if t == 12:\n")
+    ver_py.push("    while b[i] != 0:\n")
+    ver_py.push("      h = b[i]; i += 1; ft = h & 15\n")
+    ver_py.push("      if (h >> 4) == 0: _, i = rv(b, i)\n")
+    ver_py.push("      i = skip(b, i, ft)\n")
+    ver_py.push("    return i + 1\n")
+    ver_py.push("  raise ValueError(t)\n")
+    ver_py.push("def rstruct(b, i):\n")
+    ver_py.push("  fid = 0; out = {}\n")
+    ver_py.push("  while b[i] != 0:\n")
+    ver_py.push("    h = b[i]; i += 1; df = h >> 4; ft = h & 15\n")
+    ver_py.push("    if df == 0: z, i = rv(b, i); fid = zz(z)\n")
+    ver_py.push("    else: fid += df\n")
+    ver_py.push("    if ft in (5, 6): z, i = rv(b, i); out[fid] = zz(z)\n")
+    ver_py.push("    elif ft == 8: n, i = rv(b, i); out[fid] = b[i:i+n]; i += n\n")
+    ver_py.push("    elif ft == 12: v, i = rstruct(b, i); out[fid] = v\n")
+    ver_py.push("    elif ft == 9:\n")
+    ver_py.push("      lh = b[i]; i += 1; sz = lh >> 4; et = lh & 15\n")
+    ver_py.push("      if sz == 15: sz, i = rv(b, i)\n")
+    ver_py.push("      arr = []\n")
+    ver_py.push("      for _ in range(sz):\n")
+    ver_py.push("        if et == 12: v, i = rstruct(b, i); arr.append(v)\n")
+    ver_py.push("        elif et in (5, 6): z, i = rv(b, i); arr.append(zz(z))\n")
+    ver_py.push("        elif et == 8: n, i = rv(b, i); arr.append(b[i:i+n]); i += n\n")
+    ver_py.push("        else: i = skip(b, i, et)\n")
+    ver_py.push("      out[fid] = arr\n")
+    ver_py.push("    else: i = skip(b, i, ft)\n")
+    ver_py.push("  return out, i + 1\n")
+    ver_py.push("fm, end_i = rstruct(meta, 0)\n")
+    ver_py.push("assert end_i == len(meta) and fm[1] == 1 and fm[3] == 12 and fm[6] == b'ferro-parquet'\n")
+    ver_py.push("cm = fm[4][0][1][0][3]\n")
+    ver_py.push("assert cm[1] == 2 and cm[3] == [b'val'] and cm[4] == 2 and cm[5] == 12\n")
+    ver_py.push("pos = cm[9]; vals = []\n")
+    ver_py.push("while len(vals) < 12:\n")
+    ver_py.push("  ph, pos = rstruct(buf, pos)\n")
+    ver_py.push("  assert ph[1] == 0\n")
+    ver_py.push("  raw = gzip.decompress(buf[pos:pos+ph[3]])\n")
+    ver_py.push("  pos += ph[3]\n")
+    ver_py.push("  assert len(raw) == ph[2] and ph[5][1] * 8 == len(raw)\n")
+    ver_py.push("  vals.extend(struct.unpack('<' + 'q'*ph[5][1], raw))\n")
+    ver_py.push("assert pos == len(buf) - 8 - flen\n")
+    ver_py.push("exp = [0, 1, -1, 42, -999999, 1000000000000, 7, 8, 9, 10, 11, 12]\n")
+    ver_py.push("assert vals == exp\n")
+    let w_g: bool = std.sys.Fs.write_str("${dir}/gen.py", gen_py)
+    let w_v: bool = std.sys.Fs.write_str("${dir}/ver.py", ver_py)
+    let gen_rc: i32 = if w_g { std.sys.Process.exec_sh("python3 '${dir}/gen.py' '${dir}'") } else { 1i32 }
+    let rp_s: str = if gen_rc == 0i32 { std.sys.Fs.read_str("${dir}/rootpage.txt").trim() } else { "0" }
+    let bsq_src: str = std.sys.Fs.read_str("pkg/bsqlite/lib.ferro")
+    let sql_src: str = std.sys.Fs.read_str("pkg/sql/lib.ferro")
+    let pq_src: str = std.sys.Fs.read_str("pkg/parquet/lib.ferro")
+    let bsq_main: str = "${bsq_src}\npub fn main() -> u8 {\n"
+    bsq_main.push("    let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"${dir}/in.db\"))\n")
+    bsq_main.push("    let db: InMemDb = try { open_bytes(raw.view_of(), 1048576u64)? } catch { _ => return 1u8 }\n")
+    bsq_main.push("    if db.page_count < 4u32 { return 2u8 }\n")
+    bsq_main.push("    let rows: Vec<SqlRow> = try { sqlite_parse_table_rows(db, ${rp_s}u32)? } catch { _ => return 3u8 }\n")
+    bsq_main.push("    if rows.len() != 200u64 { return 4u8 }\n")
+    bsq_main.push("    if rows[0].rowid != 1i64 || rows[0].cols[1].kind != VAL_NULL || rows[0].cols[3].blob_val.len() != 4u64 || rows[0].cols[3].blob_val.byte(2u64) != 255u8 { return 5u8 }\n")
+    bsq_main.push("    if rows[1].cols[1].kind != VAL_INT || rows[1].cols[1].int_val != 0i64 { return 6u8 }\n")
+    bsq_main.push("    if rows[2].cols[1].int_val != 1i64 || rows[3].cols[1].int_val != -42i64 || rows[4].cols[1].int_val != 1000000000000i64 { return 7u8 }\n")
+    bsq_main.push("    if rows[199].rowid != 200i64 || rows[199].cols[1].int_val != 1400i64 { return 8u8 }\n")
+    bsq_main.push("    let k: Bytes = Bytes.with_capacity(32u64); for i in 0..32u64 { k.push_byte(i.to_u8()) }\n")
+    bsq_main.push("    let nn: Bytes = Bytes.with_capacity(12u64); for _i in 0..12u64 { nn.push_byte(0u8) }\n")
+    bsq_main.push("    let conn: BsqliteConn = try { conn_open_bytes(raw.view_of(), 1048576u64, k.view_of(), nn.view_of(), 64u64)? } catch { _ => return 9u8 }\n")
+    bsq_main.push("    let r_a: i64 = try { conn_random_i64(mut conn)? } catch { _ => return 10u8 }\n")
+    bsq_main.push("    let r_b: i64 = try { conn_random_i64(mut conn)? } catch { _ => return 10u8 }\n")
+    bsq_main.push("    if r_a == r_b { return 11u8 }\n")
+    bsq_main.push("    let exp: Bytes = conn_export_bytes(conn)\n")
+    bsq_main.push("    if !std.sys.Fs.write_str(\"${dir}/out.db\", std.bytes.to_str(exp.view_of())) { return 12u8 }\n")
+    bsq_main.push("    let fts: Fts5Index = fts5_new(16u64)\n")
+    bsq_main.push("    fts5_add_doc(mut fts, 10i64, \"Ferro zero overhead compiler\")\n")
+    bsq_main.push("    fts5_add_doc(mut fts, 20i64, \"Ferro parquet writer\")\n")
+    bsq_main.push("    let cur: Fts5Cursor = fts5_search_open(fts, \"ferro comp\")\n")
+    bsq_main.push("    let (h1, d1): (bool, i64) = fts5_cursor_next(fts, mut cur)\n")
+    bsq_main.push("    let (h2, _d2): (bool, i64) = fts5_cursor_next(fts, mut cur)\n")
+    bsq_main.push("    if !h1 || d1 != 10i64 || h2 { return 13u8 }\n")
+    bsq_main.push("    0u8\n}\n")
+    let sql_main: str = "${sql_src}\npub fn main() -> u8 {\n"
+    sql_main.push("    let q: str = \"SELECT id, name FROM docs WHERE body MATCH ? AND tag != 'it''s ? not a bind' -- ? comment\\nLIMIT 10\"\n")
+    sql_main.push("    if count_bind_params(q) != 1u64 { return 1u8 }\n")
+    sql_main.push("    let st: SqlStmt = try { parse_sql_stmt(q)? } catch { _ => return 2u8 }\n")
+    sql_main.push("    if st.kind != STMT_SELECT || !(st.table_name == \"docs\") || !st.has_where || !st.has_fts_match || st.limit_val != 10i64 { return 3u8 }\n")
+    sql_main.push("    if !bind_validate(st, 1u64) || bind_validate(st, 2u64) { return 4u8 }\n")
+    sql_main.push("    0u8\n}\n")
+    let pq_main: str = "${pq_src}\npub fn main() -> u8 {\n"
+    pq_main.push("    let (w, magic): (ParquetSinkWriter, Bytes) = try { parquet_sink_init(\"val\", PQ_TYPE_INT64, 64u64, true)? } catch { _ => return 1u8 }\n")
+    pq_main.push("    let out: Bytes = Bytes.new()\n")
+    pq_main.push("    for i in 0..magic.len() { out.push_byte(magic.byte(i)) }\n")
+    pq_main.push("    let vals: Vec<i64> = [0i64, 1i64, -1i64, 42i64, -999999i64, 1000000000000i64, 7i64, 8i64, 9i64, 10i64, 11i64, 12i64]\n")
+    pq_main.push("    for vi in 0..vals.len() {\n")
+    pq_main.push("        let c: Bytes = try { parquet_sink_write_i64(mut w, vals[vi])? } catch { _ => return 2u8 }\n")
+    pq_main.push("        for j in 0..c.len() { out.push_byte(c.byte(j)) }\n")
+    pq_main.push("    }\n")
+    pq_main.push("    let fin: Bytes = try { parquet_sink_finish(mut w)? } catch { _ => return 3u8 }\n")
+    pq_main.push("    for j in 0..fin.len() { out.push_byte(fin.byte(j)) }\n")
+    pq_main.push("    let fm: ParquetFileMeta = try { parse_parquet_footer(out.view_of())? } catch { _ => return 4u8 }\n")
+    pq_main.push("    if fm.num_rows != 12i64 || fm.codec != PQ_CODEC_GZIP { return 5u8 }\n")
+    pq_main.push("    if !std.sys.Fs.write_str(\"${dir}/out.parquet\", std.bytes.to_str(out.view_of())) { return 6u8 }\n")
+    pq_main.push("    0u8\n}\n")
+    let wb: bool = std.sys.Fs.write_str("${dir}/bsq.ferro", bsq_main)
+    let ws: bool = std.sys.Fs.write_str("${dir}/sql.ferro", sql_main)
+    let wp: bool = std.sys.Fs.write_str("${dir}/pq.ferro", pq_main)
+    let bb: i32 = if gen_rc == 0i32 && wb { std.sys.Process.exec_sh("'${bin}' build '${dir}/bsq.ferro' -o '${dir}/bsq' >/dev/null 2>&1") } else { 1i32 }
+    let bs: i32 = if ws { std.sys.Process.exec_sh("'${bin}' build '${dir}/sql.ferro' -o '${dir}/sql' >/dev/null 2>&1") } else { 1i32 }
+    let bp: i32 = if wp { std.sys.Process.exec_sh("'${bin}' build '${dir}/pq.ferro' -o '${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let rb: i32 = if bb == 0i32 { std.sys.Process.exec_sh("'${dir}/bsq' >/dev/null 2>&1") } else { 1i32 }
+    let rs: i32 = if bs == 0i32 { std.sys.Process.exec_sh("'${dir}/sql' >/dev/null 2>&1") } else { 1i32 }
+    let rp: i32 = if bp == 0i32 { std.sys.Process.exec_sh("'${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let ver_rc: i32 = if w_v && rb == 0i32 && rs == 0i32 && rp == 0i32 { std.sys.Process.exec_sh("python3 '${dir}/ver.py' '${dir}'") } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w_g && w_v && gen_rc == 0i32 && wb && ws && wp && bb == 0i32 && bs == 0i32 && bp == 0i32 && rb == 0i32 && rs == 0i32 && rp == 0i32 && ver_rc == 0i32
+}
+
+test "c26_04_grpc_huffman_zstd_and_xz_lzma_interop" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c26_gx_XXXXXX").trim()
+    assert dir.len() > 0u64
+    let gen_py: str = "import subprocess, sys, zlib\n"
+    gen_py.push("d = sys.argv[1]\n")
+    gen_py.push("raw = (b'Ferro gRPC Huffman + Zstd + XZ interop payload! ' * 80) + bytes([(i * 37) & 255 for i in range(512)])\n")
+    gen_py.push("open(d + '/raw.bin', 'wb').write(raw)\n")
+    gen_py.push("for lvl in (1, 6, 9):\n")
+    gen_py.push("  open(d + f'/z{lvl}.zl', 'wb').write(zlib.compress(raw, level=lvl))\n")
+    gen_py.push("for lvl in (1, 3, 9):\n")
+    gen_py.push("  subprocess.run(['zstd', f'-{lvl}', '-q', '-f', d + '/raw.bin', '-o', d + f'/s{lvl}.zst'], check=True)\n")
+    let w_g: bool = std.sys.Fs.write_str("${dir}/gen.py", gen_py)
+    let gen_rc: i32 = if w_g { std.sys.Process.exec_sh("python3 '${dir}/gen.py' '${dir}'") } else { 1i32 }
+    let gr_src: str = std.sys.Fs.read_str("pkg/grpc/lib.ferro")
+    let xz_src: str = std.sys.Fs.read_str("pkg/xz/lib.ferro")
+    let gr_main: str = "${gr_src}\npriv fn wrap_g(p: [u8]) -> Bytes {\n"
+    gr_main.push("    let f: Bytes = Bytes.with_capacity(5u64 + p.len())\n")
+    gr_main.push("    f.push_byte(1u8)\n")
+    gr_main.push("    f.push_byte(((p.len() >> 24u64) & 255u64).to_u8())\n")
+    gr_main.push("    f.push_byte(((p.len() >> 16u64) & 255u64).to_u8())\n")
+    gr_main.push("    f.push_byte(((p.len() >> 8u64) & 255u64).to_u8())\n")
+    gr_main.push("    f.push_byte((p.len() & 255u64).to_u8())\n")
+    gr_main.push("    for i in 0..p.len() { f.push_byte(p[i]) }\n")
+    gr_main.push("    f\n}\n")
+    gr_main.push("pub fn main() -> u8 {\n")
+    gr_main.push("    let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"${dir}/raw.bin\"))\n")
+    gr_main.push("    let znames: Vec<str> = [\"z1.zl\", \"z6.zl\", \"z9.zl\"]\n")
+    gr_main.push("    for zi in 0..znames.len() {\n")
+    gr_main.push("        let zp: str = \"${dir}/\"\n")
+    gr_main.push("        zp.push(znames[zi])\n")
+    gr_main.push("        let c: Bytes = std.bytes.from_str(std.sys.Fs.read_str(zp))\n")
+    gr_main.push("        let fr: Bytes = wrap_g(c.view_of())\n")
+    gr_main.push("        let dec: Bytes = try { decode_frame_codec(fr.view_of(), CODEC_DEFLATE, 65536u64, 64u64)? } catch { _ => return 1u8 }\n")
+    gr_main.push("        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 2u8 }\n")
+    gr_main.push("    }\n")
+    gr_main.push("    let snames: Vec<str> = [\"s1.zst\", \"s3.zst\", \"s9.zst\"]\n")
+    gr_main.push("    for si in 0..snames.len() {\n")
+    gr_main.push("        let sp: str = \"${dir}/\"\n")
+    gr_main.push("        sp.push(snames[si])\n")
+    gr_main.push("        let c: Bytes = std.bytes.from_str(std.sys.Fs.read_str(sp))\n")
+    gr_main.push("        let fr: Bytes = wrap_g(c.view_of())\n")
+    gr_main.push("        let dec: Bytes = try { decode_frame_codec(fr.view_of(), CODEC_ZSTD, 65536u64, 64u64)? } catch { _ => return 3u8 }\n")
+    gr_main.push("        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 4u8 }\n")
+    gr_main.push("    }\n")
+    gr_main.push("    let ds: Vec<Bytes> = Vec.new<Bytes>()\n")
+    gr_main.push("    ds.push(std.bytes.from_str(\"any1\"))\n")
+    gr_main.push("    ds.push(std.bytes.from_str(\"any2\"))\n")
+    gr_main.push("    let enc: Bytes = try { encode_status_details_all(StatusDetailsAll { code: STATUS_INVALID_ARGUMENT, message: \"bad\", details: ds })? } catch { _ => return 5u8 }\n")
+    gr_main.push("    enc.push_byte(0x28u8); enc.push_byte(0x96u8); enc.push_byte(0x01u8)\n")
+    gr_main.push("    let dec_s: StatusDetailsAll = try { decode_status_details_all(enc.view_of())? } catch { _ => return 6u8 }\n")
+    gr_main.push("    if dec_s.code != STATUS_INVALID_ARGUMENT || dec_s.details.len() != 2u64 { return 7u8 }\n")
+    gr_main.push("    if grpc_validate_content_type(\"application/grpc+proto\") != CT_GRPC_PROTO { return 8u8 }\n")
+    gr_main.push("    if grpc_negotiate_encoding(CODEC_ZSTD, \"identity, zstd\") != CODEC_ZSTD { return 9u8 }\n")
+    gr_main.push("    if grpc_status_from_http(503u16) != STATUS_UNAVAILABLE { return 10u8 }\n")
+    gr_main.push("    if grpc_build_http_headers(CODEC_ZSTD, false).len() != 4u64 { return 11u8 }\n")
+    gr_main.push("    0u8\n}\n")
+    let xz_main: str = "${xz_src}\npub fn main() -> u8 {\n"
+    xz_main.push("    let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"${dir}/raw.bin\"))\n")
+    xz_main.push("    let c_ref: u64 = crc64_ecma(raw.view_of())\n")
+    xz_main.push("    if crc64_fast(raw.view_of(), false) != c_ref || crc64_fast(raw.view_of(), true) != c_ref { return 1u8 }\n")
+    xz_main.push("    let xzb: Bytes = xz_encode_uncompressed_stream(raw.view_of())\n")
+    xz_main.push("    if !xz_verify_stream(xzb.view_of()) { return 2u8 }\n")
+    xz_main.push("    if !std.sys.Fs.write_str(\"${dir}/out.xz\", std.bytes.to_str(xzb.view_of())) { return 3u8 }\n")
+    xz_main.push("    0u8\n}\n")
+    let wg: bool = std.sys.Fs.write_str("${dir}/gr2.ferro", gr_main)
+    let wx: bool = std.sys.Fs.write_str("${dir}/xz.ferro", xz_main)
+    let bg: i32 = if gen_rc == 0i32 && wg { std.sys.Process.exec_sh("'${bin}' build '${dir}/gr2.ferro' -o '${dir}/gr2' >/dev/null 2>&1") } else { 1i32 }
+    let bx: i32 = if gen_rc == 0i32 && wx { std.sys.Process.exec_sh("'${bin}' build '${dir}/xz.ferro' -o '${dir}/xz' >/dev/null 2>&1") } else { 1i32 }
+    let rg: i32 = if bg == 0i32 { std.sys.Process.exec_sh("'${dir}/gr2' >/dev/null 2>&1") } else { 1i32 }
+    let rx: i32 = if bx == 0i32 { std.sys.Process.exec_sh("'${dir}/xz' >/dev/null 2>&1") } else { 1i32 }
+    let lz_rc: i32 = if rg == 0i32 && rx == 0i32 {
+        std.sys.Process.exec_sh("python3 -c 'import lzma; d=\"${dir}\"; assert lzma.decompress(open(d+\"/out.xz\",\"rb\").read()) == open(d+\"/raw.bin\",\"rb\").read()'")
+    } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert w_g && gen_rc == 0i32 && wg && wx && bg == 0i32 && bx == 0i32 && rg == 0i32 && rx == 0i32 && lz_rc == 0i32
+}

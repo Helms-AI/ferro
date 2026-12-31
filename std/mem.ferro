@@ -54,6 +54,54 @@ pub fn zero_bytes(mut buf: [u8]) {
     for i in 0..buf.len() { buf[i] = 0u8 }
 }
 
+// Runtime-flagged single-owner cell helper (Wave 1a; compiler-enforced linear std.Box tracked in Wave 1b).
+pub struct EmptyBox {}
+
+pub struct BoxCell<T> {
+    priv value: T,
+    priv alive: bool,
+}
+
+pub fn box_new<T>(v: T) -> BoxCell<T> {
+    BoxCell { value: v, alive: true }
+}
+
+pub fn box_is_empty<T>(b: BoxCell<T>) -> bool {
+    !b.alive
+}
+
+pub fn box_view<T>(b: BoxCell<T>) -> T fails { EmptyBox } {
+    if !b.alive { fail EmptyBox {} }
+    b.value
+}
+
+pub fn box_into_inner<T>(mut b: BoxCell<T>) -> T fails { EmptyBox } {
+    if !b.alive { fail EmptyBox {} }
+    b.alive = false
+    b.value
+}
+
+// Repeat-fill constructors requiring explicit clone/copy semantics.
+pub fn repeat_fill_u64(val: u64, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < count {
+        out.push(val)
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn repeat_fill_str_clone(val: str, count: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < count {
+        out.push(val.clone())
+        i = i + 1u64
+    }
+    out
+}
+
 test "mem_layout_swap_and_slab_classes" {
     assert align_up(17, 8) == 24 && align_down(23, 8) == 16 && padding_for(9, 8) == 7
     let l0: Layout = Layout { size: 1, align: 1 }
@@ -64,4 +112,32 @@ test "mem_layout_swap_and_slab_classes" {
     swap_u64(mut a, mut b)
     assert a == 22 && b == 11 && replace_u64(mut a, 99) == 22 && take_u64(mut a) == 99 && a == 0
     assert slab_class_index(8) == 0 && slab_class_index(64) == 2 && slab_class_index(4096) == 8
+}
+
+test "mem_linear_box_into_inner_and_repeat_fill" {
+    let b: BoxCell<u64> = box_new<u64>(42u64)
+    assert !box_is_empty<u64>(b)
+    let v1: u64 = try { box_view<u64>(b)? } catch { _ => 0u64 }
+    assert v1 == 42u64 && !box_is_empty<u64>(b)
+    let taken: u64 = try { box_into_inner<u64>(mut b)? } catch { _ => 0u64 }
+    assert taken == 42u64 && box_is_empty<u64>(b)
+    let second_failed: bool = false
+    let _v2: u64 = try { box_view<u64>(b)? } catch { _ => { second_failed = true; 0u64 } }
+    assert second_failed
+    let double_take_failed: bool = false
+    let _t2: u64 = try { box_into_inner<u64>(mut b)? } catch { _ => { double_take_failed = true; 0u64 } }
+    assert double_take_failed
+    let nums: Vec<u64> = repeat_fill_u64(7u64, 4u64)
+    assert nums.len() == 4u64 && nums[0u64] == 7u64 && nums[3u64] == 7u64
+    let strs: Vec<str> = repeat_fill_str_clone("ferro", 3u64)
+    assert strs.len() == 3u64 && strs[0u64] == "ferro" && strs[2u64] == "ferro"
+}
+
+test "mem_compiler_linear_box" {
+    let b1: Box<u64> = Box.new<u64>(77u64)
+    assert b1.get() == 77u64
+    let v: u64 = b1.into_inner()
+    assert v == 77u64
+    let b2: Box<u64> = Box.new<u64>(99u64)
+    b2.drop()
 }
