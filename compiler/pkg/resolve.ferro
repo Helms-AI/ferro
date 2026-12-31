@@ -101,12 +101,196 @@ pub fn load_workspace_members(ws_root: str) -> Vec<LocalMember> {
     out
 }
 
+priv fn strs_equal_vec(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if !(a[i] == b[i]) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn merge_grant_into(mut out: Vec<Grant>, g: Grant) {
+    let i: u64 = 0u64
+    while i < out.len() {
+        let ex: Grant = out[i]
+        if ex.src_kind == g.src_kind && ex.url == g.url && ex.path == g.path && strs_equal_vec(ex.via, g.via) {
+            ex.caps_mask = ex.caps_mask | g.caps_mask
+            ex.allow_ffi = ex.allow_ffi || g.allow_ffi
+            ex.allow_callbacks = merge_cb_lists(ex.allow_callbacks, g.allow_callbacks)
+            out[i] = ex
+            return
+        }
+        i = i + 1u64
+    }
+    out.push(g)
+}
+
+priv fn dep_same_source(a: DepSpec, b: DepSpec) -> bool {
+    if a.src_kind != b.src_kind { return false }
+    if !(a.url == b.url) || !(a.path == b.path) { return false }
+    if !(a.tag == b.tag) || !(a.branch == b.branch) || !(a.rev == b.rev) { return false }
+    if a.hash.len() > 0u64 && b.hash.len() > 0u64 && !(a.hash == b.hash) { return false }
+    true
+}
+
+priv fn merge_dep_fields(mut ex: DepSpec, d: DepSpec) {
+    ex.caps_mask = ex.caps_mask | d.caps_mask
+    ex.allow_ffi = ex.allow_ffi || d.allow_ffi
+    ex.allow_callbacks = merge_cb_lists(ex.allow_callbacks, d.allow_callbacks)
+    if ex.hash.len() == 0u64 { ex.hash = d.hash }
+    if ex.version.len() == 0u64 { ex.version = d.version }
+}
+
+priv fn merge_dep_into(mut out: Vec<DepSpec>, d: DepSpec, member_name: str, mut err: str) {
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].name == d.name {
+            let ex: DepSpec = out[i]
+            if !dep_same_source(ex, d) {
+                err = "conflicting dependency '${d.name}' across workspace members (including '${member_name}')"
+                return
+            }
+            merge_dep_fields(mut ex, d)
+            out[i] = ex
+            return
+        }
+        i = i + 1u64
+    }
+    out.push(d)
+}
+
+priv fn take_dep_by_name(mut xs: Vec<DepSpec>, name: str) -> (bool, DepSpec) {
+    let kept: Vec<DepSpec> = Vec.new<DepSpec>()
+    let found: bool = false
+    let taken: DepSpec = dep_empty("")
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if !found && xs[i].name == name {
+            found = true
+            taken = xs[i]
+        } else {
+            kept.push(xs[i])
+        }
+        i = i + 1u64
+    }
+    if found { xs = kept }
+    (found, taken)
+}
+
+pub fn synthesize_workspace_root_pkg(ws_root: str, mut err: str) -> PackageManifest {
+    let root: PackageManifest = pkg_manifest_empty()
+    let wf: str = p_path_join(ws_root, "workspace.ferro")
+    if !std.sys.Fs.exists(wf) { wf = p_path_join(ws_root, "workspace.blood") }
+    if !std.sys.Fs.exists(wf) {
+        err = "no package.ferro or workspace.ferro found in ${ws_root}"
+        return root
+    }
+    let wsr: ParseWsResult = parse_workspace_manifest(std.sys.Fs.read_str(wf))
+    if !wsr.ok {
+        err = "${wf}: ${wsr.err}"
+        return root
+    }
+    let base_name: str = p_path_basename(ws_root)
+    root.name = if base_name.len() > 0u64 { base_name } else { "workspace" }
+    let members: Vec<LocalMember> = load_workspace_members(ws_root)
+    let internal_names: Vec<str> = Vec.new<str>()
+    let mi: u64 = 0u64
+    while mi < members.len() {
+        internal_names.push(members[mi].name)
+        mi = mi + 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < wsr.ws.grants.len() {
+        merge_grant_into(mut root.grants, wsr.ws.grants[wi])
+        wi = wi + 1u64
+    }
+    let caps_union: u32 = 0u32
+    let any_uncapped: bool = false
+    let test_caps_union: u32 = 0u32
+    let any_test_uncapped: bool = false
+    mi = 0u64
+    while mi < members.len() {
+        let m: LocalMember = members[mi]
+        if m.manifest.has_caps { caps_union = caps_union | m.manifest.caps_mask }
+        else { any_uncapped = true }
+        if m.manifest.has_test_caps { test_caps_union = test_caps_union | m.manifest.test_caps_mask }
+        else { any_test_uncapped = true }
+        if m.manifest.has_ffi { root.has_ffi = true }
+
+        let di: u64 = 0u64
+        while di < m.manifest.deps.len() {
+            let d: DepSpec = m.manifest.deps[di]
+            if !p_vec_contains(internal_names, d.name) && !dep_is_builtin_std(d) && dep_is_external(d) {
+                let (was_test, prev_td) = take_dep_by_name(mut root.test_deps, d.name)
+                if was_test {
+                    if !dep_same_source(prev_td, d) {
+                        err = "conflicting dependency '${d.name}' across workspace members (including '${m.name}')"
+                        return pkg_manifest_empty()
+                    }
+                    merge_dep_fields(mut d, prev_td)
+                }
+                merge_dep_into(mut root.deps, d, m.name, mut err)
+                if err.len() > 0u64 { return pkg_manifest_empty() }
+            }
+            di = di + 1u64
+        }
+        let ti: u64 = 0u64
+        while ti < m.manifest.test_deps.len() {
+            let td: DepSpec = m.manifest.test_deps[ti]
+            if !p_vec_contains(internal_names, td.name) && !dep_is_builtin_std(td) && dep_is_external(td) {
+                if find_dep_spec(root.deps, td.name) >= 0i64 {
+                    merge_dep_into(mut root.deps, td, m.name, mut err)
+                } else {
+                    merge_dep_into(mut root.test_deps, td, m.name, mut err)
+                }
+                if err.len() > 0u64 { return pkg_manifest_empty() }
+            }
+            ti = ti + 1u64
+        }
+        let gi: u64 = 0u64
+        while gi < m.manifest.grants.len() {
+            merge_grant_into(mut root.grants, m.manifest.grants[gi])
+            gi = gi + 1u64
+        }
+        mi = mi + 1u64
+    }
+    if members.len() > 0u64 && !any_uncapped {
+        root.has_caps = true
+        root.caps_mask = caps_union
+    } else if any_uncapped {
+        root.has_caps = false
+        root.caps_mask = CAP_ALL_LOCAL
+    }
+    if members.len() > 0u64 && !any_test_uncapped {
+        root.has_test_caps = true
+        root.test_caps_mask = test_caps_union
+    }
+    root
+}
+
 pub fn load_root_grants(ws_root: str, root_pkg: PackageManifest) -> Vec<Grant> {
     let wf: str = p_path_join(ws_root, "workspace.ferro")
     if !std.sys.Fs.exists(wf) { wf = p_path_join(ws_root, "workspace.blood") }
     if std.sys.Fs.exists(wf) {
         let wsr: ParseWsResult = parse_workspace_manifest(std.sys.Fs.read_str(wf))
-        if wsr.ok && wsr.ws.grants.len() > 0u64 { return wsr.ws.grants }
+        if wsr.ok && wsr.ws.grants.len() > 0u64 {
+            let has_root_pf: bool = std.sys.Fs.exists(p_path_join(ws_root, "package.ferro")) || std.sys.Fs.exists(p_path_join(ws_root, "package.blood"))
+            if has_root_pf { return wsr.ws.grants }
+            let merged: Vec<Grant> = Vec.new<Grant>()
+            let wi: u64 = 0u64
+            while wi < wsr.ws.grants.len() {
+                merge_grant_into(mut merged, wsr.ws.grants[wi])
+                wi = wi + 1u64
+            }
+            let ri: u64 = 0u64
+            while ri < root_pkg.grants.len() {
+                merge_grant_into(mut merged, root_pkg.grants[ri])
+                ri = ri + 1u64
+            }
+            return merged
+        }
     }
     root_pkg.grants
 }

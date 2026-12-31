@@ -480,6 +480,12 @@ pub fn load_dir_blood_files_into(mut out: str, mut files: Vec<SourceFile>, dir: 
 }
 
 priv fn ws_pattern_matches(pattern: str, prefix: str) -> bool {
+    if pattern == "**" {
+        return prefix.len() > 0u64
+    }
+    if pattern == "*" {
+        return prefix.len() > 0u64 && !str_contains(prefix, "/")
+    }
     if str_ends_with(pattern, "/**") {
         let b: str = str_slice(pattern, 0u64, pattern.len() - 3u64)
         return b.len() == 0u64 || str_starts_with(prefix, "${b}/")
@@ -490,6 +496,132 @@ priv fn ws_pattern_matches(pattern: str, prefix: str) -> bool {
         return !str_contains(str_slice(prefix, b.len() + 1u64, prefix.len()), "/")
     }
     prefix == pattern
+}
+
+priv fn extract_ws_members_block(wtxt: str) -> str {
+    let n: u64 = wtxt.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = wtxt.byte(i)
+        if b == 47u8 && i + 1u64 < n && wtxt.byte(i + 1u64) == 47u8 {
+            while i < n && wtxt.byte(i) != 10u8 { i = i + 1u64 }
+            continue
+        }
+        if b == 34u8 {
+            i = i + 1u64
+            while i < n && wtxt.byte(i) != 34u8 {
+                if wtxt.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+            }
+            if i < n { i = i + 1u64 }
+            continue
+        }
+        if i + 7u64 < n && wtxt.byte(i) == 109u8 && str_starts_with(str_slice(wtxt, i, i + 7u64), "members") {
+            let p: u64 = i + 7u64
+            while p < n && (wtxt.byte(p) == 32u8 || wtxt.byte(p) == 9u8) { p = p + 1u64 }
+            if p < n && wtxt.byte(p) == 58u8 {
+                p = p + 1u64
+                while p < n && (wtxt.byte(p) == 32u8 || wtxt.byte(p) == 9u8 || wtxt.byte(p) == 10u8 || wtxt.byte(p) == 13u8) { p = p + 1u64 }
+                if p < n && wtxt.byte(p) == 91u8 {
+                    let s: u64 = p
+                    let depth: u64 = 1u64
+                    p = p + 1u64
+                    while p < n && depth > 0u64 {
+                        let ch: u8 = wtxt.byte(p)
+                        if ch == 34u8 {
+                            p = p + 1u64
+                            while p < n && wtxt.byte(p) != 34u8 {
+                                if wtxt.byte(p) == 92u8 && p + 1u64 < n { p = p + 2u64 } else { p = p + 1u64 }
+                            }
+                            if p < n { p = p + 1u64 }
+                        } else if ch == 91u8 { depth = depth + 1u64; p = p + 1u64 }
+                        else if ch == 93u8 { depth = depth - 1u64; p = p + 1u64 }
+                        else { p = p + 1u64 }
+                    }
+                    return str_slice(wtxt, s, p)
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+priv fn collect_ws_dirs_rec(ws_root: str, prefix: str, pattern: str, mut dirs: Vec<str>, depth: u64) {
+    if depth > 8u64 { return }
+    let cur: str = if prefix.len() == 0u64 { ws_root } else { path_join(ws_root, prefix) }
+    if !std.sys.Fs.is_dir(cur) { return }
+    if prefix.len() > 0u64 && ws_pattern_matches(pattern, prefix) {
+        let mp: str = path_join(cur, "package.ferro")
+        if !std.sys.Fs.exists(mp) { mp = path_join(cur, "package.blood") }
+        if std.sys.Fs.exists(mp) {
+            let dup: bool = false
+            let di: u64 = 0u64
+            while di < dirs.len() {
+                if dirs[di] == cur { dup = true; break }
+                di = di + 1u64
+            }
+            if !dup { dirs.push(cur) }
+        }
+    }
+    let listing: str = std.sys.Fs.list_dir(cur)
+    let i: u64 = 0u64
+    let n: u64 = listing.len()
+    while i < n {
+        let end: u64 = i
+        while end < n && listing.byte(end) != 10u8 { end = end + 1u64 }
+        let nm: str = str_slice(listing, i, end)
+        if nm.len() > 0u64 && nm.byte(0u64) != 46u8 && !(nm == "target") && !(nm == "node_modules") {
+            let full: str = path_join(cur, nm)
+            if std.sys.Fs.is_dir(full) {
+                let rel: str = if prefix.len() == 0u64 { nm } else { "${prefix}/${nm}" }
+                collect_ws_dirs_rec(ws_root, rel, pattern, mut dirs, depth + 1u64)
+            }
+        }
+        i = if end < n { end + 1u64 } else { n }
+    }
+}
+
+priv fn collect_ws_member_dirs(ws_root: str, wtxt: str, mut dirs: Vec<str>) {
+    let mblk: str = extract_ws_members_block(wtxt)
+    let i: u64 = 0u64
+    let n: u64 = mblk.len()
+    while i < n {
+        if mblk.byte(i) == 34u8 {
+            let s: u64 = i + 1u64
+            let e: u64 = s
+            while e < n && mblk.byte(e) != 34u8 { e = e + 1u64 }
+            let m: str = str_slice(mblk, s, e)
+            if m.len() > 0u64 {
+                if str_ends_with(m, "/**") {
+                    let b: str = str_slice(m, 0u64, m.len() - 3u64)
+                    collect_ws_dirs_rec(ws_root, b, m, mut dirs, 0u64)
+                } else if m == "**" || m == "*" {
+                    collect_ws_dirs_rec(ws_root, "", m, mut dirs, 0u64)
+                } else if str_ends_with(m, "/*") {
+                    let b: str = str_slice(m, 0u64, m.len() - 2u64)
+                    collect_ws_dirs_rec(ws_root, b, m, mut dirs, 0u64)
+                } else {
+                    let mp: str = path_join(ws_root, m)
+                    if std.sys.Fs.is_dir(mp) {
+                        let pf: str = path_join(mp, "package.ferro")
+                        if !std.sys.Fs.exists(pf) { pf = path_join(mp, "package.blood") }
+                        if std.sys.Fs.exists(pf) {
+                            let dup: bool = false
+                            let di: u64 = 0u64
+                            while di < dirs.len() {
+                                if dirs[di] == mp { dup = true; break }
+                                di = di + 1u64
+                            }
+                            if !dup { dirs.push(mp) }
+                        }
+                    }
+                }
+            }
+            i = e + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
 }
 
 priv fn is_ws_member_dir(ws_root: str, pkg_dir: str, wtxt: str) -> bool {
@@ -576,8 +708,17 @@ priv fn find_ws_member_dir(ws_root: str, prefix: str, pattern: str, want_name: s
     ""
 }
 
+priv fn abs_path_from_cwd(p: str) -> str {
+    if p.len() == 0u64 || p == "." { return std.sys.Env.cwd() }
+    if p.byte(0u64) == 47u8 { return p }
+    let rel: str = p
+    while str_starts_with(rel, "./") { rel = str_slice(rel, 2u64, rel.len()) }
+    if rel.len() == 0u64 || rel == "." { return std.sys.Env.cwd() }
+    path_join(std.sys.Env.cwd(), rel)
+}
+
 priv fn find_ws_root_above(dir: str) -> str {
-    let cur: str = dir
+    let cur: str = abs_path_from_cwd(dir)
     let d: u64 = 0u64
     while d < 12u64 {
         if std.sys.Fs.exists(path_join(cur, "workspace.ferro")) || std.sys.Fs.exists(path_join(cur, "workspace.blood")) { return cur }
@@ -606,9 +747,11 @@ priv fn resolve_locked_dep_dir(ws_root: str, dname: str, mut allow_ffi: bool, mu
 pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir: str, pkg_txt: str, ws_root: str, mut cap_scopes: Vec<PkgCapScope>, is_root: bool, mut seen_dirs: Vec<str>, mut pkg_err: str) -> u64 {
     let loaded: u64 = 0u64
     let root: str = find_repo_root()
+    let abs_pkg: str = abs_path_from_cwd(pkg_dir)
     let eff_ws: str = ws_root
-    if eff_ws.len() == 0u64 { eff_ws = find_ws_root_above(pkg_dir) }
-    if eff_ws.len() == 0u64 { eff_ws = pkg_dir }
+    if eff_ws.len() == 0u64 { eff_ws = find_ws_root_above(abs_pkg) }
+    else { eff_ws = abs_path_from_cwd(eff_ws) }
+    if eff_ws.len() == 0u64 { eff_ws = abs_pkg }
     let root_has_caps: bool = false
     let root_caps: u32 = parse_manifest_caps_field(pkg_txt, "caps", mut root_has_caps)
     let i: u64 = 0u64
@@ -675,7 +818,7 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
                         if !std.sys.Fs.exists(wf) { wf = path_join(eff_ws, "workspace.blood") }
                         if std.sys.Fs.exists(wf) {
                             let wtxt: str = std.sys.Fs.read_str(wf)
-                            if is_ws_member_dir(eff_ws, pkg_dir, wtxt) {
+                            if is_ws_member_dir(eff_ws, abs_pkg, wtxt) {
                                 let wi: u64 = 0u64
                                 while wi < wtxt.len() && pdir.len() == 0u64 {
                                     if wtxt.byte(wi) == 34u8 {
@@ -769,25 +912,37 @@ pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, 
     if !std.sys.Fs.exists(ws_file) { ws_file = path_join(target, "workspace.blood") }
     if std.sys.Fs.exists(ws_file) {
         let wtxt: str = std.sys.Fs.read_str(ws_file)
+        let mdirs: Vec<str> = Vec.new()
+        collect_ws_member_dirs(target, wtxt, mut mdirs)
+        let seen_dirs: Vec<str> = Vec.new()
+        let si: u64 = 0u64
+        while si < mdirs.len() {
+            seen_dirs.push(mdirs[si])
+            si = si + 1u64
+        }
         let cnt: u64 = 0u64
-        let i: u64 = 0u64
-        let n: u64 = wtxt.len()
-        while i < n {
-            if wtxt.byte(i) == 34u8 {
-                let s: u64 = i + 1u64
-                let e: u64 = s
-                while e < n && wtxt.byte(e) != 34u8 { e = e + 1u64 }
-                let m: str = str_slice(wtxt, s, e)
-                if m.len() > 0u64 && !str_contains(m, "*") {
-                    let mp: str = path_join(target, m)
-                    if std.sys.Fs.exists(mp) {
-                        cnt = cnt + load_blood_project_mapped_caps(mut out, mut files, mut cap_scopes, mp, include_tests, mut pkg_err)
-                    }
+        let mi: u64 = 0u64
+        while mi < mdirs.len() {
+            let mp: str = mdirs[mi]
+            let pf: str = path_join(mp, "package.ferro")
+            if !std.sys.Fs.exists(pf) { pf = path_join(mp, "package.blood") }
+            if std.sys.Fs.exists(pf) {
+                let ptxt: str = std.sys.Fs.read_str(pf)
+                let pname: str = extract_manifest_field_str(ptxt, "name")
+                let sdir: str = extract_manifest_field_str(ptxt, "src")
+                let src_path: str = if sdir.len() > 0u64 { path_join(mp, sdir) } else { mp }
+                cnt = cnt + load_package_deps_into(mut out, mut files, mp, ptxt, target, mut cap_scopes, true, mut seen_dirs, mut pkg_err)
+                if pkg_err.len() > 0u64 { return cnt }
+                let s0: u32 = out.len().to_u32()
+                cnt = cnt + load_dir_blood_files_into(mut out, mut files, src_path, include_tests)
+                let e0: u32 = out.len().to_u32()
+                let has_c: bool = false
+                let cm: u32 = parse_manifest_caps_field(ptxt, "caps", mut has_c)
+                if has_c {
+                    cap_scopes.push(PkgCapScope { start: s0, end: e0, pkg_name: pname, has_cap_limit: true, cap_mask: cm, allow_ffi: true, is_external: false })
                 }
-                i = e + 1u64
-            } else {
-                i = i + 1u64
             }
+            mi = mi + 1u64
         }
         if cnt > 0u64 { return cnt }
     }

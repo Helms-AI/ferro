@@ -145,3 +145,43 @@ test "pkg_posix_lstat_flock_and_execve" {
     assert er.ok && p_trim(bytes_to_str_raw(er.stdout_bytes)) == "$(echo BAD);true"
     sys_remove_tree(dir)
 }
+
+test "pkg_workspace_root_synthesis" {
+    let dir: str = "/tmp/ferro_pkg_ws_root_synth_test"
+    sys_remove_tree(dir)
+    assert sys_mkdir_all(p_path_join(dir, "pkg/alpha"), 448u32)
+    assert sys_mkdir_all(p_path_join(dir, "pkg/beta"), 448u32)
+    assert sys_write_atomic_str(p_path_join(dir, "workspace.ferro"), "Workspace {\n  members: [\"pkg/*\"]\n  grants: [\n    Grant { via: [\"ext1\", \"sub_ws\"], source: .Git { url: \"https://github.com/org/ext.git\", path: \"pkg/sub_ws\" }, caps: [.Clock] }\n  ]\n}\n", 420u32)
+    assert sys_write_atomic_str(p_path_join(dir, "pkg/alpha/package.ferro"), "Package {\n  name: \"alpha\"\n  caps: [.Fs]\n  deps: [\n    Dep { name: \"beta\" }\n    Dep { name: \"ext1\", source: .Git { url: \"https://github.com/org/ext.git\", tag: \"v1.0.0\", path: \"pkg/ext1\" }, caps: [.Net] }\n  ]\n  test_deps: [\n    Dep { name: \"shared\", source: .Git { url: \"https://github.com/org/shared.git\", tag: \"v1.0.0\" } }\n  ]\n  grants: [\n    Grant { via: [\"ext1\", \"sub_mem\"], source: .Git { url: \"https://github.com/org/ext.git\", path: \"pkg/sub_mem\" }, caps: [.Fs] }\n  ]\n}\n", 420u32)
+    assert sys_write_atomic_str(p_path_join(dir, "pkg/beta/package.ferro"), "Package {\n  name: \"beta\"\n  caps: [.Net]\n  deps: [\n    Dep { name: \"ext1\", source: .Git { url: \"github:org/ext@v1.0.0\", path: \"pkg/ext1\" }, caps: [.Fs] }\n    Dep { name: \"shared\", source: .Git { url: \"https://github.com/org/shared.git\", tag: \"v1.0.0\" }, caps: [.Net] }\n    Dep { name: \"helper\", source: .Ferro }\n  ]\n}\n", 420u32)
+
+    let err: str = ""
+    let root: PackageManifest = synthesize_workspace_root_pkg(dir, mut err)
+    assert err.len() == 0u64
+    assert root.has_caps && root.caps_mask == (CAP_FS | CAP_NET)
+    assert root.deps.len() == 3u64
+    assert root.test_deps.len() == 0u64
+    // Internal member `beta` must be skipped; `ext1` merged caps [.Fs, .Net]; `shared` promoted from test_deps.
+    let seen_ext1: bool = false
+    let seen_shared: bool = false
+    let seen_helper: bool = false
+    let i: u64 = 0u64
+    while i < root.deps.len() {
+        let d: DepSpec = root.deps[i]
+        assert !(d.name == "beta") && !(d.name == "alpha")
+        if d.name == "ext1" { seen_ext1 = true; assert d.caps_mask == (CAP_FS | CAP_NET) }
+        if d.name == "shared" { seen_shared = true; assert d.caps_mask == CAP_NET }
+        if d.name == "helper" { seen_helper = true; assert d.src_kind == SRC_FERRO }
+        i = i + 1u64
+    }
+    assert seen_ext1 && seen_shared && seen_helper
+    let gs: Vec<Grant> = load_root_grants(dir, root)
+    assert gs.len() == 2u64
+
+    // Conflicting versions of the same external dep across members must fail closed.
+    assert sys_write_atomic_str(p_path_join(dir, "pkg/beta/package.ferro"), "Package {\n  name: \"beta\"\n  deps: [\n    Dep { name: \"ext1\", source: .Git { url: \"https://github.com/org/ext.git\", tag: \"v2.0.0\", path: \"pkg/ext1\" } }\n  ]\n}\n", 420u32)
+    let cerr: str = ""
+    let _ = synthesize_workspace_root_pkg(dir, mut cerr)
+    assert cerr.len() > 0u64 && p_contains(cerr, "conflicting")
+    sys_remove_tree(dir)
+}

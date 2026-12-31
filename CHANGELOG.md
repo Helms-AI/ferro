@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.4.2] — 2026-12-31
+
+### Added
+
+- **Workspace-only monorepo root support (`workspace.ferro` without root `package.ferro`):**
+  - Added `synthesize_workspace_root_pkg` in `compiler/pkg/resolve.ferro` to read all workspace member manifests, skip internal workspace member names, merge external dependencies (promoting `test_deps` to `deps` when needed and failing closed on conflicting sources), union member `caps`, and union `workspace.ferro` and member `grants` while keeping `load_root_grants` semantics unchanged for root-package repositories.
+  - Enabled `ferro pkg lock`, `ferro pkg fetch` (including `--offline` and `--frozen`), `ferro pkg update`, and `ferro pkg why` from workspace-only roots against the single canonical `<ws_root>/package.lock`; kept `ferro pkg add` and `ferro pkg remove` failing closed when no root `package.ferro` exists.
+  - Updated `compiler/drive/selfhost_lex.ferro` to expand `members: [...]` globs (`*`/`**`) with a shared `seen_dirs` set when loading workspace-only roots, propagate `pkg_err`, and resolve relative member paths (e.g. `ferro build pkg/app`) against `cwd` so locked external dependencies load cleanly during `check`, `test`, and `build`.
+  - Added `pkg_workspace_root_synthesis` in `compiler/pkg/pkg_tests.ferro` and `c22_06_workspace_only_root_lock_fetch_and_check` in `tests/real_app_parity/c22_pkg_system.ferro`.
+  - Bumped version strings across `VERSION`, compiler/`ferro-pkg` banners, `ferro_version()`, plugin manifests, `README.md`, and parity tests (`c20`, `c22`) to `0.4.2`.
+
+---
+
 ## [0.4.1] — 2026-12-31
 
 ### Changed

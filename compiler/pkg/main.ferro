@@ -3,7 +3,7 @@
 namespace ferro.pkg;
 
 priv fn print_help() {
-    std.sys.Stdio.write_out("ferro-pkg 0.4.1 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
+    std.sys.Stdio.write_out("ferro-pkg 0.4.2 (Zero-Registry GitHub Package Manager for Ferro)\n\n")
     std.sys.Stdio.write_out("Usage: ferro pkg <command> [options]\n\n")
     std.sys.Stdio.write_out("Commands:\n")
     std.sys.Stdio.write_out("  add <spec> [--name N] [--test] [--path SUBDIR] [--tag T|--branch B|--rev R] [--hash H] [--caps C] [--allow-ffi] [--allow-callback ID] [--dry-run] [--offline] [--frozen]\n")
@@ -49,8 +49,11 @@ priv fn read_opt_lock(lock_path: str, mut err: str) -> (bool, str, PackageLock) 
     (true, txt, lr.lock)
 }
 
-priv fn read_root_pkg(loc: TargetLoc, mut err: str) -> PackageManifest {
+priv fn read_root_pkg(loc: TargetLoc, allow_ws_root: bool, mut err: str) -> PackageManifest {
     if loc.manifest_path.len() == 0u64 {
+        if allow_ws_root && loc.has_ws {
+            return synthesize_workspace_root_pkg(loc.ws_root, mut err)
+        }
         err = "no package.ferro found in ${loc.ws_root}"
         return pkg_manifest_empty()
     }
@@ -119,7 +122,7 @@ priv fn cmd_add(argc: u64) -> u8 {
     let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
     if !loc.ok { return fail_msg("add", loc.err, 1u8) }
     let rerr: str = ""
-    let root: PackageManifest = read_root_pkg(loc, mut rerr)
+    let root: PackageManifest = read_root_pkg(loc, false, mut rerr)
     if rerr.len() > 0u64 { return fail_msg("add", rerr, 1u8) }
     let dep: DepSpec = dep_empty("")
     dep.caps_mask = caps_mask
@@ -218,7 +221,7 @@ priv fn cmd_remove(argc: u64) -> u8 {
     let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
     if !loc.ok { return fail_msg("remove", loc.err, 1u8) }
     let rerr: str = ""
-    let root: PackageManifest = read_root_pkg(loc, mut rerr)
+    let root: PackageManifest = read_root_pkg(loc, false, mut rerr)
     if rerr.len() > 0u64 { return fail_msg("remove", rerr, 1u8) }
     if !manifest_remove_dep(mut root, name, test_only) {
         return fail_msg("remove", "dependency '${name}' not found in ${loc.manifest_path}", 1u8)
@@ -275,7 +278,7 @@ priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
     let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
     if !loc.ok { return fail_msg(cmd_name, loc.err, 1u8) }
     let rerr: str = ""
-    let root: PackageManifest = read_root_pkg(loc, mut rerr)
+    let root: PackageManifest = read_root_pkg(loc, true, mut rerr)
     if rerr.len() > 0u64 { return fail_msg(cmd_name, rerr, 1u8) }
     let cerr: str = ""
     let cache: str = pkg_cache_root(mut cerr)
@@ -315,7 +318,8 @@ priv fn cmd_lock_or_fetch(is_fetch: bool, is_update: bool, argc: u64) -> u8 {
         return fail_msg(cmd_name, "package.lock is out of date (--frozen refused to rewrite it)", 1u8)
     }
     if is_fetch && had_lock && !(next_txt == prior_txt) {
-        return fail_msg(cmd_name, "package.lock is out of date with package.ferro; run `ferro pkg lock`", 1u8)
+        let mdesc: str = if loc.manifest_path.len() == 0u64 { "workspace manifests" } else { "package.ferro" }
+        return fail_msg(cmd_name, "package.lock is out of date with ${mdesc}; run `ferro pkg lock`", 1u8)
     }
     if !dry_run && !frozen && (!is_fetch || !had_lock) {
         if !sys_write_atomic_str(loc.lock_path, next_txt, 420u32) {
@@ -332,7 +336,7 @@ priv fn cmd_why(argc: u64) -> u8 {
     let loc: TargetLoc = pkg_locate_target(std.sys.Env.cwd())
     if !loc.ok { return fail_msg("why", loc.err, 1u8) }
     let rerr: str = ""
-    let root: PackageManifest = read_root_pkg(loc, mut rerr)
+    let root: PackageManifest = read_root_pkg(loc, true, mut rerr)
     if rerr.len() > 0u64 { return fail_msg("why", rerr, 1u8) }
     let (_, _, lock) = read_opt_lock(loc.lock_path, mut rerr)
     if rerr.len() > 0u64 { return fail_msg("why", rerr, 1u8) }
@@ -397,7 +401,7 @@ pub fn main() -> u8 {
     if argc < 2u64 { print_help(); return 0u8 }
     let cmd: str = std.sys.Env.raw_arg(1u64)
     if cmd == "--help" || cmd == "-h" || cmd == "help" { print_help(); return 0u8 }
-    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.4.1\n"); return 0u8 }
+    if cmd == "--version" || cmd == "-V" { std.sys.Stdio.write_out("ferro-pkg 0.4.2\n"); return 0u8 }
     if cmd == "add" { return cmd_add(argc) }
     if cmd == "remove" { return cmd_remove(argc) }
     if cmd == "update" { return cmd_lock_or_fetch(false, true, argc) }
