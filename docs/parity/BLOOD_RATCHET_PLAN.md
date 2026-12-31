@@ -1,8 +1,8 @@
-# Blood → Ferro Upstream Parity Ratchet Plan (Wave 1a Progress)
+# Blood → Ferro Upstream Parity Ratchet Plan (Wave 2 Verified)
 
-> **Ratchet Score:** **18.4%** verified baseline floor (**7 / 38** in-scope items `parity_verified` or `ferro_superset`; **4** `partial` in Wave 1a; **27** `missing`; **4** `explicitly_excluded`)
-> **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)  
-> **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`432 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
+> **Ratchet Score:** **23.7%** verified baseline floor (**9 / 38** in-scope items `parity_verified` or `ferro_superset`; **5** `partial` across Wave 1a & Wave 2 Zstd wire format; **24** `missing`; **4** `explicitly_excluded`)
+> **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)
+> **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`436 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
 
 ---
 
@@ -32,7 +32,7 @@ All upstream mirrors are public GitHub forks under `Helms-AI/*`. Active Ferro in
 1,871 commits landed on `anomalyco/blood` (`dev`) between `Helms-AI/ferro`'s `upstream-blood` snapshot (`6abc15715459`) and `7f31da17b82a` — spanning `v0.0.26`–`v0.0.28` plus **701 post-`v0.0.28` commits**. Prior cherry-picks already shipped in `Helms-AI/ferro` PRs `#4`, `#5`, and `#6` (and PR `#9` is open for `ferro-pkg`). Coalesced into 5 integration chunks (folding churn, fixups, and reverts):
 
 1. **Chunk 1 — Language, Ownership, Capabilities & Package System (Wave 1):** `std.Box<T: ?Discard>` + `into_inner` (`#10984`), repeat-fill `T: Clone`, default service params (`#11050`), `BirOp.Fork` (`#10374`), sibling `std.Unsafe` (`#12323`), `std.ffi` ptr origin (`#12333`), `Grant.source`, and SHA-256 pinned `Ffi.archives` (`#12066`).
-2. **Chunk 2 — `std/` Math, SIMD, Bit Intrinsics & Testing (Wave 2):** FMA-free `f64.{expm1,sinh,cosh,tanh}` (`#12237`, 1.74×–13.27× faster), `f32.{pow,erfc}` (`#12298`, `#11757`), single-NaN float ord (`#12130`), SIMD/bit intrinsics (`#13299`, `#13350`, `#13351`, `#13367`, `#13368`, `#13397`), `std.test.wait_until` (`#13312`), zstd scratch API (`#11634`).
+2. **Chunk 2 — `std/` Math, SIMD, Bit Intrinsics & Testing (Wave 2):** FMA-free polynomial `f64.{expm1,sinh,cosh,tanh}` (`#12237`), IEEE-754 binary32 `f32_{pow,erfc}` helpers (`#12298`, `#11757`), single-NaN float ord (`#12130`), scalar SIMD/bit intrinsics (`#13299`, `#13350`, `#13351`, `#13367`, `#13368`, `#13397`), `std.test.wait_until_steps` (`#13312`), custom LZ77+CRC-32 scratch-buffer API (`#11634` — RFC 8878 Zstd wire format tracked as `partial`).
 3. **Chunk 3 — Compiler Perf, LLVM Codegen & Targets (Wave 3):** Bulk `Vec`/struct init (`#12030`, `#13328`), read-only string literal const handles (`#13333`), scalar SIMD shift masks (`#10408`), `-Oz` buffer helpers (`#13385`), scoped package test runs (`#13233`), memoized evidence DAGs (`#13339`), shrunk retained buffers (`#13276`, `#13307`, `#13400`), WASM post-trap retirement, Darwin-only ObjC unwind (`#12347`), `android-arm64` staticlib (`#13301`).
 4. **Chunk 4 — Data, Storage, gRPC, Regex & Compression Packages (Wave 4):** `bsqlite` `OpenBytes`/FTS5/ChaCha20 (`#11390`, `#12474`), `parquet` streaming writer (`#11424`, `#12232`), `grpc` deflate/zstd/gRPC-Web/64 KiB status cap (`#4847`–`#4849`, `#11300`), `regex` `max_ops` & `find_end` (`#13236`, `#13342`), `xz` CLMUL CRC-64 & Delta/BCJ (`#13246`, `#13248`).
 5. **Chunk 5 — Crypto/TLS Adapter, Cloud/MCP & New Packages (Wave 5):** AWS-LC/Argon2/ECDSA trait adapter (`#12067`, `#13352`), `otel` `User-Agent` & env sampling (`#12518`, `#13238`), `mcp` session/OAuth metadata (`#12316`, `#12324`), new `pkg/s3/sigv4` (`#13245`), `pkg/text/font` (`#3534`, `#11224`), `pkg/bibtex`, and `pkg/epub`.
@@ -64,7 +64,7 @@ Every wave targets **one** Ferro repository (session-per-repo handoff), runs on 
 | Wave | Target Repo (`develop`) | Focus | Disjoint Worker Tracks |
 | :---: | :--- | :--- | :--- |
 | **1** | `Helms-AI/ferro` | Core Ownership, Package System & Capabilities *(Wave 1a `partial`, 1b pending)* | `track-a`: `Grant.source` + `Ffi.archives` SHA-256 & `--frozen`/`--offline`; `track-b`: `Box<T: ?Discard>` + `into_inner` + `T: Clone` repeat-fill; `track-c`: default service params + `BirOp.Fork` + `std.ffi` ptr origin |
-| **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + `zstd` scratch API |
+| **2** | `Helms-AI/ferro` | `std/` Math, SIMD, Bit Intrinsics & Testing *(2 `parity_verified`, 1 `partial`)* | `track-a`: `std/math` FMA-free fast paths + single-NaN ord; `track-b`: `std/simd` + `std/bits` + scalar fallbacks; `track-c`: `std/test.wait_until` + `zstd` scratch API *(custom LZ77+CRC-32)* |
 | **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, RSS shrink; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
 | **4** | `Helms-AI/ferro` | Data, Storage, gRPC, Regex & Compression | `track-a`: `bsqlite` OpenBytes/FTS5/ChaCha20; `track-b`: `parquet` writer; `track-c`: `grpc` codecs/64 KiB cap; `track-d`: `regex` `max_ops` + `xz` CLMUL/Delta/BCJ |
 | **5** | `Helms-AI/ferro` | AWS-LC Contract, OTel/MCP/S3 & New Pkgs | `track-a`: `crypto`/`tls` AWS-LC trait adapter; `track-b`: `otel`/`mcp`/`s3.sigv4`; `track-c`: `text.font`/`bibtex`/`epub` |

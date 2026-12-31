@@ -42,6 +42,58 @@ pub fn derive_trial_seed(base_seed: u64, test_hash: u64, trial: u64) -> u64 {
     z ^ (z >> 31u64)
 }
 
+@derive(Copy)
+pub struct WaitResult {
+    pub ok: bool,
+    pub attempts: u64,
+    pub elapsed_ns: u64,
+}
+
+pub fn wait_until_steps(max_attempts: u64, timeout_ns: u64, pred: fn(u64) -> bool) -> WaitResult {
+    if max_attempts == 0u64 { return WaitResult { ok: false, attempts: 0u64, elapsed_ns: 0u64 } }
+    let t0: u64 = std.perf.now_ns()
+    let i: u64 = 0u64
+    while i < max_attempts {
+        let hit: bool = pred(i)
+        let elapsed: u64 = std.perf.now_ns() - t0
+        if hit { return WaitResult { ok: true, attempts: i + 1u64, elapsed_ns: elapsed } }
+        if timeout_ns > 0u64 && elapsed >= timeout_ns {
+            return WaitResult { ok: false, attempts: i + 1u64, elapsed_ns: elapsed }
+        }
+        i = i + 1u64
+    }
+    WaitResult { ok: false, attempts: max_attempts, elapsed_ns: std.perf.now_ns() - t0 }
+}
+
+pub fn assert_eq_u64(a: u64, b: u64) { assert a == b }
+pub fn assert_eq_i64(a: i64, b: i64) { assert a == b }
+pub fn assert_eq_str(a: str, b: str) { assert a == b }
+
+pub fn assert_near_f64(actual: f64, expected: f64, tol: f64) {
+    assert !(actual != actual) && !(expected != expected) && !(tol != tol) && tol >= 0.0
+    let diff: f64 = if actual >= expected { actual - expected } else { expected - actual }
+    assert diff <= tol
+}
+
+pub fn assert_contains(hay: str, ndl: str) {
+    if ndl.len() == 0u64 { return }
+    assert hay.len() >= ndl.len()
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { found = true; break }
+        i = i + 1u64
+    }
+    assert found
+}
+
 test "test_tiers_suite_and_seeds" {
     assert classify_tier(false, false, false, false) == TIER_PURE
     assert classify_tier(false, false, true, false) == TIER_TARGET_PURE
@@ -52,4 +104,18 @@ test "test_tiers_suite_and_seeds" {
     record_pass(mut r, true); record_pass(mut r, false); record_skip(mut r)
     assert suite_ok(r) && r.passed == 2u64 && r.cached == 1u64 && r.skipped == 1u64
     assert derive_trial_seed(1u64, 99u64, 0u64) != derive_trial_seed(1u64, 99u64, 1u64)
+}
+
+test "test_wait_until_and_assert_helpers" {
+    let z: WaitResult = wait_until_steps(0u64, 1000u64, { _i => true })
+    assert !z.ok && z.attempts == 0u64
+    let hit: WaitResult = wait_until_steps(10u64, 1000000000u64, { i => i == 2u64 })
+    assert hit.ok && hit.attempts == 3u64
+    let miss: WaitResult = wait_until_steps(4u64, 1000000000u64, { _i => false })
+    assert !miss.ok && miss.attempts == 4u64
+    assert_eq_u64(42u64, 42u64)
+    assert_eq_i64(-7i64, -7i64)
+    assert_eq_str("ferro", "ferro")
+    assert_near_f64(1.0001, 1.0, 0.001)
+    assert_contains("ferro wave 2 parity", "wave 2")
 }

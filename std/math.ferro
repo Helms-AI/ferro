@@ -126,8 +126,16 @@ pub fn cbrt(x: f64) -> f64 {
 }
 
 fn ldexp_int(x: f64, k: i64) -> f64 {
-    if k > 1023i64 { return x * std.f64.from_bits(0x7fe0000000000000u64) * std.f64.from_bits(0x7fe0000000000000u64) }
-    if k < -1022i64 { return x * std.f64.from_bits(0x0010000000000000u64) * std.f64.from_bits(0x0010000000000000u64) }
+    if k > 1535i64 { return x * infinity() }
+    if k > 1023i64 {
+        let s2: f64 = std.f64.from_bits(((k - 512i64 + 1023i64).to_u64()) << 52)
+        return (x * std.f64.from_bits(0x5ff0000000000000u64)) * s2
+    }
+    if k < -1534i64 { return x * 0.0 }
+    if k < -1022i64 {
+        let s2: f64 = std.f64.from_bits(((k + 512i64 + 1023i64).to_u64()) << 52)
+        return (x * std.f64.from_bits(0x1ff0000000000000u64)) * s2
+    }
     let scale: f64 = std.f64.from_bits(((k + 1023i64).to_u64()) << 52)
     x * scale
 }
@@ -156,8 +164,33 @@ pub fn exp(x: f64) -> f64 {
 
 pub fn exp2(x: f64) -> f64 { exp(x * LN_2) }
 
+fn expm1_poly(r: f64) -> f64 {
+    let p: f64 = 2.505210838544172e-8
+    p = 2.755731922398589e-7 + r * p
+    p = 2.7557319223985893e-6 + r * p
+    p = 2.48015873015873e-5 + r * p
+    p = 1.984126984126984e-4 + r * p
+    p = 1.388888888888889e-3 + r * p
+    p = 8.333333333333333e-3 + r * p
+    p = 4.1666666666666664e-2 + r * p
+    p = 1.6666666666666666e-1 + r * p
+    p = 0.5 + r * p
+    r + (r * r) * p
+}
+
 pub fn expm1(x: f64) -> f64 {
-    if abs(x) < 1.0e-5 { x + 0.5 * x * x + (x * x * x) / 6.0 } else { exp(x) - 1.0 }
+    if is_nan(x) { return nan() }
+    if x > 709.782712893384 { return infinity() }
+    if x < -38.0 { return -1.0 }
+    if x == 0.0 || abs(x) < 1.0e-16 { return x }
+    if abs(x) < 0.34657359027997264 { return expm1_poly(x) }
+    let kf: f64 = round(x / LN_2)
+    let k: i64 = kf.to_i64()
+    let r: f64 = x - kf * 0.6931471805599453 - kf * 2.3190468138462996e-17
+    let pr: f64 = expm1_poly(r)
+    if k >= 53i64 { return ldexp_int(1.0 + pr, k) }
+    let scale: f64 = ldexp_int(1.0, k)
+    scale * pr + (scale - 1.0)
 }
 
 pub fn ln(x: f64) -> f64 {
@@ -271,20 +304,63 @@ pub fn acos(x: f64) -> f64 { HALF_PI - asin(x) }
 
 pub fn sinh(x: f64) -> f64 {
     if is_nan(x) || is_infinite(x) || x == 0.0 { return x }
-    if abs(x) < 1.0e-5 { return x + (x * x * x) / 6.0 }
-    0.5 * (exp(x) - exp(0.0 - x))
+    let ax: f64 = abs(x)
+    let res: f64 = 0.0
+    if ax < 1.0 {
+        let x2: f64 = ax * ax
+        let p: f64 = 1.6059043836821613e-10
+        p = 2.505210838544172e-8 + x2 * p
+        p = 2.7557319223985893e-6 + x2 * p
+        p = 1.984126984126984e-4 + x2 * p
+        p = 8.333333333333333e-3 + x2 * p
+        p = 1.6666666666666666e-1 + x2 * p
+        res = ax * (1.0 + x2 * p)
+    } else if ax <= 22.0 {
+        let e: f64 = exp(ax)
+        res = 0.5 * (e - 1.0 / e)
+    } else if ax <= 709.782712893384 {
+        res = 0.5 * exp(ax)
+    } else if ax <= 710.4758600739439 {
+        res = exp(ax - LN_2)
+    } else {
+        res = infinity()
+    }
+    copysign(res, x)
 }
 
-pub fn cosh(x: f64) -> f64 { 0.5 * (exp(x) + exp(0.0 - x)) }
+pub fn cosh(x: f64) -> f64 {
+    if is_nan(x) { return nan() }
+    if is_infinite(x) { return infinity() }
+    let ax: f64 = abs(x)
+    if ax < 1.0 {
+        let x2: f64 = ax * ax
+        let p: f64 = 2.08767569878681e-9
+        p = 2.755731922398589e-7 + x2 * p
+        p = 2.48015873015873e-5 + x2 * p
+        p = 1.388888888888889e-3 + x2 * p
+        p = 4.1666666666666664e-2 + x2 * p
+        p = 0.5 + x2 * p
+        1.0 + x2 * p
+    } else if ax <= 22.0 {
+        let e: f64 = exp(ax)
+        0.5 * (e + 1.0 / e)
+    } else if ax <= 709.782712893384 {
+        0.5 * exp(ax)
+    } else if ax <= 710.4758600739439 {
+        exp(ax - LN_2)
+    } else {
+        infinity()
+    }
+}
 
 pub fn tanh(x: f64) -> f64 {
     if is_nan(x) { return nan() }
     if x == 0.0 { return x }
-    if x > 20.0 { return 1.0 }
-    if x < -20.0 { return -1.0 }
-    if abs(x) < 1.0e-5 { return x - (x * x * x) / 3.0 }
-    let e2: f64 = exp(2.0 * x)
-    (e2 - 1.0) / (e2 + 1.0)
+    let ax: f64 = abs(x)
+    if ax >= 20.0 { return copysign(1.0, x) }
+    if ax < 1.0e-8 { return x }
+    let t: f64 = expm1(2.0 * ax)
+    copysign(t / (t + 2.0), x)
 }
 
 pub fn asinh(x: f64) -> f64 {
@@ -353,4 +429,187 @@ test "math_trig_and_hyperbolic" {
     assert abs(sinh(asinh(2.5)) - 2.5) < 1.0e-12 && abs(sinh(asinh(-1.75)) + 1.75) < 1.0e-12
     assert abs(acosh(1.0)) < 1.0e-15 && abs(cosh(acosh(3.25)) - 3.25) < 1.0e-11 && is_nan(acosh(0.5))
     assert abs(tanh(atanh(0.6)) - 0.6) < 1.0e-12 && is_infinite(atanh(1.0)) && is_nan(atanh(1.5))
+}
+
+// Exact IEEE-754 binary32 conversion & rounding helpers (keeps single f64 primitive in compiler).
+pub fn f64_to_f32_bits(x: f64) -> u32 {
+    let b: u64 = x.to_bits()
+    let sign: u32 = ((b >> 63u64) << 31u64).to_u32()
+    let exp64: i64 = ((b >> 52u64) & 0x7ffu64).to_i64()
+    let frac64: u64 = b & 0x000fffffffffffffu64
+    if exp64 == 2047i64 {
+        return if frac64 != 0u64 { 0x7fc00000u32 } else { sign | 0x7f800000u32 }
+    }
+    let exp32: i64 = exp64 - 1023i64 + 127i64
+    if exp32 >= 255i64 { return sign | 0x7f800000u32 }
+    if exp32 <= 0i64 {
+        if exp64 == 0i64 || exp32 < -23i64 { return sign }
+        let mant: u64 = frac64 | 0x0010000000000000u64
+        let shift: u64 = (1i64 - exp32).to_u64() + 29u64
+        let q: u64 = mant >> shift
+        let rem_mask: u64 = (1u64 << shift) - 1u64
+        let rem: u64 = mant & rem_mask
+        let half: u64 = 1u64 << (shift - 1u64)
+        if rem > half || (rem == half && (q & 1u64) != 0u64) { q = q + 1u64 }
+        return sign | q.to_u32()
+    }
+    let q: u64 = frac64 >> 29u64
+    let rem: u64 = frac64 & 0x1fffffffu64
+    let half: u64 = 0x10000000u64
+    if rem > half || (rem == half && (q & 1u64) != 0u64) { q = q + 1u64 }
+    if q >= 0x00800000u64 {
+        q = 0u64
+        exp32 = exp32 + 1i64
+        if exp32 >= 255i64 { return sign | 0x7f800000u32 }
+    }
+    sign | (exp32.to_u32() << 23u32) | q.to_u32()
+}
+
+pub fn f32_bits_to_f64(bits: u32) -> f64 {
+    let sign64: u64 = ((bits >> 31u32).to_u64()) << 63u64
+    let exp32: u32 = (bits >> 23u32) & 0xffu32
+    let frac32: u32 = bits & 0x007fffffu32
+    if exp32 == 0xffu32 {
+        return if frac32 != 0u32 { nan() } else { std.f64.from_bits(sign64 | INF_BITS) }
+    }
+    if exp32 == 0u32 {
+        if frac32 == 0u32 { return std.f64.from_bits(sign64) }
+        let m: u64 = frac32.to_u64()
+        let e: i64 = -126i64
+        while (m & 0x00800000u64) == 0u64 {
+            m = m << 1u64
+            e = e - 1i64
+        }
+        m = m & 0x007fffffu64
+        let exp64: u64 = (e + 1023i64).to_u64()
+        return std.f64.from_bits(sign64 | (exp64 << 52u64) | (m << 29u64))
+    }
+    let exp64: u64 = exp32.to_u64() - 127u64 + 1023u64
+    std.f64.from_bits(sign64 | (exp64 << 52u64) | (frac32.to_u64() << 29u64))
+}
+
+pub fn f32_round(x: f64) -> f64 {
+    f32_bits_to_f64(f64_to_f32_bits(x))
+}
+
+fn is_odd_int_f64(y: f64) -> bool {
+    if !is_finite(y) || trunc(y) != y { return false }
+    if abs(y) >= 9007199254740992.0 { return false }
+    trunc(y * 0.5) * 2.0 != y
+}
+
+pub fn f32_pow(x0: f64, y0: f64) -> f64 {
+    let x: f64 = f32_round(x0)
+    let y: f64 = f32_round(y0)
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if is_nan(x) || is_nan(y) { return nan() }
+    if x == -1.0 && is_infinite(y) { return 1.0 }
+    if is_infinite(y) {
+        let ax: f64 = abs(x)
+        if y > 0.0 { return if ax > 1.0 { infinity() } else { 0.0 } }
+        return if ax < 1.0 { infinity() } else { 0.0 }
+    }
+    if x == 0.0 {
+        let neg_zero: bool = (x.to_bits() & SIGN_MASK) != 0u64
+        let odd: bool = is_odd_int_f64(y)
+        if y > 0.0 { return if neg_zero && odd { -0.0 } else { 0.0 } }
+        return if neg_zero && odd { neg_infinity() } else { infinity() }
+    }
+    if is_infinite(x) {
+        let neg_inf: bool = x < 0.0
+        let odd: bool = is_odd_int_f64(y)
+        if y > 0.0 { return if neg_inf && odd { neg_infinity() } else { infinity() } }
+        return if neg_inf && odd { -0.0 } else { 0.0 }
+    }
+    let neg_res: bool = false
+    let ax: f64 = x
+    if x < 0.0 {
+        if trunc(y) != y { return nan() }
+        neg_res = is_odd_int_f64(y)
+        ax = 0.0 - x
+    }
+    let mag: f64 = exp(y * ln(ax))
+    f32_round(if neg_res { 0.0 - mag } else { mag })
+}
+
+pub fn f32_pow_bits(xb: u32, yb: u32) -> u32 {
+    f64_to_f32_bits(f32_pow(f32_bits_to_f64(xb), f32_bits_to_f64(yb)))
+}
+
+fn erfc_pos(x: f64) -> f64 {
+    if x < 2.2 {
+        let s: f64 = x
+        let term: f64 = x
+        let x2: f64 = x * x
+        for k in 1..25u64 {
+            term = (0.0 - term * x2) / k.to_f64()
+            s = s + term / (2u64 * k + 1u64).to_f64()
+        }
+        return 1.0 - s * 1.1283791670955126
+    }
+    let cf: f64 = x
+    let k: i64 = 14i64
+    while k >= 1i64 {
+        cf = x + (0.5 * k.to_f64()) / cf
+        k = k - 1i64
+    }
+    exp(0.0 - x * x) / (1.7724538509055159 * cf)
+}
+
+pub fn f32_erfc(x0: f64) -> f64 {
+    let x: f64 = f32_round(x0)
+    if is_nan(x) { return nan() }
+    if x > 10.2 { return 0.0 }
+    if x < -6.0 { return 2.0 }
+    if x < 0.0 { f32_round(2.0 - erfc_pos(0.0 - x)) } else { f32_round(erfc_pos(x)) }
+}
+
+pub fn f32_erfc_bits(xb: u32) -> u32 {
+    f64_to_f32_bits(f32_erfc(f32_bits_to_f64(xb)))
+}
+
+// Single-NaN-branch float total ordering (NaN > +Inf, NaN == NaN).
+pub fn f64_ord_cmp(a: f64, b: f64) -> i32 {
+    if a < b { -1i32 }
+    else if a > b { 1i32 }
+    else if a == b { 0i32 }
+    else if is_nan(a) { if is_nan(b) { 0i32 } else { 1i32 } }
+    else { -1i32 }
+}
+
+pub fn f32_bits_ord_cmp(a: u32, b: u32) -> i32 {
+    f64_ord_cmp(f32_bits_to_f64(a), f32_bits_to_f64(b))
+}
+
+test "math_wave2_fastpaths_f32_and_ord" {
+    assert is_nan(expm1(nan())) && is_infinite(expm1(800.0)) && expm1(-100.0) == -1.0
+    assert abs(expm1(1.0e-12) - 1.0e-12) < 1.0e-23
+    assert abs(expm1(1.5) - (exp(1.5) - 1.0)) < 1.0e-13
+    assert is_finite(sinh(710.0)) && is_finite(cosh(710.0)) && sinh(710.0) > 1.0e307 && cosh(710.0) > 1.0e307
+    assert is_finite(expm1(709.5)) && expm1(709.5) > 1.3e308
+    assert is_finite(sinh(709.5)) && is_finite(cosh(709.5)) && sinh(709.5) > 6.7e307
+    assert is_finite(sinh(710.47586)) && is_finite(cosh(710.47586)) && sinh(710.47586) > 1.7e308
+    assert is_finite(exp(-744.0)) && exp(-744.0) > 0.0
+    assert is_infinite(sinh(711.0)) && is_infinite(cosh(711.0)) && is_nan(cosh(nan()))
+    assert abs(tanh(1.0e-12) - 1.0e-12) < 1.0e-23 && tanh(25.0) == 1.0 && tanh(-25.0) == -1.0
+    // Exact IEEE-754 binary32 round-trips including subnormals.
+    assert f64_to_f32_bits(f32_bits_to_f64(0x00000001u32)) == 0x00000001u32
+    assert f64_to_f32_bits(f32_bits_to_f64(0x00400000u32)) == 0x00400000u32
+    assert f64_to_f32_bits(f32_bits_to_f64(0x3f800000u32)) == 0x3f800000u32
+    assert f64_to_f32_bits(infinity()) == 0x7f800000u32 && f64_to_f32_bits(neg_infinity()) == 0xff800000u32
+    assert f64_to_f32_bits(nan()) == 0x7fc00000u32
+    assert f32_pow(-2.0, 3.0) == -8.0 && f32_pow(-2.0, 2.0) == 4.0 && is_nan(f32_pow(-2.0, 0.5))
+    assert f32_pow(0.0, 0.0) == 1.0 && f32_pow(nan(), 0.0) == 1.0 && is_infinite(f32_pow(0.0, -2.0))
+    assert f32_pow_bits(0x40000000u32, 0x40400000u32) == 0x41000000u32
+    assert abs(f32_erfc(0.0) - 1.0) < 1.0e-6
+    assert abs(f32_erfc(0.5) - 0.479500122) < 1.0e-6
+    assert abs(f32_erfc(1.0) - 0.157299207) < 1.0e-6
+    assert abs(f32_erfc(2.0) - 0.004677735) < 1.0e-6
+    assert abs(f32_erfc(3.0) - 2.2090497e-5) < 1.0e-8
+    assert abs(f32_erfc(5.0) - 1.5374598e-12) < 1.0e-15
+    assert abs(f32_erfc(-1.0) - 1.84270079) < 1.0e-6
+    assert f32_erfc(infinity()) == 0.0 && f32_erfc(neg_infinity()) == 2.0 && is_nan(f32_erfc(nan()))
+    assert f32_erfc_bits(0u32) == 0x3f800000u32
+    assert f64_ord_cmp(-1.0, 1.0) == -1i32 && f64_ord_cmp(nan(), infinity()) == 1i32 && f64_ord_cmp(nan(), nan()) == 0i32
+    assert f32_bits_ord_cmp(0x7f800000u32, 0x7fc00000u32) == -1i32 && f32_bits_ord_cmp(0x3f800000u32, 0x3f800000u32) == 0i32
 }

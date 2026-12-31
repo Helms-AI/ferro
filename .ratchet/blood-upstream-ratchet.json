@@ -2,15 +2,15 @@
   "schemaVersion": "blood-upstream-ratchet@1",
   "generatedAt": "2026-12-31T10:45:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 1,
+  "activeWave": 2,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 7,
-    "partial": 4,
-    "missing": 27,
+    "verified_or_superset": 9,
+    "partial": 5,
+    "missing": 24,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 18.4,
+    "parity_percent_floor": 23.7,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -500,9 +500,9 @@
         "#12130"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 2,
-      "security_memory_perf_notes": "1.74x-13.27x speedup across 15 finite rows and 1,536 B smaller .text; verify NaN/Inf/subnormal parity."
+      "security_memory_perf_notes": "Wave 2 verified: FMA-free polynomial range-reduced expm1 (tightened -38.0 cutoff), single-exp sinh/cosh (fixed ldexp_int split scaling for k in [1024,1535] and [-1534,-1023]; verified finite at 709.5, 710.0, and 710.47586, and subnormal exp(-744.0) > 0), single-expm1 tanh, single-NaN-branch f64_ord_cmp & std.core.f64_fast_cmp. Fixed selfhost_emit.ferro float != from fcmp one to fcmp une (IEEE-754 NaN != NaN == true). Ferro deliberately retains a single f64 compiler primitive (436 KB Linux binary) and provides exact IEEE-754 binary32 RNE helpers (f64_to_f32_bits, f32_bits_to_f64, f32_round, f32_pow/f32_pow_bits, f32_erfc/f32_erfc_bits, f32_bits_ord_cmp)."
     },
     {
       "id": "blood-std-simd-and-bit-intrinsics",
@@ -519,9 +519,9 @@
         "#13397"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 2,
-      "security_memory_perf_notes": "Deterministic cross-target scalar fallbacks for wasm32/targets lacking vector instructions; zero UB."
+      "security_memory_perf_notes": "Wave 2 verified: deterministic pure-scalar PEXT/PDEP compress_bits/expand_bits, Castagnoli crc32c_raw_u8/crc32c_raw_u64/crc32c (0xe3069283 on '123456789'), pure-scalar struct vectors U32x4/I16x4/U8x4/I8x4/Boolx4 (portable across wasm32/x64/arm64), bitmask conversions, u32x4_select/compress, i16x4_mulh_round_q15 (clamps -32768*-32768 -> 32767), u8x4_sat_usmadd (saturating [-32768,32767]), and bitcasts. Added std.u64.popcount lowering to @llvm.ctpop.i64 (with args.len guard)."
     },
     {
       "id": "blood-std-test-wait-until-and-zstd-scratch",
@@ -534,9 +534,9 @@
         "#11634"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "partial",
       "wave": 2,
-      "security_memory_perf_notes": "Keep checksum verification ON by default; caller must explicitly opt out on trusted internal buffers."
+      "security_memory_perf_notes": "Wave 2 verified std.test (WaitResult, wait_until_steps failing closed on max_attempts==0, assert_eq_{u64,i64,str}, assert_near_f64 rejecting NaN, assert_contains; r#<ident> lexing for std.r#test) and scratch-buffer API (ZstdOptions with verify_checksum=true & max_output_bytes=64 MiB defaults, ZstdScratch reuse, overflow-safe bomb defense capped immediately at orig_len, src.len()<=u32::MAX assert, magic/truncation/CRC-32 rejection, Malformed struct). Marked partial because container uses custom LZ77+CRC-32 framing (opts.level reserved), not RFC 8878 Zstandard FSE/Huffman blocks + XXH64 wire format."
     },
     {
       "id": "blood-llvm-bulk-init-and-oz-helpers",
