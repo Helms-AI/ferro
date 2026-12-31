@@ -1,14 +1,14 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T12:33:00Z",
+  "generatedAt": "2026-12-31T12:46:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 3,
+  "activeWave": 4,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
     "verified_or_superset": 11,
-    "partial": 6,
-    "missing": 21,
+    "partial": 10,
+    "missing": 17,
     "explicitly_excluded": 4,
     "parity_percent_floor": 28.9,
     "target_parity_percent": 100.0
@@ -604,9 +604,9 @@
         "#12177"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 4,
-      "security_memory_perf_notes": "Cap imported DB size and tombstone memory to avoid OOM; validate SQLite header before parsing."
+      "security_memory_perf_notes": "Wave 4a: OpenBytes/export_bytes validates SQLite3 100-byte header, power-of-2 page size (1=>65536), overflow-safe page_count*page_size <= max_bytes <= 64 MiB, and returns independent copy; RFC 8439 ChaCha20 RNG matches §2.3.2 vector with fail-closed Exhausted at u32::MAX (no wraparound); FTS5 case-insensitive multi-word AND prefix search ignores phantom deletes and auto-compacts at max_tombstones. Remaining: full SQLite B-tree/page loader, per-conn RNG wiring, streamed inverted FTS5 index, and pkg/sql integration."
     },
     {
       "id": "blood-pkg-parquet-writer",
@@ -619,9 +619,9 @@
         "#12232"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "partial",
       "wave": 4,
-      "security_memory_perf_notes": "Respect explicit page_cap to keep streaming RSS bounded under large row groups."
+      "security_memory_perf_notes": "Wave 4a: ParquetWriter enforces pre-write page_cap flush, removes shallow %Buf alias on raw (use_gzip=false) path, seals writer on finish (idempotent), and passes bidirectional Python gzip interop across empty/binary/65540-byte payloads (corrupt NLEN/CRC & TooLarge rejected). Remaining: Apache Parquet Thrift FileMetaData/column-chunk format and sink-backed streaming to avoid full-stream RAM buffering."
     },
     {
       "id": "blood-pkg-grpc-compression-web-status",
@@ -636,9 +636,9 @@
         "#11300"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 4,
-      "security_memory_perf_notes": "Enforce strict decompression bomb ratio + 64 KiB grpc-status-details-bin cap."
+      "security_memory_perf_notes": "Wave 4a: StatusDetails exact 65536-byte cap (rejects shift-63 varint overflow & >u32::MAX code); RFC 1950 zlib stored-block (CINFO<=7, bidirectional Python zlib interop) and RFC 8878 Zstd Raw/RLE+XXH64 (min len 9, ignores Unused bit 4, XXH64 verified on empty/'123456789'/40B) with validate-before-copy & overflow-safe max_msg_bytes/max_ratio bomb defense; gRPC-Web trailers (0x80) and strict canonical RFC 4648 base64. Remaining: Huffman DEFLATE (BTYPE=1/2), Zstd FSE/Huffman blocks, repeated Any/unknown-tag skipping, and pkg/http transport wiring."
     },
     {
       "id": "blood-pkg-regex-and-xz-perf",
@@ -654,9 +654,9 @@
         "#13248"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 4,
-      "security_memory_perf_notes": "max_ops bounds ReDoS / pathological compile complexity; keep scalar fallback for non-CLMUL CPUs."
+      "security_memory_perf_notes": "Wave 4a: regex CompileOptions.max_ops (checked inside char-class compile and match loops), greedy ?, [a-z] ranges, shorthand escapes (\\d/\\w/\\s/\\n/\\r/\\t), find_end/find_first, and ReDoS BudgetExceeded termination; xz 256-entry table-driven ECMA-182 CRC-64 fast path (matches 0x995dc9bbdf1939fa), Delta (dist 1..=256), and canonical bijective O(n) LZMA SDK x86 BCJ (0xE8/0xE9). Remaining: regex alternation/groups/bounded quantifiers {m,n} and hardware CLMUL dispatch for CRC-64."
     },
     {
       "id": "blood-pkg-crypto-tls-awslc-contract",
