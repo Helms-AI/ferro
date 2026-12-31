@@ -1,0 +1,44 @@
+// Wave 4 parity & bidirectional RFC wire-interop tests for pkg/bsqlite, pkg/parquet, pkg/grpc, pkg/regex, pkg/xz.
+namespace c26;
+
+priv fn c26_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+test "c26_01_wave4_package_suites" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/bsqlite/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/parquet/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/grpc/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/regex/lib.ferro >/dev/null 2>&1") == 0i32
+    assert std.sys.Process.exec_sh("'${bin}' test pkg/xz/lib.ferro >/dev/null 2>&1") == 0i32
+}
+
+test "c26_02_rfc_gzip_and_zlib_bidirectional_python_interop" {
+    let bin: str = c26_bin()
+    assert bin.len() > 0u64
+    let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c26_rfc_XXXXXX").trim()
+    assert dir.len() > 0u64
+    // Generate 3 payloads in Python: empty, binary w/ NUL+0xFF, and 65540-byte multi-block binary.
+    let gen_rc: i32 = std.sys.Process.exec_sh("python3 -c 'import gzip, zlib; d=\"${dir}\"; cases=[(\"empty\", b\"\"), (\"bin\", bytes([0,1,2,255,0,42,127,128,254,255])), (\"big\", bytes([(i*31)&255 for i in range(65540)]))]; [open(f\"{d}/{k}.raw\",\"wb\").write(v) for k,v in cases]; [open(f\"{d}/{k}.py.gz\",\"wb\").write(gzip.compress(v,compresslevel=0)) for k,v in cases]; [open(f\"{d}/{k}.py.zl\",\"wb\").write(zlib.compress(v,level=0)) for k,v in cases]'")
+    let pq_src: str = std.sys.Fs.read_str("pkg/parquet/lib.ferro")
+    let gr_src: str = std.sys.Fs.read_str("pkg/grpc/lib.ferro")
+    let pq_main: str = "${pq_src}\npub fn main() -> u8 {\n    let d: str = \"${dir}\"\n    let ks: Vec<str> = [\"empty\", \"bin\", \"big\"]\n    let ki: u64 = 0u64\n    while ki < ks.len() {\n        let k: str = ks[ki]\n        let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.raw\"))\n        let gz: Bytes = gzip_stored_block(raw.view_of())\n        if !std.sys.Fs.write_str(\"\${d}/\${k}.fe.gz\", std.bytes.to_str(gz.view_of())) { return 1u8 }\n        let py_gz: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.py.gz\"))\n        let dec: Bytes = try { gzip_decode_stored_bounded(py_gz.view_of(), 70000u64)? } catch { _ => return 2u8 }\n        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 3u8 }\n        ki = ki + 1u64\n    }\n    0u8\n}\n"
+    let gr_main: str = "${gr_src}\npub fn main() -> u8 {\n    let d: str = \"${dir}\"\n    let ks: Vec<str> = [\"empty\", \"bin\", \"big\"]\n    let ki: u64 = 0u64\n    while ki < ks.len() {\n        let k: str = ks[ki]\n        let raw: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.raw\"))\n        let zl: Bytes = zlib_compress_stored(raw.view_of())\n        if !std.sys.Fs.write_str(\"\${d}/\${k}.fe.zl\", std.bytes.to_str(zl.view_of())) { return 1u8 }\n        let py_zl: Bytes = std.bytes.from_str(std.sys.Fs.read_str(\"\${d}/\${k}.py.zl\"))\n        let dec: Bytes = try { zlib_decompress_bounded(py_zl.view_of(), 70000u64)? } catch { _ => return 2u8 }\n        if !std.bytes.eq(raw.view_of(), dec.view_of()) { return 3u8 }\n        ki = ki + 1u64\n    }\n    0u8\n}\n"
+    let w1: bool = std.sys.Fs.write_str("${dir}/pq.ferro", pq_main)
+    let w2: bool = std.sys.Fs.write_str("${dir}/gr.ferro", gr_main)
+    let b1: i32 = if gen_rc == 0i32 && w1 { std.sys.Process.exec_sh("'${bin}' build '${dir}/pq.ferro' -o '${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let b2: i32 = if gen_rc == 0i32 && w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/gr.ferro' -o '${dir}/gr' >/dev/null 2>&1") } else { 1i32 }
+    let r1: i32 = if b1 == 0i32 { std.sys.Process.exec_sh("'${dir}/pq' >/dev/null 2>&1") } else { 1i32 }
+    let r2: i32 = if b2 == 0i32 { std.sys.Process.exec_sh("'${dir}/gr' >/dev/null 2>&1") } else { 1i32 }
+    let py_rc: i32 = if r1 == 0i32 && r2 == 0i32 {
+        std.sys.Process.exec_sh("python3 -c 'import gzip, zlib; d=\"${dir}\"; exec(\"for k in (\\\"empty\\\",\\\"bin\\\",\\\"big\\\"):\\n exp=open(f\\\"{d}/{k}.raw\\\",\\\"rb\\\").read()\\n assert gzip.decompress(open(f\\\"{d}/{k}.fe.gz\\\",\\\"rb\\\").read())==exp\\n assert zlib.decompress(open(f\\\"{d}/{k}.fe.zl\\\",\\\"rb\\\").read())==exp\")'")
+    } else { 1i32 }
+    let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    assert gen_rc == 0i32 && w1 && w2 && b1 == 0i32 && b2 == 0i32 && r1 == 0i32 && r2 == 0i32 && py_rc == 0i32
+}

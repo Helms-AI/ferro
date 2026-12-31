@@ -1,54 +1,307 @@
-// Ferro pkg.regex: regular expression matcher supporting ^, $, ., *, +, ? & literal search.
+// Ferro pkg.regex: regular expression matcher w/ CompileOptions.max_ops, greedy ?,
+// char ranges [a-z], shorthand escapes (\d/\w/\s), find_end/find_first & ReDoS budget.
 namespace pkg.regex;
 
-fn match_char(pat_ch: u8, txt_ch: u8) -> bool { pat_ch == 46u8 || pat_ch == txt_ch }
+pub struct Malformed {}
+pub struct BudgetExceeded {}
 
-fn match_here(pat: [u8], pi: u64, txt: [u8], ti: u64) -> bool {
-    if pi >= pat.len() { return true }
-    if pat[pi] == 36u8 && pi + 1u64 == pat.len() { return ti == txt.len() }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 42u8 {
-        return match_star(pat[pi], pat, pi + 2u64, txt, ti)
-    }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 43u8 {
-        if ti < txt.len() && match_char(pat[pi], txt[ti]) {
-            return match_star(pat[pi], pat, pi + 2u64, txt, ti + 1u64)
-        }
-        return false
-    }
-    if pi + 1u64 < pat.len() && pat[pi + 1u64] == 63u8 {
-        if match_here(pat, pi + 2u64, txt, ti) { return true }
-        if ti < txt.len() && match_char(pat[pi], txt[ti]) { return match_here(pat, pi + 2u64, txt, ti + 1u64) }
-        return false
-    }
-    if ti < txt.len() && match_char(pat[pi], txt[ti]) {
-        return match_here(pat, pi + 1u64, txt, ti + 1u64)
-    }
-    false
+pub struct CompileOptions {
+    pub max_ops: u64,
 }
 
-fn match_star(ch: u8, pat: [u8], pi: u64, txt: [u8], ti0: u64) -> bool {
-    let ti: u64 = ti0
+pub struct CompiledRegex {
+    priv pattern: str,
+    priv compile_ops: u64,
+    priv max_ops: u64,
+}
+
+pub fn default_compile_options() -> CompileOptions {
+    CompileOptions { max_ops: 100000u64 }
+}
+
+pub fn regex_compile_ops(rx: CompiledRegex) -> u64 { rx.compile_ops }
+pub fn regex_max_ops(rx: CompiledRegex) -> u64 { rx.max_ops }
+
+priv fn is_quant(c: u8) -> bool { c == 42u8 || c == 43u8 || c == 63u8 }
+
+priv fn is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+priv fn is_word(c: u8) -> bool { is_digit(c) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 }
+priv fn is_space(c: u8) -> bool { c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 || c == 11u8 || c == 12u8 }
+
+priv fn match_escape(esc: u8, ch: u8) -> bool {
+    if esc == 100u8 { return is_digit(ch) }      // \d
+    if esc == 68u8 { return !is_digit(ch) }      // \D
+    if esc == 119u8 { return is_word(ch) }       // \w
+    if esc == 87u8 { return !is_word(ch) }       // \W
+    if esc == 115u8 { return is_space(ch) }      // \s
+    if esc == 83u8 { return !is_space(ch) }      // \S
+    if esc == 110u8 { return ch == 10u8 }        // \n
+    if esc == 114u8 { return ch == 13u8 }        // \r
+    if esc == 116u8 { return ch == 9u8 }         // \t
+    esc == ch
+}
+
+priv fn decode_cls_char(pat: [u8], pos: u64, end_j: u64, mut next_pos: u64) -> u8 {
+    if pat[pos] == 92u8 && pos + 1u64 < end_j {
+        let e: u8 = pat[pos + 1u64]
+        next_pos = pos + 2u64
+        if e == 110u8 { return 10u8 }
+        if e == 114u8 { return 13u8 }
+        if e == 116u8 { return 9u8 }
+        return e
+    }
+    next_pos = pos + 1u64
+    pat[pos]
+}
+
+pub fn compile_with_options(pattern: str, opts: CompileOptions) -> CompiledRegex fails { Malformed, BudgetExceeded } {
+    if opts.max_ops == 0u64 { fail BudgetExceeded {} }
+    let pb: Bytes = std.bytes.from_str(pattern)
+    let n: u64 = pb.len()
+    let i: u64 = 0u64
+    let ops: u64 = 0u64
+    let prev_atom: bool = false
+    while i < n {
+        let ch: u8 = pb.byte(i)
+        if ch == 94u8 && i == 0u64 {
+            ops = ops + 1u64
+            i = i + 1u64
+            prev_atom = false
+        } else if ch == 36u8 && i + 1u64 == n {
+            ops = ops + 1u64
+            i = i + 1u64
+            prev_atom = false
+        } else if is_quant(ch) {
+            if !prev_atom { fail Malformed {} }
+            ops = ops + 2u64
+            i = i + 1u64
+            prev_atom = false
+        } else if ch == 92u8 {
+            if i + 1u64 >= n { fail Malformed {} }
+            ops = ops + 1u64
+            i = i + 2u64
+            prev_atom = true
+        } else if ch == 91u8 {
+            i = i + 1u64
+            if i < n && pb.byte(i) == 94u8 { i = i + 1u64 }
+            let found_end: bool = false
+            let cls_items: u64 = 0u64
+            while i < n {
+                let cc: u8 = pb.byte(i)
+                if cc == 93u8 && cls_items > 0u64 {
+                    found_end = true
+                    i = i + 1u64
+                    break
+                }
+                let lo: u8 = cc
+                if cc == 92u8 {
+                    if i + 1u64 >= n { fail Malformed {} }
+                    let e: u8 = pb.byte(i + 1u64)
+                    lo = if e == 110u8 { 10u8 } else if e == 114u8 { 13u8 } else if e == 116u8 { 9u8 } else { e }
+                    i = i + 2u64
+                } else {
+                    i = i + 1u64
+                }
+                if i + 1u64 < n && pb.byte(i) == 45u8 && pb.byte(i + 1u64) != 93u8 {
+                    i = i + 1u64
+                    let hc: u8 = pb.byte(i)
+                    let hi: u8 = hc
+                    if hc == 92u8 {
+                        if i + 1u64 >= n { fail Malformed {} }
+                        let e2: u8 = pb.byte(i + 1u64)
+                        hi = if e2 == 110u8 { 10u8 } else if e2 == 114u8 { 13u8 } else if e2 == 116u8 { 9u8 } else { e2 }
+                        i = i + 2u64
+                    } else {
+                        i = i + 1u64
+                    }
+                    if lo > hi { fail Malformed {} }
+                }
+                cls_items = cls_items + 1u64
+                ops = ops + 1u64
+                if ops > opts.max_ops { fail BudgetExceeded {} }
+            }
+            if !found_end { fail Malformed {} }
+            prev_atom = true
+        } else {
+            ops = ops + 1u64
+            i = i + 1u64
+            prev_atom = true
+        }
+        if ops > opts.max_ops { fail BudgetExceeded {} }
+    }
+    CompiledRegex { pattern: pattern, compile_ops: ops, max_ops: opts.max_ops }
+}
+
+priv fn atom_span(pat: [u8], pi: u64) -> u64 {
+    if pi >= pat.len() { return 0u64 }
+    if pat[pi] == 92u8 && pi + 1u64 < pat.len() { return 2u64 }
+    if pat[pi] == 91u8 {
+        let j: u64 = pi + 1u64
+        if j < pat.len() && pat[j] == 94u8 { j = j + 1u64 }
+        let items: u64 = 0u64
+        while j < pat.len() {
+            if pat[j] == 93u8 && items > 0u64 { return j + 1u64 - pi }
+            if pat[j] == 92u8 && j + 1u64 < pat.len() { j = j + 2u64 } else { j = j + 1u64 }
+            items = items + 1u64
+        }
+    }
+    1u64
+}
+
+priv fn match_atom_budget(pat: [u8], pi: u64, span: u64, txt_ch: u8, mut steps: u64, max_ops: u64) -> bool fails { BudgetExceeded } {
+    if span == 2u64 && pat[pi] == 92u8 {
+        return match_escape(pat[pi + 1u64], txt_ch)
+    }
+    if span >= 3u64 && pat[pi] == 91u8 {
+        let j: u64 = pi + 1u64
+        let neg: bool = false
+        if pat[j] == 94u8 { neg = true; j = j + 1u64 }
+        let end_j: u64 = pi + span - 1u64
+        let hit: bool = false
+        while j < end_j {
+            steps = steps + 1u64
+            if steps > max_ops { fail BudgetExceeded {} }
+            let next_j: u64 = j
+            let is_esc: bool = pat[j] == 92u8 && j + 1u64 < end_j
+            let esc_ch: u8 = if is_esc { pat[j + 1u64] } else { 0u8 }
+            let lo: u8 = decode_cls_char(pat, j, end_j, mut next_j)
+            j = next_j
+            if j + 1u64 < end_j && pat[j] == 45u8 {
+                let next_h: u64 = j + 1u64
+                let hi: u8 = decode_cls_char(pat, j + 1u64, end_j, mut next_h)
+                j = next_h
+                if txt_ch >= lo && txt_ch <= hi { hit = true }
+            } else if is_esc && (esc_ch == 100u8 || esc_ch == 68u8 || esc_ch == 119u8 || esc_ch == 87u8 || esc_ch == 115u8 || esc_ch == 83u8) {
+                if match_escape(esc_ch, txt_ch) { hit = true }
+            } else if lo == txt_ch {
+                hit = true
+            }
+        }
+        return if neg { !hit } else { hit }
+    }
+    pat[pi] == 46u8 || pat[pi] == txt_ch
+}
+
+priv fn match_here_budget(pat: [u8], pi: u64, txt: [u8], ti: u64, mut steps: u64, max_ops: u64) -> i64 fails { BudgetExceeded } {
+    steps = steps + 1u64
+    if steps > max_ops { fail BudgetExceeded {} }
+    if pi >= pat.len() { return ti.to_i64() }
+    if pat[pi] == 36u8 && pi + 1u64 == pat.len() {
+        return if ti == txt.len() { ti.to_i64() } else { -1i64 }
+    }
+    let sp: u64 = atom_span(pat, pi)
+    let qi: u64 = pi + sp
+    if qi < pat.len() && pat[qi] == 42u8 {
+        return match_star_budget(pat, pi, sp, qi + 1u64, txt, ti, mut steps, max_ops)
+    }
+    if qi < pat.len() && pat[qi] == 43u8 {
+        if ti < txt.len() && match_atom_budget(pat, pi, sp, txt[ti], mut steps, max_ops)? {
+            return match_star_budget(pat, pi, sp, qi + 1u64, txt, ti + 1u64, mut steps, max_ops)
+        }
+        return -1i64
+    }
+    if qi < pat.len() && pat[qi] == 63u8 {
+        // Greedy `?`: try consuming the atom first, then backtrack to skipping.
+        if ti < txt.len() && match_atom_budget(pat, pi, sp, txt[ti], mut steps, max_ops)? {
+            let e1: i64 = match_here_budget(pat, qi + 1u64, txt, ti + 1u64, mut steps, max_ops)?
+            if e1 >= 0i64 { return e1 }
+        }
+        return match_here_budget(pat, qi + 1u64, txt, ti, mut steps, max_ops)
+    }
+    if ti < txt.len() && match_atom_budget(pat, pi, sp, txt[ti], mut steps, max_ops)? {
+        return match_here_budget(pat, qi, txt, ti + 1u64, mut steps, max_ops)
+    }
+    -1i64
+}
+
+priv fn match_star_budget(pat: [u8], atom_pi: u64, sp: u64, next_pi: u64, txt: [u8], ti0: u64, mut steps: u64, max_ops: u64) -> i64 fails { BudgetExceeded } {
+    let max_ti: u64 = ti0
+    while max_ti < txt.len() && match_atom_budget(pat, atom_pi, sp, txt[max_ti], mut steps, max_ops)? {
+        steps = steps + 1u64
+        if steps > max_ops { fail BudgetExceeded {} }
+        max_ti = max_ti + 1u64
+    }
+    let ti: u64 = max_ti
     while true {
-        if match_here(pat, pi, txt, ti) { return true }
-        if ti >= txt.len() || !match_char(ch, txt[ti]) { return false }
+        let e: i64 = match_here_budget(pat, next_pi, txt, ti, mut steps, max_ops)?
+        if e >= 0i64 { return e }
+        if ti <= ti0 { break }
+        ti = ti - 1u64
+    }
+    -1i64
+}
+
+pub fn find_end(rx: CompiledRegex, text: str, start: u64) -> i64 fails { BudgetExceeded } {
+    let pb: Bytes = std.bytes.from_str(rx.pattern)
+    let tb: Bytes = std.bytes.from_str(text)
+    let p: [u8] = pb.view_of()
+    let t: [u8] = tb.view_of()
+    if start > t.len() { return -1i64 }
+    let pi: u64 = 0u64
+    if p.len() > 0u64 && p[0] == 94u8 {
+        if start != 0u64 { return -1i64 }
+        pi = 1u64
+    }
+    let steps: u64 = 0u64
+    match_here_budget(p, pi, t, start, mut steps, rx.max_ops)
+}
+
+pub fn find_first(rx: CompiledRegex, text: str) -> (i64, i64) fails { BudgetExceeded } {
+    let pb: Bytes = std.bytes.from_str(rx.pattern)
+    let tb: Bytes = std.bytes.from_str(text)
+    let p: [u8] = pb.view_of()
+    let t: [u8] = tb.view_of()
+    let steps: u64 = 0u64
+    if p.len() > 0u64 && p[0] == 94u8 {
+        let e: i64 = match_here_budget(p, 1u64, t, 0u64, mut steps, rx.max_ops)?
+        return if e >= 0i64 { (0i64, e) } else { (-1i64, -1i64) }
+    }
+    let ti: u64 = 0u64
+    while ti <= t.len() {
+        let e: i64 = match_here_budget(p, 0u64, t, ti, mut steps, rx.max_ops)?
+        if e >= 0i64 { return (ti.to_i64(), e) }
         ti = ti + 1u64
     }
-    false
+    (-1i64, -1i64)
 }
 
 pub fn is_match(pattern: str, text: str) -> bool {
-    let pb: Bytes = std.bytes.from_str(pattern)
-    let tb: Bytes = std.bytes.from_str(text)
-    let p: [u8] = pb.view_of(); let t: [u8] = tb.view_of()
-    if p.len() > 0u64 && p[0] == 94u8 { return match_here(p, 1u64, t, 0u64) }
-    for ti in 0..(t.len() + 1u64) {
-        if match_here(p, 0u64, t, ti) { return true }
-    }
-    false
+    let rx: CompiledRegex = try { compile_with_options(pattern, default_compile_options())? } catch { _ => return false }
+    let (s, _e): (i64, i64) = try { find_first(rx, text)? } catch { _ => return false }
+    s >= 0i64
 }
 
 test "regex_anchors_wildcards_and_quantifiers" {
     assert is_match("^fer+o$", "ferrrro") && !is_match("^fer+o$", "feo")
     assert is_match("a.*z", "xxabbbczz") && is_match("colou?r", "color") && is_match("colou?r", "colour")
     assert !is_match("^abc$", "abcd")
+}
+
+test "regex_compile_options_find_end_and_redos_budget" {
+    // Greedy `?`
+    let qrx: CompiledRegex = try { compile_with_options("ab?", default_compile_options())? } catch { _ => CompiledRegex { pattern: "", compile_ops: 0u64, max_ops: 0u64 } }
+    let (qs, qe): (i64, i64) = try { find_first(qrx, "ab")? } catch { _ => (-2i64, -2i64) }
+    assert qs == 0i64 && qe == 2i64
+    // Character ranges & shorthand escapes
+    let rrx: CompiledRegex = try { compile_with_options("[a-z0-9]+\\s+\\d+\\w*", CompileOptions { max_ops: 500u64 })? } catch { _ => CompiledRegex { pattern: "", compile_ops: 0u64, max_ops: 0u64 } }
+    let (rs, re): (i64, i64) = try { find_first(rrx, "-- item9 42ok!")? } catch { _ => (-2i64, -2i64) }
+    assert rs == 3i64 && re == 13i64
+    let rx: CompiledRegex = try { compile_with_options("[abc]+\\.ok", CompileOptions { max_ops: 200u64 })? } catch { _ => CompiledRegex { pattern: "", compile_ops: 0u64, max_ops: 0u64 } }
+    assert regex_compile_ops(rx) > 0u64 && regex_max_ops(rx) == 200u64
+    let e: i64 = try { find_end(rx, "xxabba.ok!", 2u64)? } catch { _ => -2i64 }
+    assert e == 9i64
+    // Compile budget exceeded (including inside unclosed `[...`)
+    let c_over: bool = try { let _ = compile_with_options("abcdefghijkl", CompileOptions { max_ops: 4u64 })?; false } catch { _ => true }
+    let cls_over: bool = try { let _ = compile_with_options("[abcdefghij", CompileOptions { max_ops: 4u64 })?; false } catch { _ => true }
+    assert c_over && cls_over
+    // Malformed patterns rejected (incl inverted range [z-a])
+    let m1: bool = try { let _ = compile_with_options("*abc", default_compile_options())?; false } catch { _ => true }
+    let m2: bool = try { let _ = compile_with_options("[abc", default_compile_options())?; false } catch { _ => true }
+    let m3: bool = try { let _ = compile_with_options("abc\\", default_compile_options())?; false } catch { _ => true }
+    let m4: bool = try { let _ = compile_with_options("[z-a]", default_compile_options())?; false } catch { _ => true }
+    assert m1 && m2 && m3 && m4
+    // Adversarial ReDoS terminates cleanly with BudgetExceeded
+    let evil: CompiledRegex = try { compile_with_options("a*a*a*a*a*a*a*a*b", CompileOptions { max_ops: 500u64 })? } catch { _ => CompiledRegex { pattern: "", compile_ops: 0u64, max_ops: 0u64 } }
+    let redos_blocked: bool = try { let _ = find_end(evil, "aaaaaaaaaaaaaaaaaaaaaaaaac", 0u64)?; false } catch { _ => true }
+    assert redos_blocked
 }

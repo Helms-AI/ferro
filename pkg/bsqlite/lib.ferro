@@ -1,12 +1,42 @@
-// Ferro pkg.bsqlite: SQLite3 file header, slotted page engine & indexed row query core.
+// Ferro pkg.bsqlite: SQLite3 file header, OpenBytes/export_bytes in-memory DB,
+// seeded RFC 8439 ChaCha20 RNG (fail-closed counter exhaustion), FTS5 w/ bounded tombstones & row query core.
 namespace pkg.bsqlite;
 
+pub struct NotFound {}
+pub struct Malformed {}
+pub struct TooLarge {}
+pub struct Exhausted {}
+
 pub const DEFAULT_PAGE_SIZE: u32 = 4096u32
+pub const MAX_IMPORT_BYTES: u64 = 67108864u64
+pub const DEFAULT_MAX_TOMBSTONES: u64 = 1024u64
 
 pub struct SqlTable {
     priv row_ids: Vec<i64>,
     priv col_a: Vec<i64>,
     priv col_b: Vec<i64>,
+}
+
+pub struct InMemDb {
+    pub page_size: u32,
+    pub page_count: u32,
+    priv raw: Bytes,
+}
+
+pub struct ChaCha20Rng {
+    priv key: Vec<u32>,
+    priv nonce: Vec<u32>,
+    priv counter: u32,
+    priv exhausted: bool,
+    priv block: Vec<u32>,
+    priv pos: u64,
+}
+
+pub struct Fts5Index {
+    priv doc_ids: Vec<i64>,
+    priv doc_texts: Vec<str>,
+    priv tombstones: Vec<i64>,
+    pub max_tombstones: u64,
 }
 
 pub fn make_sqlite3_header(page_size: u16, page_count: u32) -> Bytes {
@@ -33,12 +63,46 @@ pub fn is_valid_sqlite3_header(hdr: [u8]) -> bool {
     hdr[15] == 0u8
 }
 
+pub fn parse_sqlite3_page_size(hdr: [u8]) -> u32 fails { Malformed } {
+    if hdr.len() < 100u64 { fail Malformed {} }
+    let raw_ps: u32 = (hdr[16].to_u32() << 8u32) | hdr[17].to_u32()
+    if raw_ps == 1u32 { return 65536u32 }
+    if raw_ps < 512u32 || raw_ps > 32768u32 { fail Malformed {} }
+    if (raw_ps & (raw_ps - 1u32)) != 0u32 { fail Malformed {} }
+    raw_ps
+}
+
+pub fn open_bytes(data: [u8], max_bytes: u64) -> InMemDb fails { Malformed, TooLarge } {
+    if max_bytes == 0u64 || max_bytes > MAX_IMPORT_BYTES { fail TooLarge {} }
+    if data.len() > max_bytes { fail TooLarge {} }
+    if !is_valid_sqlite3_header(data) { fail Malformed {} }
+    let ps: u32 = parse_sqlite3_page_size(data)?
+    let pc: u32 = (data[28].to_u32() << 24u32)
+        | (data[29].to_u32() << 16u32)
+        | (data[30].to_u32() << 8u32)
+        | data[31].to_u32()
+    if pc > 0u32 && pc.to_u64() > max_bytes / ps.to_u64() {
+        fail TooLarge {}
+    }
+    let copy: Bytes = Bytes.with_capacity(data.len())
+    for i in 0..data.len() { copy.push_byte(data[i]) }
+    InMemDb { page_size: ps, page_count: pc, raw: copy }
+}
+
+pub fn export_bytes(db: InMemDb) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(db.raw.len())
+    for i in 0..db.raw.len() { out.push_byte(db.raw.byte(i)) }
+    out
+}
+
 pub fn table_new() -> SqlTable {
     SqlTable { row_ids: Vec.new<i64>(), col_a: Vec.new<i64>(), col_b: Vec.new<i64>() }
 }
 
 pub fn table_insert(mut t: SqlTable, id: i64, a: i64, b: i64) {
-    t.row_ids.push(id); t.col_a.push(a); t.col_b.push(b)
+    t.row_ids.push(id)
+    t.col_a.push(a)
+    t.col_b.push(b)
 }
 
 pub fn select_sum_b_where_a_gt(t: SqlTable, min_a: i64) -> i64 {
@@ -54,6 +118,243 @@ pub fn select_by_rowid(t: SqlTable, id: i64) -> i64 fails { NotFound } {
     fail NotFound {}
 }
 
+priv fn load_u32_le(src: [u8], off: u64) -> u32 {
+    src[off].to_u32()
+        | (src[off + 1u64].to_u32() << 8u32)
+        | (src[off + 2u64].to_u32() << 16u32)
+        | (src[off + 3u64].to_u32() << 24u32)
+}
+
+@overflow(wrap)
+priv fn rotl32(x: u32, n: u32) -> u32 {
+    (x << n) | (x >> (32u32 - n))
+}
+
+@overflow(wrap)
+priv fn chacha_qr(mut s: Vec<u32>, a: u64, b: u64, c: u64, d: u64) {
+    s[a] = s[a] + s[b]
+    s[d] = rotl32(s[d] ^ s[a], 16u32)
+    s[c] = s[c] + s[d]
+    s[b] = rotl32(s[b] ^ s[c], 12u32)
+    s[a] = s[a] + s[b]
+    s[d] = rotl32(s[d] ^ s[a], 8u32)
+    s[c] = s[c] + s[d]
+    s[b] = rotl32(s[b] ^ s[c], 7u32)
+}
+
+@overflow(wrap)
+priv fn chacha20_refill(mut rng: ChaCha20Rng) fails { Exhausted } {
+    if rng.exhausted { fail Exhausted {} }
+    let init: Vec<u32> = Vec.with_capacity(16u64)
+    init.push(0x61707865u32)
+    init.push(0x3320646eu32)
+    init.push(0x79622d32u32)
+    init.push(0x6b206574u32)
+    for ki in 0..8u64 { init.push(rng.key[ki]) }
+    init.push(rng.counter)
+    for ni in 0..3u64 { init.push(rng.nonce[ni]) }
+    let w: Vec<u32> = Vec.with_capacity(16u64)
+    for i in 0..16u64 { w.push(init[i]) }
+    for _r in 0..10u64 {
+        chacha_qr(mut w, 0u64, 4u64, 8u64, 12u64)
+        chacha_qr(mut w, 1u64, 5u64, 9u64, 13u64)
+        chacha_qr(mut w, 2u64, 6u64, 10u64, 14u64)
+        chacha_qr(mut w, 3u64, 7u64, 11u64, 15u64)
+        chacha_qr(mut w, 0u64, 5u64, 10u64, 15u64)
+        chacha_qr(mut w, 1u64, 6u64, 11u64, 12u64)
+        chacha_qr(mut w, 2u64, 7u64, 8u64, 13u64)
+        chacha_qr(mut w, 3u64, 4u64, 9u64, 14u64)
+    }
+    rng.block.clear()
+    for i in 0..16u64 { rng.block.push(w[i] + init[i]) }
+    if rng.counter == 0xffffffffu32 {
+        rng.exhausted = true
+    } else {
+        rng.counter = rng.counter + 1u32
+    }
+    rng.pos = 0u64
+}
+
+pub fn chacha20_seed(key32: [u8], nonce12: [u8], counter: u32) -> ChaCha20Rng fails { Malformed } {
+    if key32.len() != 32u64 || nonce12.len() != 12u64 { fail Malformed {} }
+    let k: Vec<u32> = Vec.with_capacity(8u64)
+    for i in 0..8u64 { k.push(load_u32_le(key32, i * 4u64)) }
+    let n: Vec<u32> = Vec.with_capacity(3u64)
+    for i in 0..3u64 { n.push(load_u32_le(nonce12, i * 4u64)) }
+    let blk: Vec<u32> = Vec.with_capacity(16u64)
+    ChaCha20Rng { key: k, nonce: n, counter: counter, exhausted: false, block: blk, pos: 16u64 }
+}
+
+pub fn chacha20_next_u32(mut rng: ChaCha20Rng) -> u32 fails { Exhausted } {
+    if rng.pos >= 16u64 { chacha20_refill(mut rng)? }
+    let v: u32 = rng.block[rng.pos]
+    rng.pos = rng.pos + 1u64
+    v
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_tok_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn doc_has_term_prefix(doc: str, term: str) -> bool {
+    if term.len() == 0u64 { return false }
+    let i: u64 = 0u64
+    let n: u64 = doc.len()
+    while i < n {
+        while i < n && !is_tok_char(doc.byte(i)) { i = i + 1u64 }
+        let s: u64 = i
+        while i < n && is_tok_char(doc.byte(i)) { i = i + 1u64 }
+        let tlen: u64 = i - s
+        if tlen >= term.len() {
+            let ok: bool = true
+            let j: u64 = 0u64
+            while j < term.len() {
+                if ascii_lower(doc.byte(s + j)) != term.byte(j) { ok = false; break }
+                j = j + 1u64
+            }
+            if ok { return true }
+        }
+    }
+    false
+}
+
+priv fn split_query_terms_lower(query: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    let n: u64 = query.len()
+    while i < n {
+        while i < n && (query.byte(i) == 32u8 || query.byte(i) == 9u8 || query.byte(i) == 10u8 || query.byte(i) == 13u8) {
+            i = i + 1u64
+        }
+        let s: u64 = i
+        while i < n && query.byte(i) != 32u8 && query.byte(i) != 9u8 && query.byte(i) != 10u8 && query.byte(i) != 13u8 {
+            i = i + 1u64
+        }
+        if i > s {
+            let b: Bytes = Bytes.with_capacity(i - s)
+            let k: u64 = s
+            while k < i { b.push_byte(ascii_lower(query.byte(k))); k = k + 1u64 }
+            out.push(std.bytes.to_str(b.view_of()))
+        }
+    }
+    out
+}
+
+priv fn is_tombstoned(idx: Fts5Index, doc_id: i64) -> bool {
+    let i: u64 = 0u64
+    while i < idx.tombstones.len() {
+        if idx.tombstones[i] == doc_id { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn has_doc_id(idx: Fts5Index, doc_id: i64) -> bool {
+    let i: u64 = 0u64
+    while i < idx.doc_ids.len() {
+        if idx.doc_ids[i] == doc_id { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn fts5_new(max_tombstones: u64) -> Fts5Index {
+    let cap: u64 = if max_tombstones == 0u64 { 1u64 } else if max_tombstones > 65536u64 { 65536u64 } else { max_tombstones }
+    Fts5Index {
+        doc_ids: Vec.new<i64>(),
+        doc_texts: Vec.new<str>(),
+        tombstones: Vec.new<i64>(),
+        max_tombstones: cap,
+    }
+}
+
+pub fn fts5_tombstone_count(idx: Fts5Index) -> u64 { idx.tombstones.len() }
+
+pub fn fts5_live_count(idx: Fts5Index) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < idx.doc_ids.len() {
+        if !is_tombstoned(idx, idx.doc_ids[i]) { n = n + 1u64 }
+        i = i + 1u64
+    }
+    n
+}
+
+priv fn fts5_compact(mut idx: Fts5Index) {
+    let new_ids: Vec<i64> = Vec.new<i64>()
+    let new_txts: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < idx.doc_ids.len() {
+        let did: i64 = idx.doc_ids[i]
+        if !is_tombstoned(idx, did) {
+            new_ids.push(did)
+            new_txts.push(idx.doc_texts[i])
+        }
+        i = i + 1u64
+    }
+    idx.doc_ids = new_ids
+    idx.doc_texts = new_txts
+    idx.tombstones.clear()
+}
+
+pub fn fts5_add_doc(mut idx: Fts5Index, doc_id: i64, text: str) {
+    if is_tombstoned(idx, doc_id) {
+        let kept: Vec<i64> = Vec.new<i64>()
+        let ti: u64 = 0u64
+        while ti < idx.tombstones.len() {
+            if idx.tombstones[ti] != doc_id { kept.push(idx.tombstones[ti]) }
+            ti = ti + 1u64
+        }
+        idx.tombstones = kept
+    }
+    let i: u64 = 0u64
+    while i < idx.doc_ids.len() {
+        if idx.doc_ids[i] == doc_id {
+            idx.doc_texts[i] = text
+            return
+        }
+        i = i + 1u64
+    }
+    idx.doc_ids.push(doc_id)
+    idx.doc_texts.push(text)
+}
+
+pub fn fts5_delete_doc(mut idx: Fts5Index, doc_id: i64) {
+    if !has_doc_id(idx, doc_id) { return }
+    if !is_tombstoned(idx, doc_id) {
+        idx.tombstones.push(doc_id)
+    }
+    if idx.tombstones.len() >= idx.max_tombstones {
+        fts5_compact(mut idx)
+    }
+}
+
+pub fn fts5_search(idx: Fts5Index, query: str) -> Vec<i64> {
+    let out: Vec<i64> = Vec.new<i64>()
+    let terms: Vec<str> = split_query_terms_lower(query)
+    if terms.len() == 0u64 { return out }
+    let i: u64 = 0u64
+    while i < idx.doc_ids.len() {
+        let did: i64 = idx.doc_ids[i]
+        if !is_tombstoned(idx, did) {
+            let txt: str = idx.doc_texts[i]
+            let all_ok: bool = true
+            let ti: u64 = 0u64
+            while ti < terms.len() {
+                if !doc_has_term_prefix(txt, terms[ti]) { all_ok = false; break }
+                ti = ti + 1u64
+            }
+            if all_ok { out.push(did) }
+        }
+        i = i + 1u64
+    }
+    out
+}
+
 test "bsqlite_header_and_query_engine" {
     let hdr: Bytes = make_sqlite3_header(4096u16, 12u32)
     assert hdr.len() == 100u64 && is_valid_sqlite3_header(hdr.view_of())
@@ -63,4 +364,87 @@ test "bsqlite_header_and_query_engine" {
     table_insert(mut tbl, 3i64, 75i64, 400i64)
     assert select_sum_b_where_a_gt(tbl, 20i64) == 650i64
     assert (try { select_by_rowid(tbl, 2i64)? } catch { _ => 0i64 }) == 250i64
+}
+
+test "bsqlite_open_export_bounds_and_page_size" {
+    let hdr: Bytes = make_sqlite3_header(4096u16, 4u32)
+    let db: InMemDb = try { open_bytes(hdr.view_of(), 65536u64)? } catch { _ => InMemDb { page_size: 0u32, page_count: 0u32, raw: Bytes.new() } }
+    assert db.page_size == 4096u32 && db.page_count == 4u32
+    let exp: Bytes = export_bytes(db)
+    assert exp.len() == 100u64 && is_valid_sqlite3_header(exp.view_of())
+    exp.push_byte(0x42u8)
+    assert export_bytes(db).len() == 100u64
+    let h64k: Bytes = make_sqlite3_header(1u16, 1u32)
+    let ps64k: u32 = try { parse_sqlite3_page_size(h64k.view_of())? } catch { _ => 0u32 }
+    assert ps64k == 65536u32
+    // Overflow check: u32::MAX pages * 65536
+    let hov: Bytes = make_sqlite3_header(1u16, 0xffffffffu32)
+    let ov_rej: bool = try { let _ = open_bytes(hov.view_of(), MAX_IMPORT_BYTES)?; false } catch { _ => true }
+    assert ov_rej
+    let hbad: Bytes = make_sqlite3_header(3000u16, 1u32)
+    let bad_ps: bool = try { let _ = open_bytes(hbad.view_of(), 65536u64)?; false } catch { _ => true }
+    assert bad_ps
+    let hbig: Bytes = make_sqlite3_header(4096u16, 100u32)
+    let big_rej: bool = try { let _ = open_bytes(hbig.view_of(), 8192u64)?; false } catch { _ => true }
+    assert big_rej
+    let raw_rej: bool = try { let _ = open_bytes(hdr.view_of(), 50u64)?; false } catch { _ => true }
+    assert raw_rej
+    let m_rej: bool = try { let _ = open_bytes(std.bytes.from_str("not sqlite").view_of(), 65536u64)?; false } catch { _ => true }
+    assert m_rej
+}
+
+test "bsqlite_chacha20_rfc8439_vector_and_exhaustion" {
+    let key: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { key.push_byte(i.to_u8()) }
+    let nonce: Bytes = Bytes.with_capacity(12u64)
+    nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(9u8)
+    nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(0x4au8)
+    nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(0u8); nonce.push_byte(0u8)
+    let rng: ChaCha20Rng = try { chacha20_seed(key.view_of(), nonce.view_of(), 1u32)? } catch { _ => ChaCha20Rng { key: Vec.new<u32>(), nonce: Vec.new<u32>(), counter: 0u32, exhausted: true, block: Vec.new<u32>(), pos: 16u64 } }
+    let w0: u32 = try { chacha20_next_u32(mut rng)? } catch { _ => 0u32 }
+    let w1: u32 = try { chacha20_next_u32(mut rng)? } catch { _ => 0u32 }
+    let w2: u32 = try { chacha20_next_u32(mut rng)? } catch { _ => 0u32 }
+    let w3: u32 = try { chacha20_next_u32(mut rng)? } catch { _ => 0u32 }
+    assert w0 == 0xe4e7f110u32
+    assert w1 == 0x15593bd1u32
+    assert w2 == 0x1fdd0f50u32
+    assert w3 == 0xc47120a3u32
+    // Fail-closed at u32::MAX counter boundary (no wraparound to 0)
+    let last_rng: ChaCha20Rng = try { chacha20_seed(key.view_of(), nonce.view_of(), 0xffffffffu32)? } catch { _ => ChaCha20Rng { key: Vec.new<u32>(), nonce: Vec.new<u32>(), counter: 0u32, exhausted: true, block: Vec.new<u32>(), pos: 16u64 } }
+    let ok_16: bool = true
+    for _i in 0..16u64 {
+        let step_ok: bool = try { let _ = chacha20_next_u32(mut last_rng)?; true } catch { _ => false }
+        if !step_ok { ok_16 = false }
+    }
+    let word17_exh: bool = try { let _ = chacha20_next_u32(mut last_rng)?; false } catch { _ => true }
+    assert ok_16 && word17_exh
+    let bad_seed: bool = try { let _ = chacha20_seed(std.bytes.from_str("short").view_of(), nonce.view_of(), 0u32)?; false } catch { _ => true }
+    assert bad_seed
+}
+
+test "bsqlite_fts5_search_and_bounded_tombstones" {
+    let idx0: Fts5Index = fts5_new(0u64)
+    assert idx0.max_tombstones == 1u64
+    let idx: Fts5Index = fts5_new(2u64)
+    fts5_add_doc(mut idx, 1i64, "Ferro pure compiler runtime")
+    fts5_add_doc(mut idx, 2i64, "SQLite BTree page cache")
+    fts5_add_doc(mut idx, 3i64, "Ferro streaming Parquet writer")
+    assert fts5_search(idx, "   ").len() == 0u64
+    let r1: Vec<i64> = fts5_search(idx, "fer")
+    assert r1.len() == 2u64 && r1[0] == 1i64 && r1[1] == 3i64
+    // Multi-word AND prefix query
+    let rm: Vec<i64> = fts5_search(idx, "ferro parq")
+    assert rm.len() == 1u64 && rm[0] == 3i64
+    // Phantom delete ignored
+    fts5_delete_doc(mut idx, 999i64)
+    assert fts5_tombstone_count(idx) == 0u64
+    fts5_delete_doc(mut idx, 1i64)
+    assert fts5_tombstone_count(idx) == 1u64
+    // Re-insert clears tombstone
+    fts5_add_doc(mut idx, 1i64, "Ferro restored doc")
+    assert fts5_tombstone_count(idx) == 0u64 && fts5_live_count(idx) == 3u64
+    fts5_delete_doc(mut idx, 1i64)
+    fts5_delete_doc(mut idx, 2i64)
+    assert fts5_tombstone_count(idx) == 0u64 && fts5_live_count(idx) == 1u64
+    assert fts5_search(idx, "sqlite").len() == 0u64
 }

@@ -1,5 +1,9 @@
-// Ferro pkg.grpc: gRPC 5-byte length-prefixed framing & canonical RPC status codes.
+// Ferro pkg.grpc: gRPC framing, RFC 1950 zlib & RFC 8878 Zstd codecs w/ bomb/ratio guards,
+// gRPC-Web binary + strict canonical RFC 4648 base64, and typed StatusDetails (64 KiB cap).
 namespace pkg.grpc;
+
+pub struct Malformed {}
+pub struct TooLarge {}
 
 pub const STATUS_OK: u32 = 0u32
 pub const STATUS_CANCELLED: u32 = 1u32
@@ -8,14 +12,334 @@ pub const STATUS_DEADLINE_EXCEEDED: u32 = 4u32
 pub const STATUS_NOT_FOUND: u32 = 5u32
 pub const STATUS_UNAVAILABLE: u32 = 14u32
 
+pub const MAX_STATUS_DETAILS_BYTES: u64 = 65536u64
+pub const CODEC_IDENTITY: u8 = 0u8
+pub const CODEC_DEFLATE: u8 = 1u8
+pub const CODEC_ZSTD: u8 = 2u8
+pub const GRPC_WEB_DATA_FLAG: u8 = 0x00u8
+pub const GRPC_WEB_TRAILER_FLAG: u8 = 0x80u8
+
+pub struct StatusDetails {
+    pub code: u32,
+    pub message: str,
+    pub details_bin: Bytes,
+}
+
+priv fn push_u16_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+}
+
+priv fn push_u32_le(mut out: Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+}
+
+priv fn push_u64_le(mut out: Bytes, v: u64) {
+    for b in 0..8u64 { out.push_byte(((v >> (b * 8u64)) & 255u64).to_u8()) }
+}
+
+priv fn push_u32_be(mut out: Bytes, v: u64) {
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte((v & 255u64).to_u8())
+}
+
+priv fn read_u16_le(src: [u8], off: u64) -> u64 {
+    src[off].to_u64() | (src[off + 1u64].to_u64() << 8u64)
+}
+
+priv fn read_u32_le(src: [u8], off: u64) -> u64 {
+    src[off].to_u64()
+        | (src[off + 1u64].to_u64() << 8u64)
+        | (src[off + 2u64].to_u64() << 16u64)
+        | (src[off + 3u64].to_u64() << 24u64)
+}
+
+priv fn read_u32_be(src: [u8], off: u64) -> u64 {
+    (src[off].to_u64() << 24u64)
+        | (src[off + 1u64].to_u64() << 16u64)
+        | (src[off + 2u64].to_u64() << 8u64)
+        | src[off + 3u64].to_u64()
+}
+
+priv fn read_u64_le(src: [u8], off: u64) -> u64 {
+    let v: u64 = 0u64
+    for b in 0..8u64 { v = v | (src[off + b].to_u64() << (b * 8u64)) }
+    v
+}
+
+priv fn adler32(data: [u8]) -> u32 {
+    let s1: u64 = 1u64
+    let s2: u64 = 0u64
+    for i in 0..data.len() {
+        s1 = (s1 + data[i].to_u64()) % 65521u64
+        s2 = (s2 + s1) % 65521u64
+    }
+    ((s2 << 16u64) | s1).to_u32()
+}
+
+@overflow(wrap)
+priv fn rotl64(x: u64, r: u64) -> u64 {
+    (x << r) | (x >> (64u64 - r))
+}
+
+@overflow(wrap)
+priv fn xxh64_round(acc: u64, input: u64) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p2: u64 = 0xC2B2AE3D27D4EB4Fu64
+    rotl64(acc + (input * p2), 31u64) * p1
+}
+
+@overflow(wrap)
+priv fn xxh64_merge_round(acc: u64, val: u64) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p4: u64 = 0x85EBCA77C2B2AE63u64
+    ((acc ^ xxh64_round(0u64, val)) * p1) + p4
+}
+
+@overflow(wrap)
+pub fn xxh64_seed0(data: [u8]) -> u64 {
+    let p1: u64 = 0x9E3779B185EBCA87u64
+    let p2: u64 = 0xC2B2AE3D27D4EB4Fu64
+    let p3: u64 = 0x165667B19E3779F9u64
+    let p4: u64 = 0x85EBCA77C2B2AE63u64
+    let p5: u64 = 0x27D4EB2F165667C5u64
+    let n: u64 = data.len()
+    let p: u64 = 0u64
+    let h: u64 = 0u64
+    if n >= 32u64 {
+        let v1: u64 = p1 + p2
+        let v2: u64 = p2
+        let v3: u64 = 0u64
+        let v4: u64 = 0u64 - p1
+        while p + 32u64 <= n {
+            v1 = xxh64_round(v1, read_u64_le(data, p))
+            v2 = xxh64_round(v2, read_u64_le(data, p + 8u64))
+            v3 = xxh64_round(v3, read_u64_le(data, p + 16u64))
+            v4 = xxh64_round(v4, read_u64_le(data, p + 24u64))
+            p = p + 32u64
+        }
+        h = rotl64(v1, 1u64) + rotl64(v2, 7u64) + rotl64(v3, 12u64) + rotl64(v4, 18u64)
+        h = xxh64_merge_round(h, v1)
+        h = xxh64_merge_round(h, v2)
+        h = xxh64_merge_round(h, v3)
+        h = xxh64_merge_round(h, v4)
+    } else {
+        h = p5
+    }
+    h = h + n
+    while p + 8u64 <= n {
+        let k1: u64 = xxh64_round(0u64, read_u64_le(data, p))
+        h = (rotl64(h ^ k1, 27u64) * p1) + p4
+        p = p + 8u64
+    }
+    while p + 4u64 <= n {
+        let k2: u64 = read_u32_le(data, p)
+        h = (rotl64(h ^ (k2 * p1), 23u64) * p2) + p3
+        p = p + 4u64
+    }
+    while p < n {
+        h = rotl64(h ^ (data[p].to_u64() * p5), 11u64) * p1
+        p = p + 1u64
+    }
+    h = h ^ (h >> 33u64)
+    h = h * p2
+    h = h ^ (h >> 29u64)
+    h = h * p3
+    h ^ (h >> 32u64)
+}
+
+pub fn zlib_compress_stored(data: [u8]) -> Bytes {
+    let n: u64 = data.len()
+    let out: Bytes = Bytes.with_capacity(n + 24u64)
+    out.push_byte(0x78u8)
+    out.push_byte(0x01u8)
+    if n == 0u64 {
+        out.push_byte(0x01u8)
+        push_u16_le(mut out, 0u64)
+        push_u16_le(mut out, 0xffffu64)
+    } else {
+        let off: u64 = 0u64
+        while off < n {
+            let rem: u64 = n - off
+            let chunk: u64 = if rem > 65535u64 { 65535u64 } else { rem }
+            out.push_byte(if off + chunk == n { 0x01u8 } else { 0x00u8 })
+            push_u16_le(mut out, chunk)
+            push_u16_le(mut out, chunk ^ 0xffffu64)
+            for i in 0..chunk { out.push_byte(data[off + i]) }
+            off = off + chunk
+        }
+    }
+    push_u32_be(mut out, adler32(data).to_u64())
+    out
+}
+
+pub fn zlib_decompress_bounded(src: [u8], max_out: u64) -> Bytes fails { Malformed, TooLarge } {
+    if src.len() < 11u64 { fail Malformed {} }
+    let cmf: u64 = src[0].to_u64()
+    let flg: u64 = src[1].to_u64()
+    if (cmf & 0x0fu64) != 8u64 || (cmf >> 4u64) > 7u64 || ((cmf * 256u64 + flg) % 31u64) != 0u64 || (flg & 0x20u64) != 0u64 {
+        fail Malformed {}
+    }
+    let pos: u64 = 2u64
+    let trailer_lim: u64 = src.len() - 4u64
+    let out: Bytes = Bytes.with_capacity(64u64)
+    let done: bool = false
+    while !done {
+        if pos + 5u64 > trailer_lim { fail Malformed {} }
+        let hdr: u8 = src[pos]
+        pos = pos + 1u64
+        if ((hdr >> 1u8) & 0x03u8) != 0u8 || (hdr & 0xf8u8) != 0u8 { fail Malformed {} }
+        done = (hdr & 0x01u8) != 0u8
+        let blen: u64 = read_u16_le(src, pos)
+        let nlen: u64 = read_u16_le(src, pos + 2u64)
+        pos = pos + 4u64
+        if (blen ^ nlen) != 0xffffu64 || pos + blen > trailer_lim { fail Malformed {} }
+        if out.len() > max_out || blen > max_out - out.len() { fail TooLarge {} }
+        for i in 0..blen { out.push_byte(src[pos + i]) }
+        pos = pos + blen
+    }
+    if pos != trailer_lim { fail Malformed {} }
+    if adler32(out.view_of()).to_u64() != read_u32_be(src, pos) { fail Malformed {} }
+    out
+}
+
+pub fn zstd_compress_rfc8878(data: [u8]) -> Bytes {
+    let n: u64 = data.len()
+    let out: Bytes = Bytes.with_capacity(n + 32u64)
+    out.push_byte(0x28u8); out.push_byte(0xb5u8); out.push_byte(0x2fu8); out.push_byte(0xfdu8)
+    if n < 256u64 {
+        out.push_byte(0x24u8)
+        out.push_byte(n.to_u8())
+    } else if n < 65792u64 {
+        out.push_byte(0x64u8)
+        push_u16_le(mut out, n - 256u64)
+    } else if n <= 0xffffffffu64 {
+        out.push_byte(0xa4u8)
+        push_u32_le(mut out, n)
+    } else {
+        out.push_byte(0xe4u8)
+        push_u64_le(mut out, n)
+    }
+    if n == 0u64 {
+        out.push_byte(0x01u8); out.push_byte(0x00u8); out.push_byte(0x00u8)
+    } else {
+        let off: u64 = 0u64
+        while off < n {
+            let rem: u64 = n - off
+            let chunk: u64 = if rem > 131072u64 { 131072u64 } else { rem }
+            let is_last: u64 = if off + chunk == n { 1u64 } else { 0u64 }
+            let uniform: bool = chunk >= 4u64
+            let b0: u8 = data[off]
+            if uniform {
+                let k: u64 = 1u64
+                while k < chunk {
+                    if data[off + k] != b0 { uniform = false; break }
+                    k = k + 1u64
+                }
+            }
+            let btype: u64 = if uniform { 1u64 } else { 0u64 }
+            let bh: u64 = is_last | (btype << 1u64) | (chunk << 3u64)
+            out.push_byte((bh & 255u64).to_u8())
+            out.push_byte(((bh >> 8u64) & 255u64).to_u8())
+            out.push_byte(((bh >> 16u64) & 255u64).to_u8())
+            if uniform {
+                out.push_byte(b0)
+            } else {
+                for i in 0..chunk { out.push_byte(data[off + i]) }
+            }
+            off = off + chunk
+        }
+    }
+    push_u32_le(mut out, xxh64_seed0(data) & 0xffffffffu64)
+    out
+}
+
+pub fn zstd_decompress_rfc8878_bounded(src: [u8], max_out: u64) -> Bytes fails { Malformed, TooLarge } {
+    if src.len() < 9u64 { fail Malformed {} }
+    if src[0] != 0x28u8 || src[1] != 0xb5u8 || src[2] != 0x2fu8 || src[3] != 0xfdu8 { fail Malformed {} }
+    let fhd: u8 = src[4]
+    // RFC 8878 §3.1.1.1.1: reject Reserved bit 3 (0x08); ignore Unused bit 4 (0x10).
+    if (fhd & 0x08u8) != 0u8 { fail Malformed {} }
+    let fcs_flag: u8 = (fhd >> 6u8) & 0x03u8
+    let single_seg: bool = (fhd & 0x20u8) != 0u8
+    let has_cksum: bool = (fhd & 0x04u8) != 0u8
+    let dict_flag: u8 = fhd & 0x03u8
+    let pos: u64 = 5u64
+    if !single_seg {
+        if pos >= src.len() { fail Malformed {} }
+        pos = pos + 1u64
+    }
+    let dict_len: u64 = if dict_flag == 0u8 { 0u64 } else if dict_flag == 1u8 { 1u64 } else if dict_flag == 2u8 { 2u64 } else { 4u64 }
+    if pos + dict_len > src.len() { fail Malformed {} }
+    pos = pos + dict_len
+    let has_fcs: bool = single_seg || fcs_flag != 0u8
+    let fcs_val: u64 = 0u64
+    if has_fcs {
+        if fcs_flag == 0u8 {
+            if pos + 1u64 > src.len() { fail Malformed {} }
+            fcs_val = src[pos].to_u64()
+            pos = pos + 1u64
+        } else if fcs_flag == 1u8 {
+            if pos + 2u64 > src.len() { fail Malformed {} }
+            fcs_val = read_u16_le(src, pos) + 256u64
+            pos = pos + 2u64
+        } else if fcs_flag == 2u8 {
+            if pos + 4u64 > src.len() { fail Malformed {} }
+            fcs_val = read_u32_le(src, pos)
+            pos = pos + 4u64
+        } else {
+            if pos + 8u64 > src.len() { fail Malformed {} }
+            fcs_val = read_u64_le(src, pos)
+            pos = pos + 8u64
+        }
+        if fcs_val > max_out { fail TooLarge {} }
+    }
+    let cksum_bytes: u64 = if has_cksum { 4u64 } else { 0u64 }
+    if pos + cksum_bytes > src.len() { fail Malformed {} }
+    let end_lim: u64 = src.len() - cksum_bytes
+    let out: Bytes = Bytes.with_capacity(if has_fcs && fcs_val < 65536u64 { fcs_val } else { 64u64 })
+    let last_blk: bool = false
+    while !last_blk {
+        if pos + 3u64 > end_lim { fail Malformed {} }
+        let bh: u64 = src[pos].to_u64() | (src[pos + 1u64].to_u64() << 8u64) | (src[pos + 2u64].to_u64() << 16u64)
+        pos = pos + 3u64
+        last_blk = (bh & 1u64) != 0u64
+        let btype: u64 = (bh >> 1u64) & 3u64
+        let bsize: u64 = bh >> 3u64
+        if bsize > 131072u64 { fail Malformed {} }
+        if out.len() > max_out || bsize > max_out - out.len() { fail TooLarge {} }
+        if btype == 0u64 {
+            if pos + bsize > end_lim { fail Malformed {} }
+            for i in 0..bsize { out.push_byte(src[pos + i]) }
+            pos = pos + bsize
+        } else if btype == 1u64 {
+            if pos + 1u64 > end_lim { fail Malformed {} }
+            let fill: u8 = src[pos]
+            pos = pos + 1u64
+            for _i in 0..bsize { out.push_byte(fill) }
+        } else {
+            fail Malformed {}
+        }
+    }
+    if pos != end_lim { fail Malformed {} }
+    if has_fcs && out.len() != fcs_val { fail Malformed {} }
+    if has_cksum {
+        let want: u64 = read_u32_le(src, pos)
+        if (xxh64_seed0(out.view_of()) & 0xffffffffu64) != want { fail Malformed {} }
+    }
+    out
+}
+
 pub fn frame_message(compressed: bool, payload: [u8]) -> Bytes {
     let n: u64 = payload.len()
     let out: Bytes = Bytes.with_capacity(5u64 + n)
     out.push_byte(if compressed { 1u8 } else { 0u8 })
-    out.push_byte(((n >> 24u64) & 255u64).to_u8())
-    out.push_byte(((n >> 16u64) & 255u64).to_u8())
-    out.push_byte(((n >> 8u64) & 255u64).to_u8())
-    out.push_byte((n & 255u64).to_u8())
+    push_u32_be(mut out, n)
     for i in 0..n { out.push_byte(payload[i]) }
     out
 }
@@ -23,10 +347,202 @@ pub fn frame_message(compressed: bool, payload: [u8]) -> Bytes {
 pub fn decode_frame_payload(frame: [u8]) -> Bytes fails { Malformed } {
     if frame.len() < 5u64 { fail Malformed {} }
     if frame[0] > 1u8 { fail Malformed {} }
-    let n: u64 = (frame[1].to_u64() << 24u64) | (frame[2].to_u64() << 16u64) | (frame[3].to_u64() << 8u64) | frame[4].to_u64()
+    let n: u64 = read_u32_be(frame, 1u64)
     if frame.len() != 5u64 + n { fail Malformed {} }
     let out: Bytes = Bytes.with_capacity(n)
     for i in 0..n { out.push_byte(frame[5u64 + i]) }
+    out
+}
+
+pub fn frame_message_codec(codec: u8, payload: [u8]) -> Bytes fails { Malformed } {
+    if codec == CODEC_IDENTITY { return frame_message(false, payload) }
+    if codec == CODEC_DEFLATE {
+        let c: Bytes = zlib_compress_stored(payload)
+        return frame_message(true, c.view_of())
+    }
+    if codec == CODEC_ZSTD {
+        let c: Bytes = zstd_compress_rfc8878(payload)
+        return frame_message(true, c.view_of())
+    }
+    fail Malformed {}
+}
+
+pub fn decode_frame_codec(frame: [u8], codec: u8, max_msg_bytes: u64, max_ratio: u64) -> Bytes fails { Malformed, TooLarge } {
+    if frame.len() < 5u64 { fail Malformed {} }
+    if codec != CODEC_IDENTITY && codec != CODEC_DEFLATE && codec != CODEC_ZSTD { fail Malformed {} }
+    let flag: u8 = frame[0]
+    if codec == CODEC_IDENTITY && flag != 0u8 { fail Malformed {} }
+    if codec != CODEC_IDENTITY && flag != 1u8 { fail Malformed {} }
+    let raw: Bytes = decode_frame_payload(frame)?
+    if codec == CODEC_IDENTITY {
+        if raw.len() > max_msg_bytes { fail TooLarge {} }
+        return raw
+    }
+    let eff_comp: u64 = if raw.len() == 0u64 { 1u64 } else { raw.len() }
+    let ratio_cap: u64 = if max_ratio == 0u64 || max_ratio > max_msg_bytes / eff_comp {
+        max_msg_bytes
+    } else {
+        eff_comp * max_ratio
+    }
+    let eff_cap: u64 = if ratio_cap < max_msg_bytes { ratio_cap } else { max_msg_bytes }
+    if codec == CODEC_DEFLATE { return zlib_decompress_bounded(raw.view_of(), eff_cap) }
+    zstd_decompress_rfc8878_bounded(raw.view_of(), eff_cap)
+}
+
+priv fn push_varint(mut out: Bytes, v0: u64) {
+    let v: u64 = v0
+    while v >= 128u64 {
+        out.push_byte(((v & 127u64) | 128u64).to_u8())
+        v = v >> 7u64
+    }
+    out.push_byte(v.to_u8())
+}
+
+priv fn read_varint(src: [u8], mut pos: u64) -> u64 fails { Malformed } {
+    let val: u64 = 0u64
+    let shift: u64 = 0u64
+    while shift < 64u64 {
+        if pos >= src.len() { fail Malformed {} }
+        let b: u64 = src[pos].to_u64()
+        pos = pos + 1u64
+        if shift == 63u64 && (b & 0xfeu64) != 0u64 { fail Malformed {} }
+        val = val | ((b & 127u64) << shift)
+        if (b & 128u64) == 0u64 { return val }
+        shift = shift + 7u64
+    }
+    fail Malformed {}
+}
+
+pub fn encode_status_details(s: StatusDetails) -> Bytes fails { TooLarge } {
+    if s.message.len() > MAX_STATUS_DETAILS_BYTES || s.details_bin.len() > MAX_STATUS_DETAILS_BYTES {
+        fail TooLarge {}
+    }
+    let out: Bytes = Bytes.with_capacity(s.message.len() + s.details_bin.len() + 24u64)
+    out.push_byte(0x08u8)
+    push_varint(mut out, s.code.to_u64())
+    out.push_byte(0x12u8)
+    push_varint(mut out, s.message.len())
+    for i in 0..s.message.len() { out.push_byte(s.message.byte(i)) }
+    out.push_byte(0x1au8)
+    push_varint(mut out, s.details_bin.len())
+    for i in 0..s.details_bin.len() { out.push_byte(s.details_bin.byte(i)) }
+    if out.len() > MAX_STATUS_DETAILS_BYTES { fail TooLarge {} }
+    out
+}
+
+pub fn decode_status_details(raw: [u8]) -> StatusDetails fails { Malformed, TooLarge } {
+    if raw.len() > MAX_STATUS_DETAILS_BYTES { fail TooLarge {} }
+    let code: u32 = 0u32
+    let msg: str = ""
+    let details: Bytes = Bytes.new()
+    let pos: u64 = 0u64
+    while pos < raw.len() {
+        let tag: u64 = read_varint(raw, mut pos)?
+        if tag == 0x08u64 {
+            let c64: u64 = read_varint(raw, mut pos)?
+            if c64 > 0xffffffffu64 { fail Malformed {} }
+            code = c64.to_u32()
+        } else if tag == 0x12u64 {
+            let ln: u64 = read_varint(raw, mut pos)?
+            if ln > raw.len() - pos { fail Malformed {} }
+            let mb: Bytes = Bytes.with_capacity(ln)
+            for i in 0..ln { mb.push_byte(raw[pos + i]) }
+            msg = std.bytes.to_str(mb.view_of())
+            pos = pos + ln
+        } else if tag == 0x1au64 {
+            let ln: u64 = read_varint(raw, mut pos)?
+            if ln > raw.len() - pos { fail Malformed {} }
+            details = Bytes.with_capacity(ln)
+            for i in 0..ln { details.push_byte(raw[pos + i]) }
+            pos = pos + ln
+        } else {
+            fail Malformed {}
+        }
+    }
+    StatusDetails { code: code, message: msg, details_bin: details }
+}
+
+pub fn frame_grpc_web_trailers(trailers: str) -> Bytes {
+    let n: u64 = trailers.len()
+    let out: Bytes = Bytes.with_capacity(5u64 + n)
+    out.push_byte(GRPC_WEB_TRAILER_FLAG)
+    push_u32_be(mut out, n)
+    for i in 0..n { out.push_byte(trailers.byte(i)) }
+    out
+}
+
+pub fn decode_grpc_web_frame(frame: [u8]) -> (u8, Bytes) fails { Malformed } {
+    if frame.len() < 5u64 { fail Malformed {} }
+    let fl: u8 = frame[0]
+    if fl != 0x00u8 && fl != 0x01u8 && fl != 0x80u8 && fl != 0x81u8 { fail Malformed {} }
+    let n: u64 = read_u32_be(frame, 1u64)
+    if frame.len() != 5u64 + n { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity(n)
+    for i in 0..n { out.push_byte(frame[5u64 + i]) }
+    (fl, out)
+}
+
+priv fn b64_enc_char(idx: u64) -> u8 {
+    let tbl: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    tbl.byte(idx & 63u64)
+}
+
+priv fn b64_dec_val(c: u8) -> i32 {
+    if c >= 65u8 && c <= 90u8 { return (c - 65u8).to_i32() }
+    if c >= 97u8 && c <= 122u8 { return (c - 71u8).to_i32() }
+    if c >= 48u8 && c <= 57u8 { return (c + 4u8).to_i32() }
+    if c == 43u8 { return 62i32 }
+    if c == 47u8 { return 63i32 }
+    -1i32
+}
+
+pub fn base64_encode(src: [u8]) -> str {
+    let n: u64 = src.len()
+    let out: Bytes = Bytes.with_capacity(((n + 2u64) / 3u64) * 4u64)
+    let i: u64 = 0u64
+    while i < n {
+        let b0: u64 = src[i].to_u64()
+        let has1: bool = i + 1u64 < n
+        let has2: bool = i + 2u64 < n
+        let b1: u64 = if has1 { src[i + 1u64].to_u64() } else { 0u64 }
+        let b2: u64 = if has2 { src[i + 2u64].to_u64() } else { 0u64 }
+        out.push_byte(b64_enc_char(b0 >> 2u64))
+        out.push_byte(b64_enc_char(((b0 & 3u64) << 4u64) | (b1 >> 4u64)))
+        out.push_byte(if has1 { b64_enc_char(((b1 & 15u64) << 2u64) | (b2 >> 6u64)) } else { 61u8 })
+        out.push_byte(if has2 { b64_enc_char(b2 & 63u64) } else { 61u8 })
+        i = i + 3u64
+    }
+    std.bytes.to_str(out.view_of())
+}
+
+pub fn base64_decode(s: str) -> Bytes fails { Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { return Bytes.new() }
+    if (n & 3u64) != 0u64 { fail Malformed {} }
+    let out: Bytes = Bytes.with_capacity((n / 4u64) * 3u64)
+    let i: u64 = 0u64
+    while i < n {
+        let c0: u8 = s.byte(i)
+        let c1: u8 = s.byte(i + 1u64)
+        let c2: u8 = s.byte(i + 2u64)
+        let c3: u8 = s.byte(i + 3u64)
+        let v0: i32 = b64_dec_val(c0)
+        let v1: i32 = b64_dec_val(c1)
+        if v0 < 0i32 || v1 < 0i32 { fail Malformed {} }
+        let pad2: bool = c2 == 61u8
+        let pad3: bool = c3 == 61u8
+        if pad2 && (!pad3 || i + 4u64 != n) { fail Malformed {} }
+        if pad3 && i + 4u64 != n { fail Malformed {} }
+        if pad2 && (v1 & 15i32) != 0i32 { fail Malformed {} }
+        let v2: i32 = if pad2 { 0i32 } else { b64_dec_val(c2) }
+        let v3: i32 = if pad3 { 0i32 } else { b64_dec_val(c3) }
+        if v2 < 0i32 || v3 < 0i32 { fail Malformed {} }
+        if !pad2 && pad3 && (v2 & 3i32) != 0i32 { fail Malformed {} }
+        out.push_byte(((v0.to_u64() << 2u64) | (v1.to_u64() >> 4u64)).to_u8())
+        if !pad2 { out.push_byte((((v1.to_u64() & 15u64) << 4u64) | (v2.to_u64() >> 2u64)).to_u8()) }
+        if !pad3 { out.push_byte((((v2.to_u64() & 3u64) << 6u64) | v3.to_u64()).to_u8()) }
+        i = i + 4u64
+    }
     out
 }
 
@@ -46,4 +562,84 @@ test "grpc_framing_and_status" {
     assert f.len() == 15u64 && f.byte(0u64) == 0u8 && f.byte(4u64) == 10u8
     let dec: Bytes = try { decode_frame_payload(f.view_of())? } catch { _ => Bytes.new() }
     assert std.bytes.eq(msg.view_of(), dec.view_of()) && status_name(STATUS_UNAVAILABLE) == "UNAVAILABLE"
+}
+
+test "grpc_codecs_bomb_cap_status_details_and_web" {
+    let msg: Bytes = std.bytes.from_str("hello-grpc-compressed-payload")
+    let fi: Bytes = try { frame_message_codec(CODEC_IDENTITY, msg.view_of())? } catch { _ => Bytes.new() }
+    let di: Bytes = try { decode_frame_codec(fi.view_of(), CODEC_IDENTITY, 1024u64, 10u64)? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(msg.view_of(), di.view_of())
+    let fd: Bytes = try { frame_message_codec(CODEC_DEFLATE, msg.view_of())? } catch { _ => Bytes.new() }
+    let dd: Bytes = try { decode_frame_codec(fd.view_of(), CODEC_DEFLATE, 1024u64, 10u64)? } catch { _ => Bytes.new() }
+    assert fd.byte(0u64) == 1u8 && std.bytes.eq(msg.view_of(), dd.view_of())
+    let fz: Bytes = try { frame_message_codec(CODEC_ZSTD, msg.view_of())? } catch { _ => Bytes.new() }
+    let dz: Bytes = try { decode_frame_codec(fz.view_of(), CODEC_ZSTD, 1024u64, 10u64)? } catch { _ => Bytes.new() }
+    assert fz.byte(0u64) == 1u8 && std.bytes.eq(msg.view_of(), dz.view_of())
+    // XXH64 vectors (empty, short, >= 32 bytes)
+    assert xxh64_seed0(Bytes.new().view_of()) == 0xef46db3751d8e999u64
+    assert xxh64_seed0(std.bytes.from_str("123456789").view_of()) == 0x8cb841db40e6ae83u64
+    let a40: Bytes = Bytes.with_capacity(40u64)
+    for _i in 0..40u64 { a40.push_byte(65u8) }
+    assert xxh64_seed0(a40.view_of()) == 0xd40bc8b3932b7190u64
+    // Valid 9-byte checksum-less RFC 8878 Zstd frame (Single_Segment=1, Unused bit 4=1 ignored, FCS=0, empty last raw block)
+    let z9: Bytes = Bytes.with_capacity(9u64)
+    z9.push_byte(0x28u8); z9.push_byte(0xb5u8); z9.push_byte(0x2fu8); z9.push_byte(0xfdu8)
+    z9.push_byte(0x30u8); z9.push_byte(0x00u8)
+    z9.push_byte(0x01u8); z9.push_byte(0x00u8); z9.push_byte(0x00u8)
+    let z9_ok: bool = try { let d9: Bytes = zstd_decompress_rfc8878_bounded(z9.view_of(), 64u64)?; d9.len() == 0u64 } catch { _ => false }
+    assert z9_ok
+    // Invalid zlib CINFO=8 (0x88) rejected
+    let bad_cinfo: Bytes = Bytes.with_capacity(11u64)
+    bad_cinfo.push_byte(0x88u8); bad_cinfo.push_byte(0x1eu8)
+    bad_cinfo.push_byte(0x01u8); bad_cinfo.push_byte(0x00u8); bad_cinfo.push_byte(0x00u8); bad_cinfo.push_byte(0xffu8); bad_cinfo.push_byte(0xffu8)
+    bad_cinfo.push_byte(0x00u8); bad_cinfo.push_byte(0x00u8); bad_cinfo.push_byte(0x00u8); bad_cinfo.push_byte(0x01u8)
+    let ci_rej: bool = try { let _ = zlib_decompress_bounded(bad_cinfo.view_of(), 64u64)?; false } catch { _ => true }
+    assert ci_rej
+    // RLE Zstd bomb rejected by max_ratio
+    let bomb_in: Bytes = Bytes.with_capacity(4096u64)
+    for _i in 0..4096u64 { bomb_in.push_byte(65u8) }
+    let bomb_f: Bytes = try { frame_message_codec(CODEC_ZSTD, bomb_in.view_of())? } catch { _ => Bytes.new() }
+    assert bomb_f.len() < 32u64
+    let bomb_rej: bool = try { let _ = decode_frame_codec(bomb_f.view_of(), CODEC_ZSTD, 65536u64, 10u64)?; false } catch { _ => true }
+    assert bomb_rej
+    let bomb_ok: Bytes = try { decode_frame_codec(bomb_f.view_of(), CODEC_ZSTD, 65536u64, 500u64)? } catch { _ => Bytes.new() }
+    assert bomb_ok.len() == 4096u64
+    // StatusDetails 64 KiB cap + varint shift-63 overflow + u32 code truncation rejection
+    let sd: StatusDetails = StatusDetails { code: STATUS_INVALID_ARGUMENT, message: "bad field", details_bin: std.bytes.from_str("detail") }
+    let enc_sd: Bytes = try { encode_status_details(sd)? } catch { _ => Bytes.new() }
+    let dec_sd: StatusDetails = try { decode_status_details(enc_sd.view_of())? } catch { _ => StatusDetails { code: 0u32, message: "", details_bin: Bytes.new() } }
+    assert dec_sd.code == STATUS_INVALID_ARGUMENT && dec_sd.message == "bad field" && std.bytes.eq(sd.details_bin.view_of(), dec_sd.details_bin.view_of())
+    let exact_det: Bytes = Bytes.with_capacity(65528u64)
+    for _i in 0..65528u64 { exact_det.push_byte(0x41u8) }
+    let sd_exact: Bytes = try { encode_status_details(StatusDetails { code: 3u32, message: "", details_bin: exact_det })? } catch { _ => Bytes.new() }
+    assert sd_exact.len() == 65536u64
+    let over_det: Bytes = Bytes.with_capacity(65529u64)
+    for _i in 0..65529u64 { over_det.push_byte(0x41u8) }
+    let sd_rej: bool = try { let _ = encode_status_details(StatusDetails { code: 3u32, message: "", details_bin: over_det })?; false } catch { _ => true }
+    assert sd_rej
+    // Overflowing 10th varint byte (0x02 at shift 63)
+    let ov_var: Bytes = Bytes.with_capacity(11u64)
+    ov_var.push_byte(0x08u8)
+    for _i in 0..9u64 { ov_var.push_byte(0x80u8) }
+    ov_var.push_byte(0x02u8)
+    let ov_var_rej: bool = try { let _ = decode_status_details(ov_var.view_of())?; false } catch { _ => true }
+    assert ov_var_rej
+    // Status code = 1 << 32 rejected
+    let big_code: Bytes = Bytes.with_capacity(8u64)
+    big_code.push_byte(0x08u8)
+    big_code.push_byte(0x80u8); big_code.push_byte(0x80u8); big_code.push_byte(0x80u8); big_code.push_byte(0x80u8); big_code.push_byte(0x10u8)
+    let big_code_rej: bool = try { let _ = decode_status_details(big_code.view_of())?; false } catch { _ => true }
+    assert big_code_rej
+    // gRPC-Web trailers + canonical RFC 4648 base64
+    let tr: Bytes = frame_grpc_web_trailers("grpc-status:0\r\n")
+    let (fl, pl): (u8, Bytes) = try { decode_grpc_web_frame(tr.view_of())? } catch { _ => (0u8, Bytes.new()) }
+    assert fl == GRPC_WEB_TRAILER_FLAG && std.bytes.to_str(pl.view_of()) == "grpc-status:0\r\n"
+    let b64: str = base64_encode(tr.view_of())
+    let b64_dec: Bytes = try { base64_decode(b64)? } catch { _ => Bytes.new() }
+    assert std.bytes.eq(tr.view_of(), b64_dec.view_of())
+    let b64_bad: bool = try { let _ = base64_decode("ab!d")?; false } catch { _ => true }
+    let b64_bad_pad: bool = try { let _ = base64_decode("AA==AAAA")?; false } catch { _ => true }
+    let b64_nc1: bool = try { let _ = base64_decode("AB==")?; false } catch { _ => true }
+    let b64_nc2: bool = try { let _ = base64_decode("AAB=")?; false } catch { _ => true }
+    assert b64_bad && b64_bad_pad && b64_nc1 && b64_nc2
 }
