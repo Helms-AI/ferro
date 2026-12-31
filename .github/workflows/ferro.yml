@@ -13,22 +13,22 @@ permissions:
 
 jobs:
   ferro:
-    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-compiler.yml@v1.1.0
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-compiler.yml@v1.3.1
     with:
-      workflows-ref: v1.1.0
+      workflows-ref: v1.3.1
   plugin:
-    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-plugin.yml@v1.1.0
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-plugin.yml@v1.3.1
     with:
       plugin-path: plugin
       marketplace: Helms-AI/ferro-marketplace
       install-ferro: false
       run-ferro-tests: false
       runs-on: '"ubuntu-latest"'
-      workflows-ref: v1.1.0
+      workflows-ref: v1.3.1
     secrets: inherit
   release:
     needs: [ferro, plugin]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
-    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-release-compiler.yml@v1.1.0
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-release-compiler.yml@v1.3.1

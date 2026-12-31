@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.4.1] — 2026-12-31
+
+### Changed
+
+- **Bundled `ferro-pkg` in release archives (`ferro-workflows@v1.3.1`):**
+  - Bumped `.github/workflows/ferro.yml` reusable workflow refs (`uses:` and `workflows-ref:`) from `v1.1.0` to `v1.3.1`, building and bundling the `ferro-pkg` helper binary alongside `ferro` in every platform release archive (`macos-arm64`, `linux-x86_64`, `linux-aarch64`).
+  - Updated version strings across `VERSION`, compiler/helper banners, `ferro_version()`, plugin manifests, `README.md`, and parity tests (`c20`, `c22`) to `0.4.1`.
+
+---
+
 ## [0.4.0] — 2026-12-31
 
 ### Added
