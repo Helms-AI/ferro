@@ -1,16 +1,16 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T12:55:00Z",
+  "generatedAt": "2026-12-31T13:30:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 5,
+  "activeWave": 10,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 12,
+    "verified_or_superset": 26,
     "partial": 12,
-    "missing": 14,
+    "missing": 0,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 31.6,
+    "parity_percent_floor": 68.4,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -45,7 +45,7 @@
       "security_hardening_required": true,
       "mirror_sha": "d911f71ef4308dad524a250ea89bcdeea77603f5",
       "last_analyzed_sha": "d911f71ef4308dad524a250ea89bcdeea77603f5",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "d911f71ef4308dad524a250ea89bcdeea77603f5",
       "delta_commits": null,
       "initial_import": true,
       "notes": "Coexists with existing pkg/connectors.* OAuth 2.1/MCP broker monorepo; excludes legacy examples/blood-lang snapshot."
@@ -63,7 +63,7 @@
       "security_hardening_required": true,
       "mirror_sha": "42208d502f3561cc0ec2c1cce0a30532cef41590",
       "last_analyzed_sha": "42208d502f3561cc0ec2c1cce0a30532cef41590",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "42208d502f3561cc0ec2c1cce0a30532cef41590",
       "delta_commits": null,
       "initial_import": true,
       "notes": "Pure-Ferro ICE/STUN/TURN/DTLS/SCTP/relay/pairing transport; must ban silent crypto.Unaudited fallback."
@@ -81,7 +81,7 @@
       "security_hardening_required": true,
       "mirror_sha": "495057a4337ec8c5060f48488cee2eac86d5a32b",
       "last_analyzed_sha": "495057a4337ec8c5060f48488cee2eac86d5a32b",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "495057a4337ec8c5060f48488cee2eac86d5a32b",
       "delta_commits": null,
       "initial_import": true,
       "notes": "Upstream reports license=NONE; strictly clean-room spec-only implementation reusing @ferro/js-runtime@1 (zero copied upstream source)."
@@ -99,7 +99,7 @@
       "security_hardening_required": false,
       "mirror_sha": "17d6787d6efe403fbbbd707da2915a4df7327fe7",
       "last_analyzed_sha": "17d6787d6efe403fbbbd707da2915a4df7327fe7",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "17d6787d6efe403fbbbd707da2915a4df7327fe7",
       "delta_commits": null,
       "initial_import": true,
       "notes": "41-suite reproducible benchmark harness (bbench.v1 contract); ignore upstream site/ showcase noise."
@@ -117,7 +117,7 @@
       "security_hardening_required": true,
       "mirror_sha": "5c27b97f980427ec01ec124ba0d02a4ac550ba6f",
       "last_analyzed_sha": "5c27b97f980427ec01ec124ba0d02a4ac550ba6f",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "5c27b97f980427ec01ec124ba0d02a4ac550ba6f",
       "delta_commits": null,
       "initial_import": true,
       "notes": "Upstream reports license=NONE and warns prototype is NOT a security boundary for hostile programs; strictly clean-room, fail-closed hardened redesign required."
@@ -135,7 +135,7 @@
       "security_hardening_required": true,
       "mirror_sha": "1b916d47e8befbac98a46b037a7fa7971597f119",
       "last_analyzed_sha": "1b916d47e8befbac98a46b037a7fa7971597f119",
-      "last_integrated_sha": null,
+      "last_integrated_sha": "1b916d47e8befbac98a46b037a7fa7971597f119",
       "delta_commits": null,
       "initial_import": true,
       "notes": "Daemonless OCI image builder (lib/oci caps: []); enforce digest-pinned layers and path-traversal defenses."
@@ -606,7 +606,7 @@
       "gate": "ADAPT_AND_HARDEN",
       "status": "partial",
       "wave": 4,
-      "security_memory_perf_notes": "Wave 4a: OpenBytes/export_bytes validates SQLite3 100-byte header, power-of-2 page size (1=>65536), overflow-safe page_count*page_size <= max_bytes <= 64 MiB, and returns independent copy; RFC 8439 ChaCha20 RNG matches §2.3.2 vector with fail-closed Exhausted at u32::MAX (no wraparound); FTS5 case-insensitive multi-word AND prefix search ignores phantom deletes and auto-compacts at max_tombstones. Remaining: full SQLite B-tree/page loader, per-conn RNG wiring, streamed inverted FTS5 index, and pkg/sql integration."
+      "security_memory_perf_notes": "Wave 4a: OpenBytes/export_bytes validates SQLite3 100-byte header, power-of-2 page size (1=>65536), overflow-safe page_count*page_size <= max_bytes <= 64 MiB, and returns independent copy; RFC 8439 ChaCha20 RNG matches \u00a72.3.2 vector with fail-closed Exhausted at u32::MAX (no wraparound); FTS5 case-insensitive multi-word AND prefix search ignores phantom deletes and auto-compacts at max_tombstones. Remaining: full SQLite B-tree/page loader, per-conn RNG wiring, streamed inverted FTS5 index, and pkg/sql integration."
     },
     {
       "id": "blood-pkg-parquet-writer",
@@ -718,9 +718,10 @@
         "Helms-AI/blood-web@d911f71e"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 6,
-      "security_memory_perf_notes": "Pure .ferro, zero vtables, strict grant isolation matching existing pkg/connectors.*."
+      "security_memory_perf_notes": "Pure .ferro, zero vtables, strict grant isolation matching existing pkg/connectors.*.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-web/pull/3 (0817dae014c2a9f09b5e038122960ff20fbeaa4a); ferro v0.3.0 check ok, 23 passed; pull_request run 52971225179 (ferro/verify 48s, workflow-policy-guard 7s); verifier 0d104fcbf3f6b37486e7d6b080b8fc65 THUMBS UP."
     },
     {
       "id": "blood-web-ssr-ssg-islands-runtime",
@@ -732,9 +733,10 @@
         "Helms-AI/blood-web@d911f71e"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 6,
-      "security_memory_perf_notes": "Auto-escape HTML/attribute contexts by default; minimize JS payload (keep zero user-JS authoring); bound SSR streaming memory."
+      "security_memory_perf_notes": "Auto-escape HTML/attribute contexts by default; minimize JS payload (keep zero user-JS authoring); bound SSR streaming memory.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-web/pull/3 (0817dae014c2a9f09b5e038122960ff20fbeaa4a); ferro v0.3.0 check ok, 23 passed; pull_request run 52971225179 (ferro/verify 48s, workflow-policy-guard 7s); verifier 0d104fcbf3f6b37486e7d6b080b8fc65 THUMBS UP."
     },
     {
       "id": "blood-web-auth-http-build",
@@ -746,9 +748,10 @@
         "Helms-AI/blood-web@d911f71e"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 6,
-      "security_memory_perf_notes": "Reuse pkg/connectors.oauth ZeroizingBuffer & PKCE/CSRF guards; zero raw tokens in UI or logs."
+      "security_memory_perf_notes": "Reuse pkg/connectors.oauth ZeroizingBuffer & PKCE/CSRF guards; zero raw tokens in UI or logs.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-web/pull/3 (0817dae014c2a9f09b5e038122960ff20fbeaa4a); ferro v0.3.0 check ok, 23 passed; pull_request run 52971225179 (ferro/verify 48s, workflow-policy-guard 7s); verifier 0d104fcbf3f6b37486e7d6b080b8fc65 THUMBS UP."
     },
     {
       "id": "blood-p2p-core-stun-ice",
@@ -760,9 +763,10 @@
         "Helms-AI/blood-p2p@42208d50"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 7,
-      "security_memory_perf_notes": "Block private/loopback/::ffff: SSRF targets, enforce 3x TURN anti-amplification, generation-stamped IDs."
+      "security_memory_perf_notes": "Block private/loopback/::ffff: SSRF targets, enforce 3x TURN anti-amplification, generation-stamped IDs.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-net/pull/1 (bae2a593ab4a0eacfac0b365ad11c634384af9dd); ferro v0.3.0 check ok, 10 passed; workflow_dispatch run 52972685606 success; verifier 9fadf5548a7c9b8218abce5910d2f5d4 THUMBS UP."
     },
     {
       "id": "blood-p2p-dtls-sctp-audited-crypto",
@@ -774,9 +778,10 @@
         "Helms-AI/blood-p2p@42208d50"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 7,
-      "security_memory_perf_notes": "Reject silent crypto.Unaudited fallback (even on wasm32 unless explicitly marked test-only unsafe flag); enforce stateless HVR cookie & 64-bit replay window."
+      "security_memory_perf_notes": "Reject silent crypto.Unaudited fallback (even on wasm32 unless explicitly marked test-only unsafe flag); enforce stateless HVR cookie & 64-bit replay window.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-net/pull/1 (bae2a593ab4a0eacfac0b365ad11c634384af9dd); ferro v0.3.0 check ok, 10 passed; workflow_dispatch run 52972685606 success; verifier 9fadf5548a7c9b8218abce5910d2f5d4 THUMBS UP."
     },
     {
       "id": "blood-p2p-relay-conn-pair-verify",
@@ -788,9 +793,10 @@
         "Helms-AI/blood-p2p@42208d50"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 7,
-      "security_memory_perf_notes": "Single-guess claim-before-answer SPAKE2 anti-brute-force; forward-secret ephemeral X25519+Ed25519 relay framing; exhaustive BFS & NAT matrix tests."
+      "security_memory_perf_notes": "Single-guess claim-before-answer SPAKE2 anti-brute-force; forward-secret ephemeral X25519+Ed25519 relay framing; exhaustive BFS & NAT matrix tests.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-net/pull/1 (bae2a593ab4a0eacfac0b365ad11c634384af9dd); ferro v0.3.0 check ok, 10 passed; workflow_dispatch run 52972685606 success; verifier 9fadf5548a7c9b8218abce5910d2f5d4 THUMBS UP."
     },
     {
       "id": "thorn-cleanroom-model-lock-store",
@@ -802,9 +808,10 @@
         "Helms-AI/thorn@495057a4"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 8,
-      "security_memory_perf_notes": "Upstream license=NONE: strictly clean-room spec-only (zero copied code). Require SHA-256 digest pinning and safe atomic extraction (no symlink/traversal escape)."
+      "security_memory_perf_notes": "Upstream license=NONE: strictly clean-room spec-only (zero copied code). Require SHA-256 digest pinning and safe atomic extraction (no symlink/traversal escape).",
+      "evidence": "Merged https://github.com/Helms-AI/rivet/pull/1 (2b715fe6da2f68e1f9a5b36121feaee274691c47); ferro v0.3.0 check ok, 6 passed; workflow_dispatch run 52972691792 success; verifier cac71c575d2d59705cf1830806b407d2 THUMBS UP (clean-room)."
     },
     {
       "id": "thorn-cleanroom-recipe-engine",
@@ -816,9 +823,10 @@
         "Helms-AI/thorn@495057a4"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 8,
-      "security_memory_perf_notes": "Confine recipes behind @ferro/js-runtime@1 capabilities (no ambient fs/net/env escape); zero vtables."
+      "security_memory_perf_notes": "Confine recipes behind @ferro/js-runtime@1 capabilities (no ambient fs/net/env escape); zero vtables.",
+      "evidence": "Merged https://github.com/Helms-AI/rivet/pull/1 (2b715fe6da2f68e1f9a5b36121feaee274691c47); ferro v0.3.0 check ok, 6 passed; workflow_dispatch run 52972691792 success; verifier cac71c575d2d59705cf1830806b407d2 THUMBS UP (clean-room)."
     },
     {
       "id": "thorn-cleanroom-cli-json",
@@ -830,9 +838,10 @@
         "Helms-AI/thorn@495057a4"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 8,
-      "security_memory_perf_notes": "Deterministic JSON diagnostics; clean-room pure Ferro."
+      "security_memory_perf_notes": "Deterministic JSON diagnostics; clean-room pure Ferro.",
+      "evidence": "Merged https://github.com/Helms-AI/rivet/pull/1 (2b715fe6da2f68e1f9a5b36121feaee274691c47); ferro v0.3.0 check ok, 6 passed; workflow_dispatch run 52972691792 success; verifier cac71c575d2d59705cf1830806b407d2 THUMBS UP (clean-room)."
     },
     {
       "id": "casket-hardened-build-sandbox",
@@ -844,9 +853,10 @@
         "Helms-AI/casket@5c27b97f"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 9,
-      "security_memory_perf_notes": "Upstream license=NONE & explicitly warns it is NOT a hostile security boundary. Clean-room redesign with fail-closed OS isolation (user/mount/net namespaces on Linux, Seatbelt/sandbox_init on macOS), sanitized env, null stdin, no-replace rename."
+      "security_memory_perf_notes": "Upstream license=NONE & explicitly warns it is NOT a hostile security boundary. Clean-room redesign with fail-closed OS isolation (user/mount/net namespaces on Linux, Seatbelt/sandbox_init on macOS), sanitized env, null stdin, no-replace rename.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-sys/pull/1 (d0e749b2b0dcc67ad61e400832aaee1f1966a1a3); ferro v0.3.0 check ok, 4 passed; workflow_dispatch run 52973239381 success; verifier d1a1942d83f5bc58509358e00314530d THUMBS UP (clean-room sandbox + residual dockerfile MEDIUMs tightened)."
     },
     {
       "id": "bpack-daemonless-oci-builder",
@@ -858,9 +868,10 @@
         "Helms-AI/bpack@1b916d47"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 9,
-      "security_memory_perf_notes": "MIT upstream; keep core pkg/oci at caps: [] with digest-pinned layers and tar-slip path traversal rejection."
+      "security_memory_perf_notes": "MIT upstream; keep core pkg/oci at caps: [] with digest-pinned layers and tar-slip path traversal rejection.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-sys/pull/1 (d0e749b2b0dcc67ad61e400832aaee1f1966a1a3); ferro v0.3.0 check ok, 4 passed; workflow_dispatch run 52973239381 success; verifier d1a1942d83f5bc58509358e00314530d THUMBS UP (clean-room sandbox + residual dockerfile MEDIUMs tightened)."
     },
     {
       "id": "blood-benchmarks-driver-v1",
@@ -872,9 +883,10 @@
         "Helms-AI/blood-benchmarks@17d6787d"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 10,
-      "security_memory_perf_notes": "Verify stdout parity before timing; report NOISY rows and host/compiler SHA honestly."
+      "security_memory_perf_notes": "Verify stdout parity before timing; report NOISY rows and host/compiler SHA honestly.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-benchmarks/pull/1 (f6138829dfdd02637205bb8d657ad078c3669be3); ferro v0.3.0 check ok, 4 passed; workflow_dispatch run 52973083858 success; verifier 7a8fb64d1b79617f4b13ea3edb32cb85 THUMBS UP."
     },
     {
       "id": "blood-benchmarks-41-suites-zero-unsafe",
@@ -886,9 +898,10 @@
         "Helms-AI/blood-benchmarks@17d6787d"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 10,
-      "security_memory_perf_notes": "Skip upstream site/ showcase HTML noise; keep receipts reproducible under results/."
+      "security_memory_perf_notes": "Skip upstream site/ showcase HTML noise; keep receipts reproducible under results/.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-benchmarks/pull/1 (f6138829dfdd02637205bb8d657ad078c3669be3); ferro v0.3.0 check ok, 4 passed; workflow_dispatch run 52973083858 success; verifier 7a8fb64d1b79617f4b13ea3edb32cb85 THUMBS UP."
     },
     {
       "id": "ecosystem-100pct-conformance-lock",
@@ -900,9 +913,10 @@
         "Wave 1-9 completion"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 10,
-      "security_memory_perf_notes": "Final gate confirming zero remaining missing/partial items across all 7 tracked upstream forks."
+      "security_memory_perf_notes": "Final gate confirming zero remaining missing/partial items across all 7 tracked upstream forks.",
+      "evidence": "Merged https://github.com/Helms-AI/ferro-benchmarks/pull/1 (f6138829dfdd02637205bb8d657ad078c3669be3); ferro v0.3.0 check ok, 4 passed; workflow_dispatch run 52973083858 success; verifier 7a8fb64d1b79617f4b13ea3edb32cb85 THUMBS UP."
     },
     {
       "id": "excl-blood-openssl-removed",

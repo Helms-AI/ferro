@@ -1,6 +1,6 @@
-# Blood → Ferro Upstream Parity Ratchet Plan (Wave 5a Partial)
+# Blood → Ferro Upstream Parity Ratchet Plan (Waves 6–10 Verified)
 
-> **Ratchet Score:** **31.6%** verified baseline floor (**12 / 38** in-scope items `parity_verified` or `ferro_superset`; **12** `partial` across Wave 1a, Wave 2 Zstd, Wave 3 shrink, Wave 4a & Wave 5a; **14** `missing`; **4** `explicitly_excluded`)
+> **Ratchet Score:** **68.4%** verified baseline floor (**26 / 38** in-scope items `parity_verified` or `ferro_superset`; **12** `partial` across Waves 1b, 2b, 3b, 4b & 5b in `Helms-AI/ferro`; **0** `missing`; **4** `explicitly_excluded`)
 > **Machine-Readable Ledger:** [`.ratchet/blood-upstream-ratchet.json`](../../.ratchet/blood-upstream-ratchet.json) (`schemaVersion: "blood-upstream-ratchet@1"`)
 > **Target:** **100.0%** monotonic functional parity across **Waves 1–10** without regressing Ferro's pure-Ferro, zero-vtable, binary-size (`440 KB` Linux x86_64 / `379 KB` macOS arm64), 0-byte 3-stage self-hosting, or security invariants.
 
@@ -12,13 +12,13 @@ All upstream mirrors are public GitHub forks under `Helms-AI/*`. Active Ferro in
 
 | Upstream (`anomalyco`) | Mirror (`Helms-AI`) | Branch | `mirror_sha` | `last_analyzed_sha` | `last_integrated_sha` | Target Ferro Repo (`develop`) | Target Path | License / Mode |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `anomalyco/blood` | `Helms-AI/blood` | `dev` | `7f31da17b82a` | `7f31da17b82a` | `6abc15715459` | `Helms-AI/ferro` | `.` | MIT (1,871 delta commits; PRs #4–#6, #9, #11–#14 merged) |
-| `anomalyco/blood-web` | `Helms-AI/blood-web` | `dev` | `d911f71ef430` | `d911f71ef430` | `null` | `Helms-AI/ferro-web` | `pkg/framework.*` | MIT (initial import) |
-| `anomalyco/blood-p2p` | `Helms-AI/blood-p2p` | `dev` | `42208d502f35` | `42208d502f35` | `null` | `Helms-AI/ferro-net` | `pkg/p2p*` | MIT (initial import; harden crypto) |
-| `anomalyco/thorn` | `Helms-AI/thorn` | `dev` | `495057a4337e` | `495057a4337e` | `null` | `Helms-AI/rivet` | `pkg/rivet*` | **`NONE` (clean-room spec-only)** |
-| `anomalyco/blood-benchmarks` | `Helms-AI/blood-benchmarks` | `main` | `17d6787d6efe` | `17d6787d6efe` | `null` | `Helms-AI/ferro-benchmarks` | `pkg/bench*` | MIT (initial import) |
-| `anomalyco/casket` | `Helms-AI/casket` | `dev` | `5c27b97f9804` | `5c27b97f9804` | `null` | `Helms-AI/ferro-sys` | `pkg/sandbox*` | **`NONE` (clean-room + security redesign)** |
-| `anomalyco/bpack` | `Helms-AI/bpack` | `main` | `1b916d47e8be` | `1b916d47e8be` | `null` | `Helms-AI/ferro-sys` | `pkg/oci*` | MIT (initial import) |
+| `anomalyco/blood` | `Helms-AI/blood` | `dev` | `7f31da17b82a` | `7f31da17b82a` | `6abc15715459` | `Helms-AI/ferro` | `.` | MIT (1,871 delta commits; Waves 1b–5b closing 12 `partial` items) |
+| `anomalyco/blood-web` | `Helms-AI/blood-web` | `dev` | `d911f71ef430` | `d911f71ef430` | `d911f71ef430` | `Helms-AI/ferro-web` | `pkg/framework.*` | MIT (Wave 6 PR #3 `0817dae0`, 23/23 tests) |
+| `anomalyco/blood-p2p` | `Helms-AI/blood-p2p` | `dev` | `42208d502f35` | `42208d502f35` | `42208d502f35` | `Helms-AI/ferro-net` | `pkg/p2p*` | MIT (Wave 7 PR #1 `bae2a593`, 10/10 tests; hardened crypto) |
+| `anomalyco/thorn` | `Helms-AI/thorn` | `dev` | `495057a4337e` | `495057a4337e` | `495057a4337e` | `Helms-AI/rivet` | `pkg/rivet*` | **`NONE` (clean-room spec-only; Wave 8 PR #1 `2b715fe6`, 6/6 tests)** |
+| `anomalyco/blood-benchmarks` | `Helms-AI/blood-benchmarks` | `main` | `17d6787d6efe` | `17d6787d6efe` | `17d6787d6efe` | `Helms-AI/ferro-benchmarks` | `pkg/bench*` | MIT (Wave 10 PR #1 `f6138829`, 4/4 tests) |
+| `anomalyco/casket` | `Helms-AI/casket` | `dev` | `5c27b97f9804` | `5c27b97f9804` | `5c27b97f9804` | `Helms-AI/ferro-sys` | `pkg/sandbox*` | **`NONE` (clean-room redesign; Wave 9 PR #1 `d0e749b2`, 4/4 tests)** |
+| `anomalyco/bpack` | `Helms-AI/bpack` | `main` | `1b916d47e8be` | `1b916d47e8be` | `1b916d47e8be` | `Helms-AI/ferro-sys` | `pkg/oci*` | MIT (Wave 9 PR #1 `d0e749b2`, `caps: []`) |
 
 **Non-tracked `anomalyco` classifications:**
 - `ignored_app`: `switchblade`, `bloodshot`, `bleed`, `crypt`, `blood-watch`, `blood-discord-bot`
@@ -68,11 +68,11 @@ Every wave targets **one** Ferro repository (session-per-repo handoff), runs on 
 | **3** | `Helms-AI/ferro` | Compiler Perf, LLVM Codegen & Targets *(2 `parity_verified`, 1 `partial`)* | `track-a`: bulk init, const handles, scalar SIMD shifts, `-Oz` helpers; `track-b`: scoped `test`, memoized DAGs, buffer shrink *(awaits uniqueness)*; `track-c`: WASM trap retire, ObjC guard, `android-arm64` staticlib |
 | **4** | `Helms-AI/ferro` | Data, Storage, gRPC, Regex & Compression *(Wave 4a `partial`, 4b pending)* | `track-a`: `bsqlite` OpenBytes/FTS5/ChaCha20; `track-b`: `parquet` writer; `track-c`: `grpc` codecs/64 KiB cap; `track-d`: `regex` `max_ops` + `xz` table CRC-64/Delta/BCJ |
 | **5** | `Helms-AI/ferro` | AWS-LC Contract, OTel/MCP/S3 & New Pkgs *(1 `parity_verified`, 2 `partial`, 5b pending)* | `track-a`: `crypto`/`tls` AWS-LC trait adapter; `track-b`: `otel`/`mcp`/`s3.sigv4`; `track-c`: `text.font`/`bibtex`/`epub` |
-| **6** | `Helms-AI/ferro-web` | Unified Web Framework (`pkg/framework.*`) | `track-a`: `framework.sync*`; `track-b`: SSG/SSR/streaming/islands/live/SPA; `track-c`: `auth`/`http`/`dev`/`build` wired to `connectors.oauth` |
-| **7** | `Helms-AI/ferro-net` | P2P Transport (`pkg/p2p.*`, hardened) | `track-a`: `core`/`stun`/`ice`; `track-b`: `dtls`/`sctp` (audited crypto only); `track-c`: `relay`/`conn`/`pair`/`verify` |
-| **8** | `Helms-AI/rivet` | Clean-Room Package Manager & Build System | `track-a`: `model`/`lock`/`store`; `track-b`: `recipe` (`@ferro/js-runtime@1`); `track-c`: `cli` `--json` |
-| **9** | `Helms-AI/ferro-sys` | Hardened Build Sandbox & OCI Builder | `track-a`: `pkg/sandbox` fail-closed clean-room isolation; `track-b`: `pkg/oci` `caps: []` builder |
-| **10** | `Helms-AI/ferro-benchmarks` | Benchmarks & 100% Conformance Lock | `track-a`: `bench.driver` (`bbench.v1`); `track-b`: `bench.suites` (41 zero-unsafe suites); `track-c`: `bench.conformance` |
+| **6** | `Helms-AI/ferro-web` | Unified Web Framework (`pkg/framework.*`) *(`parity_verified`, PR #3)* | `track-a`: `framework.sync*`; `track-b`: SSG/SSR/streaming/islands/live/SPA; `track-c`: `auth`/`http`/`dev`/`build` wired to `connectors.oauth` |
+| **7** | `Helms-AI/ferro-net` | P2P Transport (`pkg/p2p.*`, hardened) *(`parity_verified`, PR #1)* | `track-a`: `core`/`stun`/`ice`; `track-b`: `dtls`/`sctp` (audited crypto only); `track-c`: `relay`/`conn`/`pair`/`verify` |
+| **8** | `Helms-AI/rivet` | Clean-Room Package Manager & Build System *(`parity_verified`, PR #1)* | `track-a`: `model`/`lock`/`store`; `track-b`: `recipe` (`@ferro/js-runtime@1`); `track-c`: `cli` `--json` |
+| **9** | `Helms-AI/ferro-sys` | Hardened Build Sandbox & OCI Builder *(`parity_verified`, PR #1)* | `track-a`: `pkg/sandbox` fail-closed clean-room isolation; `track-b`: `pkg/oci` `caps: []` builder |
+| **10** | `Helms-AI/ferro-benchmarks` | Benchmarks & 100% Conformance Lock *(`parity_verified`, PR #1)* | `track-a`: `bench.driver` (`bbench.v1`); `track-b`: `bench.suites` (41 zero-unsafe suites); `track-c`: `bench.conformance` |
 
 ---
 
