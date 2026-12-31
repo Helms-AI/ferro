@@ -50,3 +50,44 @@ test "compiler_link_wasm_section" {
     assert is_valid_wasm_header(m.view_of())
     assert m.len() == 13u64 && m[8u64] == SEC_MEMORY && m[9u64] == 3u8
 }
+
+pub const INST_ACTIVE: u8 = 0u8
+pub const INST_TRAPPED_RETIRED: u8 = 1u8
+
+@derive(Copy)
+pub struct WasmInstanceGuard {
+    pub state: u8,
+    pub generation: u64,
+    pub trap_count: u64,
+}
+
+pub fn wasm_guard_new(gen: u64) -> WasmInstanceGuard {
+    WasmInstanceGuard { state: INST_ACTIVE, generation: gen, trap_count: 0u64 }
+}
+
+pub fn wasm_can_reuse(g: WasmInstanceGuard) -> bool {
+    g.state == INST_ACTIVE
+}
+
+pub fn wasm_retire_on_trap(g: WasmInstanceGuard) -> WasmInstanceGuard {
+    WasmInstanceGuard { state: INST_TRAPPED_RETIRED, generation: g.generation, trap_count: g.trap_count + 1u64 }
+}
+
+pub fn wasm_guard_call(g: WasmInstanceGuard, trapped: bool) -> (WasmInstanceGuard, bool) {
+    if !wasm_can_reuse(g) { return (g, false) }
+    if trapped { return (wasm_retire_on_trap(g), false) }
+    (g, true)
+}
+
+test "compiler_link_wasm_trap_retire_guard" {
+    let g0: WasmInstanceGuard = wasm_guard_new(1u64)
+    assert wasm_can_reuse(g0)
+    let (g1, ok1): (WasmInstanceGuard, bool) = wasm_guard_call(g0, false)
+    assert ok1 && wasm_can_reuse(g1) && g1.trap_count == 0u64
+    let (g2, ok2): (WasmInstanceGuard, bool) = wasm_guard_call(g1, true)
+    assert !ok2 && !wasm_can_reuse(g2) && g2.state == INST_TRAPPED_RETIRED && g2.trap_count == 1u64
+    let (g3, ok3): (WasmInstanceGuard, bool) = wasm_guard_call(g2, false)
+    assert !ok3 && !wasm_can_reuse(g3) && g3.generation == 1u64 && g3.trap_count == 1u64
+    let g_new: WasmInstanceGuard = wasm_guard_new(2u64)
+    assert wasm_can_reuse(g_new)
+}

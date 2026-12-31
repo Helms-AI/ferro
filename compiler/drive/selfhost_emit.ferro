@@ -1683,7 +1683,7 @@ pub fn push_fn_sym(mut out: str, mut c: Compiler, fi: FnInfo, allow_main: bool) 
         push_src_span(mut out, c.src, fi.link_s, fi.link_e)
     } else if allow_main && fi.is_main {
         out.push("ferro_user_main")
-    } else if c.target_id == TGT_WASM32 && fi.is_pub && fi.owner_e == fi.owner_s {
+    } else if (c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s {
         push_src_span(mut out, c.src, fi.name_s, fi.name_e)
     } else {
         out.push("fn_")
@@ -2370,6 +2370,10 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "clear") {
+        if p.ty == TY_SLICE {
+            record_err(mut c, "cannot call .clear() on slice view")
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
         c.fn_body.push("  call void @sh_str_clear(ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(")\n")
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
@@ -3003,24 +3007,57 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", align 8\n")
             return Val { reg: lr, ty: aty, elem: ev.ty }
         }
-        // Dynamic Vec literal `[e0, e1, ...]`
+        // Dynamic Vec literal `[e0, e1, ...]` — single bulk allocation + direct memcpy stores
         let el_ty: u32 = ev.ty
-        let vslot: u32 = emit_alloca_slot(mut c, TY_VEC)
-        c.fn_body.push("  store %Buf zeroinitializer, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", align 8\n")
-        let szs: str = sizeof_str(mut c, el_ty)
-        let ep0: u32 = emit_val_tmp_ptr(mut c, ev)
-        c.fn_body.push("  call void @sh_vec_push(ptr %loc_"); c.fn_body.push_u64(vslot.to_u64())
-        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(ep0.to_u64())
-        c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
+        let vals: Vec<Val> = Vec.new()
+        vals.push(ev)
         while eat_kind(mut c, TK_COMMA) {
             if peek_kind(mut c) == TK_RBRACK { break }
-            let nv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), el_ty)
-            let np: u32 = emit_val_tmp_ptr(mut c, nv)
-            c.fn_body.push("  call void @sh_vec_push(ptr %loc_"); c.fn_body.push_u64(vslot.to_u64())
-            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(np.to_u64())
-            c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
+            let next_v: Val = emit_expr(mut c, 0u8)
+            if !types_compat(mut c, next_v.ty, el_ty) {
+                record_err(mut c, "type mismatch in vector literal element")
+            }
+            vals.push(emit_coerce(mut c, next_v, el_ty))
         }
         let _ = eat_kind(mut c, TK_RBRACK)
+        let szs: str = sizeof_str(mut c, el_ty)
+        let vslot: u32 = emit_alloca_slot(mut c, TY_VEC)
+        let v_init: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, v_init.to_u64(), "call %Buf @sh_vec_with_cap(i64 ")
+        c.fn_body.push_u64(vals.len()); c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
+        c.fn_body.push("  store %Buf %v"); c.fn_body.push_u64(v_init.to_u64())
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", align 8\n")
+        let data_p: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, data_p.to_u64(), "load ptr, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", align 8\n")
+        if c.target_id == TGT_WASM32 {
+            let nk: u32 = fresh_reg(mut c)
+            let l_bad: u32 = fresh_lbl(mut c)
+            let l_ok: u32 = fresh_lbl(mut c)
+            emit_v_eq(mut c, nk.to_u64(), "icmp eq ptr %v"); c.fn_body.push_u64(data_p.to_u64()); c.fn_body.push(", null\n")
+            c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(nk.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_bad.to_u64())
+            c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ok.to_u64()); c.fn_body.push("\n")
+            emit_lbl_def(mut c, l_bad.to_u64())
+            c.fn_body.push("  call void @sh_trap()\n  unreachable\n")
+            emit_lbl_def(mut c, l_ok.to_u64())
+        }
+        let vi: u64 = 0u64
+        while vi < vals.len() {
+            let ep_tmp: u32 = emit_val_tmp_ptr(mut c, vals[vi])
+            let off_r: u32 = fresh_reg(mut c)
+            emit_v_eq(mut c, off_r.to_u64(), "mul i64 "); c.fn_body.push_u64(vi); c.fn_body.push(", "); c.fn_body.push(szs); c.fn_body.push("\n")
+            let dp: u32 = fresh_reg(mut c)
+            emit_v_eq(mut c, dp.to_u64(), "getelementptr inbounds i8, ptr %v"); c.fn_body.push_u64(data_p.to_u64())
+            c.fn_body.push(", i64 %v"); c.fn_body.push_u64(off_r.to_u64()); c.fn_body.push("\n")
+            c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %v"); c.fn_body.push_u64(dp.to_u64())
+            c.fn_body.push(", ptr align 1 %loc_"); c.fn_body.push_u64(ep_tmp.to_u64())
+            c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(", i1 false)\n")
+            vi = vi + 1u64
+        }
+        let lp_r: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, lp_r.to_u64(), "getelementptr inbounds %Buf, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", i32 0, i32 1\n")
+        c.fn_body.push("  store i64 "); c.fn_body.push_u64(vals.len())
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(lp_r.to_u64()); c.fn_body.push(", align 8\n")
         let lr: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, lr.to_u64(), "load %Buf, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", align 8\n")
         return Val { reg: lr, ty: TY_VEC, elem: el_ty }
@@ -4829,7 +4866,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             }
 
             let rts: str = llvm_ty_str(mut c, fi.ret_ty)
-            let is_ext: bool = fi.is_main || (c.target_id == TGT_WASM32 && fi.is_pub && fi.owner_e == fi.owner_s)
+            let is_ext: bool = fi.is_main || ((c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s)
             let fn_hdr: str = "define "
             if !is_ext { fn_hdr.push("internal ") }
             fn_hdr.push(rts)
@@ -4882,7 +4919,11 @@ pub fn emit_all_fns(mut c: Compiler) {
             if !c.check_only {
                 c.defs_ir.push(fn_hdr)
                 c.defs_ir.push(c.fn_allocas)
-                c.defs_ir.push("  br label %bb_start\nbb_start:\n")
+                if c.target_id == TGT_WASM32 && is_ext {
+                    c.defs_ir.push("  %__wt = load volatile i1, ptr @__sh_wasm_trapped\n  br i1 %__wt, label %__wtrap, label %bb_start\n__wtrap:\n  call void @llvm.trap()\n  unreachable\nbb_start:\n")
+                } else {
+                    c.defs_ir.push("  br label %bb_start\nbb_start:\n")
+                }
                 c.defs_ir.push(c.fn_body)
                 c.defs_ir.push("}\n\n")
             }
@@ -4931,8 +4972,8 @@ pub fn compile_sources_to_ll_caps(src: str, sfiles: Vec<SourceFile>, cap_scopes:
         c.defs_ir
     }
 
-    // Emit C @main entry point (omitted for freestanding wasm32 library modules without main)
-    if target_id != TGT_WASM32 || test_mode || c.has_main {
+    // Emit C @main entry point (omitted for freestanding wasm32 / android-arm64 library modules without main)
+    if (target_id != TGT_WASM32 && target_id != TGT_ANDROID_ARM64) || test_mode || c.has_main {
         out.push("define i32 @main(i32 %argc, ptr %argv) nounwind {\nentry:\n")
         if target_id != TGT_WASM32 {
             out.push("  call void @sh_init_args(i32 %argc, ptr %argv)\n")
@@ -5021,17 +5062,7 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
     0u8
 }
 
-pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str) -> u8 {
-    let t0: u64 = std.perf.now_ns()
-    let src: str = ""
-    let sfiles: Vec<SourceFile> = Vec.new()
-    let cap_scopes: Vec<PkgCapScope> = Vec.new()
-    let pkg_err: str = ""
-    let files: u64 = load_blood_project_mapped_caps(mut src, mut sfiles, mut cap_scopes, target, test_mode, mut pkg_err)
-    if pkg_err.len() > 0u64 {
-        std.sys.Stdio.write_err("ferro build: ${pkg_err}\n")
-        return 1u8
-    }
+fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<PkgCapScope>, files: u64, target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8, t0: u64) -> u8 {
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -5041,6 +5072,17 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         } else {
             std.sys.Stdio.write_err("ferro build: no .ferro/.blood files found at `${target}`\n")
         }
+        return 1u8
+    }
+    let tri: str = if target_id == TGT_LINUX_X64 { "x86_64-unknown-linux-gnu" }
+        else if target_id == TGT_LINUX_ARM64 { "aarch64-unknown-linux-gnu" }
+        else if target_id == TGT_ANDROID_ARM64 { "aarch64-linux-android" }
+        else if target_id == TGT_WASM32 { "wasm32-unknown-unknown" }
+        else if target_id == TGT_WIN_X64 { "x86_64-pc-windows-msvc" }
+        else { "aarch64-apple-darwin" }
+    let host_tgt: u8 = detect_host_target()
+    if emit_mode == 1u8 && target_id != host_tgt {
+        std.sys.Stdio.write_err("ferro build: --emit exe requires matching host target (cross target ${tri} supports --emit obj or --emit staticlib)\n")
         return 1u8
     }
     let link_flags: Vec<str> = Vec.new()
@@ -5056,14 +5098,14 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         std.sys.Stdio.write_err("ferro build: failed writing LLVM IR to `${ll_path}`\n")
         return 1u8
     }
-    let tri: str = if target_id == TGT_LINUX_X64 { "x86_64-unknown-linux-gnu" }
-        else if target_id == TGT_LINUX_ARM64 { "aarch64-unknown-linux-gnu" }
-        else if target_id == TGT_WASM32 { "wasm32-unknown-unknown" }
-        else if target_id == TGT_WIN_X64 { "x86_64-pc-windows-msvc" }
-        else { "aarch64-apple-darwin" }
-    let host_tgt: u8 = detect_host_target()
     let cmd: str = ""
-    if target_id == host_tgt {
+    let obj_tmp: str = ""
+    if emit_mode == 3u8 {
+        obj_tmp = "/tmp/ferro_sh_obj_${t0}.o"
+        cmd = "clang --target=${tri} -O3 -fPIC -c -Wno-override-module '${ll_path}' -o '${obj_tmp}' && rm -f '${out_path}' && ar rcs '${out_path}' '${obj_tmp}'"
+    } else if emit_mode == 2u8 {
+        cmd = "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
+    } else if target_id == host_tgt {
         let mcpu: str = if target_id == TGT_MACOS_ARM64 { "-mcpu=native " } else { "" }
         cmd = "clang -O3 ${mcpu}-Wno-override-module '${ll_path}' -o '${out_path}'"
         if target_id != TGT_MACOS_ARM64 { cmd.push(" -lpthread -lm") }
@@ -5078,6 +5120,9 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         cmd = "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
     }
     let rc: i32 = std.sys.Process.exec_sh(cmd)
+    if obj_tmp.len() > 0u64 {
+        let _ = std.sys.Fs.remove(obj_tmp)
+    }
     if emit_ll_path.len() == 0u64 {
         let _ = std.sys.Fs.remove(ll_path)
     }
@@ -5089,13 +5134,33 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     if json_mode && !test_mode {
         std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":true,\"diagnostics\":[]}\n")
     } else if !test_mode {
-        if target_id == host_tgt {
-            std.sys.Stdio.write_out("built native executable ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
-        } else {
+        if emit_mode == 3u8 {
+            std.sys.Stdio.write_out("built ${tri} staticlib ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        } else if emit_mode == 2u8 || target_id != host_tgt {
             std.sys.Stdio.write_out("built ${tri} object ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        } else {
+            std.sys.Stdio.write_out("built native executable ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
         }
     }
     0u8
+}
+
+pub fn cmd_build_ex(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, pkg_scope: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8) -> u8 {
+    let t0: u64 = std.perf.now_ns()
+    let src: str = ""
+    let sfiles: Vec<SourceFile> = Vec.new()
+    let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let pkg_err: str = ""
+    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, test_mode, pkg_scope, mut pkg_err)
+    if pkg_err.len() > 0u64 {
+        std.sys.Stdio.write_err("ferro build: ${pkg_err}\n")
+        return 1u8
+    }
+    cmd_build_loaded(mut src, mut sfiles, cap_scopes, files, target, out_path, emit_ll_path, test_mode, filter, target_id, json_mode, plugger_path, emit_mode, t0)
+}
+
+pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str) -> u8 {
+    cmd_build_ex(target, out_path, emit_ll_path, test_mode, filter, "", target_id, json_mode, plugger_path, 0u8)
 }
 
 pub fn cmd_run(target: str) -> u8 {
@@ -5108,11 +5173,17 @@ pub fn cmd_run(target: str) -> u8 {
     rc.to_u8()
 }
 
-pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
+pub fn cmd_test_scoped(target: str, filter: str, json_mode: bool, pkg_scope: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
-    let files: u64 = load_blood_project_mapped(mut src, mut sfiles, target, true)
+    let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let pkg_err: str = ""
+    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, true, pkg_scope, mut pkg_err)
+    if pkg_err.len() > 0u64 {
+        std.sys.Stdio.write_err("ferro test: ${pkg_err}\n")
+        return 1u8
+    }
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -5124,9 +5195,17 @@ pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
         }
         return 1u8
     }
-    let fc: FileCounts = count_blood_text(src, false)
+    let own_tests: u64 = 0u64
+    let sfi: u64 = 0u64
+    while sfi < sfiles.len() {
+        let sf: SourceFile = sfiles[sfi]
+        if !sf.is_dep {
+            own_tests = own_tests + count_blood_text(str_slice(src, sf.start.to_u64(), sf.end.to_u64()), false).tests
+        }
+        sfi = sfi + 1u64
+    }
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", true, filter, detect_host_target(), json_mode, "")
+    let rc_b: u8 = cmd_build_loaded(mut src, mut sfiles, cap_scopes, files, target, bin, "", true, filter, detect_host_target(), json_mode, "", 0u8, t0)
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
@@ -5138,7 +5217,11 @@ pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
     if json_mode {
         std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":true,\"diagnostics\":[]}\n")
     } else {
-        std.sys.Stdio.write_out("test result: ok. ${fc.tests} passed; finished in ${dt_ms} ms (self-hosted pure-Ferro)\n")
+        std.sys.Stdio.write_out("test result: ok. ${own_tests} passed; finished in ${dt_ms} ms (self-hosted pure-Ferro)\n")
     }
     0u8
+}
+
+pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
+    cmd_test_scoped(target, filter, json_mode, "")
 }
