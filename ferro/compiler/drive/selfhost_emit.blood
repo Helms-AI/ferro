@@ -4803,19 +4803,22 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
         else if target_id == TGT_LINUX_ARM64 { "aarch64-unknown-linux-gnu" }
         else if target_id == TGT_WASM32 { "wasm32-unknown-unknown" }
         else if target_id == TGT_WIN_X64 { "x86_64-pc-windows-msvc" }
-        else { "" }
-    let cmd: str = if target_id == TGT_MACOS_ARM64 {
-        let base_c: str = "clang -O3 -mcpu=native -Wno-override-module '${ll_path}' -o '${out_path}'"
+        else { "aarch64-apple-darwin" }
+    let host_tgt: u8 = detect_host_target()
+    let cmd: str = ""
+    if target_id == host_tgt {
+        let mcpu: str = if target_id == TGT_MACOS_ARM64 { "-mcpu=native " } else { "" }
+        cmd = "clang -O3 ${mcpu}-Wno-override-module '${ll_path}' -o '${out_path}'"
+        if target_id != TGT_MACOS_ARM64 { cmd.push(" -lpthread -lm") }
         let li: u64 = 0u64
         while li < link_flags.len() {
-            base_c.push(" '")
-            base_c.push(link_flags[li])
-            base_c.push("'")
+            cmd.push(" '")
+            cmd.push(link_flags[li])
+            cmd.push("'")
             li = li + 1u64
         }
-        base_c
     } else {
-        "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
+        cmd = "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
     }
     let rc: i32 = std.sys.Process.exec_sh(cmd)
     if emit_ll_path.len() == 0u64 {
@@ -4829,7 +4832,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
     if json_mode && !test_mode {
         std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":true,\"diagnostics\":[]}\n")
     } else if !test_mode {
-        if target_id == TGT_MACOS_ARM64 {
+        if target_id == host_tgt {
             std.sys.Stdio.write_out("built native executable ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
         } else {
             std.sys.Stdio.write_out("built ${tri} object ${out_path} in ${dt_ms} ms (self-hosted pure-Ferro)\n")
@@ -4841,7 +4844,7 @@ pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool,
 pub fn cmd_run(target: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let bin: str = "/tmp/ferro_sh_run_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", false, "", TGT_MACOS_ARM64, false, "")
+    let rc_b: u8 = cmd_build(target, bin, "", false, "", detect_host_target(), false, "")
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
@@ -4866,7 +4869,7 @@ pub fn cmd_test(target: str, filter: str, json_mode: bool) -> u8 {
     }
     let fc: FileCounts = count_blood_text(src, false)
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build(target, bin, "", true, filter, TGT_MACOS_ARM64, json_mode, "")
+    let rc_b: u8 = cmd_build(target, bin, "", true, filter, detect_host_target(), json_mode, "")
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
