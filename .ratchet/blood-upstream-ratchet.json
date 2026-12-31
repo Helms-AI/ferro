@@ -1,16 +1,16 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T12:46:00Z",
+  "generatedAt": "2026-12-31T12:55:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 4,
+  "activeWave": 5,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 11,
-    "partial": 10,
-    "missing": 17,
+    "verified_or_superset": 12,
+    "partial": 12,
+    "missing": 14,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 28.9,
+    "parity_percent_floor": 31.6,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -669,9 +669,9 @@
         "#13352"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 5,
-      "security_memory_perf_notes": "Replace unaudited/OpenSSL paths via optional Ffi.archives trait adapter (preserving 379 KB core compiler); keep SAN-only, no IP SNI, CA:TRUE leaf reject, 32-record idle & 864 B KeyUpdate caps, PBKDF2 <= INT_MAX."
+      "security_memory_perf_notes": "Wave 5a: pure-Ferro crypto/TLS contract hardened and verified (RFC 4231 TC1/TC2/TC6 >64B HMAC-SHA256, RFC 6070 PBKDF2 <=INT_MAX & <=1 MiB dk_len, Argon2id param validation, strict ASN.1 DER validate_ecdsa_der rejecting negative/zero/padded/trailing bytes, dotted/decimal/hex/mixed-hex IPv4 & IPv6 SNI rejection, numeric TLD wildcard reject, SAN-only exact & single leftmost wildcard, CA:TRUE leaf reject, latched 32-record idle & 864 B KeyUpdate caps, AWS-LC-only backend guard). Marked partial; remaining: live AWS-LC FFI archive link, native BIO handshake, Argon2id hash impl, and compiler-barrier constant-time primitives."
     },
     {
       "id": "blood-pkg-otel-mcp-s3-sigv4",
@@ -687,9 +687,9 @@
         "#13245"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 5,
-      "security_memory_perf_notes": "Constant-time SigV4 comparisons, strict URL/header canonicalization, secret redaction in OTel/MCP logs."
+      "security_memory_perf_notes": "Wave 5 verified: otlp_user_agent strips CR/LF/()/backslash, all 6 sampler_from_env_values modes fail closed on >1.0 or >6-digit non-zero fraction (e.g. 1.0000001) & unknown kind, trimmed 14-header secret redaction; MCP overflow-safe delimited parse_content_length (<=16 MiB), session validation, strict OAuth URL authority/port/[::1]/backslash validation, RFC 8259 control-char JSON escaping, whitespace-agnostic Bearer redaction; new pkg/s3/sigv4 matching AWS get-vanilla vector with RFC 9110 tchar headers, CTL/param/date/leading-slash guards, query/header caps, constant-time compare & Python hashlib/hmac interop."
     },
     {
       "id": "blood-pkg-new-text-font-bibtex-epub",
@@ -704,9 +704,9 @@
         "pkg/epub"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "partial",
       "wave": 5,
-      "security_memory_perf_notes": "Bound parser recursion, zip/epub decompression ratios, and font table sizes against malformed inputs."
+      "security_memory_perf_notes": "Wave 5a: bounds-checked TTF/OTF SFNT parser (dir_end, overlap, duplicate tag, >64 tables, maxp v1.0 >=32B, cmap subtable >=4B), BibTeX parser (@string expansion, # concat, nested braces <=32, Billion Laughs expansion/macro/field/concat caps, @comment skip), and stored-ZIP EPUB 3 parser (ZIP-slip defense, duplicate/encrypted/data-descriptor rejection, CD/EOCD verification when present, OCF mimetype, CRC-32, max_total_bytes, tag-stack/comment/quote-aware XML validator <=64 depth rejecting DOCTYPE). Marked partial; remaining: EPUB Deflate method-8 decompression & SFNT table checksums/alignment."
     },
     {
       "id": "blood-web-sync-and-sql",

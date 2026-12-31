@@ -1,0 +1,355 @@
+// Ferro pkg.s3.sigv4: AWS Signature Version 4 (AWS4-HMAC-SHA256) request canonicalization,
+// key derivation, signing & constant-time hex signature verification.
+namespace pkg.s3.sigv4;
+
+pub struct Malformed {}
+
+priv fn bytes_to_hex_lower(data: [u8]) -> str {
+    let lut: str = "0123456789abcdef"
+    let out: Bytes = Bytes.with_capacity(data.len() * 2u64)
+    for i in 0..data.len() {
+        let b: u64 = data[i].to_u64()
+        out.push_byte(lut.byte(b >> 4u64))
+        out.push_byte(lut.byte(b & 15u64))
+    }
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn arr32_to_hex_lower(a: [u8; 32]) -> str {
+    let b: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { b.push_byte(a[i]) }
+    bytes_to_hex_lower(b.view_of())
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    arr32_to_hex_lower(std.hash.sha256(data))
+}
+
+pub fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
+    let kblk: Bytes = Bytes.with_capacity(64u64)
+    if key.len() > 64u64 {
+        let kh: [u8; 32] = std.hash.sha256(key)
+        for i in 0..32u64 { kblk.push_byte(kh[i]) }
+    } else {
+        for i in 0..key.len() { kblk.push_byte(key[i]) }
+    }
+    while kblk.len() < 64u64 { kblk.push_byte(0u8) }
+    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
+    for i in 0..64u64 { inner.push_byte(kblk.byte(i) ^ 0x36u8) }
+    for i in 0..msg.len() { inner.push_byte(msg[i]) }
+    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
+    let outer: Bytes = Bytes.with_capacity(96u64)
+    for i in 0..64u64 { outer.push_byte(kblk.byte(i) ^ 0x5cu8) }
+    for i in 0..32u64 { outer.push_byte(ih[i]) }
+    std.hash.sha256(outer.view_of())
+}
+
+priv fn is_unreserved(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        || c == 45u8 || c == 95u8 || c == 46u8 || c == 126u8
+}
+
+pub fn sigv4_uri_encode(s: str, encode_slash: bool) -> str {
+    let hex: str = "0123456789ABCDEF"
+    let out: Bytes = Bytes.with_capacity(s.len() * 2u64)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if is_unreserved(c) || (!encode_slash && c == 47u8) {
+            out.push_byte(c)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((c.to_u64() >> 4u64) & 15u64))
+            out.push_byte(hex.byte(c.to_u64() & 15u64))
+        }
+    }
+    std.bytes.to_str(out.view_of())
+}
+
+priv fn str_cmp_lex(a: str, b: str) -> i32 {
+    let min_l: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0u64
+    while i < min_l {
+        let ca: u8 = a.byte(i)
+        let cb: u8 = b.byte(i)
+        if ca < cb { return -1i32 }
+        if ca > cb { return 1i32 }
+        i = i + 1u64
+    }
+    if a.len() < b.len() { -1i32 } else if a.len() > b.len() { 1i32 } else { 0i32 }
+}
+
+pub const MAX_QUERY_PARAMS: u64 = 256u64
+pub const MAX_HEADERS: u64 = 128u64
+
+priv fn is_tchar(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        || c == 33u8 || c == 35u8 || c == 36u8 || c == 37u8 || c == 38u8 || c == 39u8
+        || c == 42u8 || c == 43u8 || c == 45u8 || c == 46u8 || c == 94u8 || c == 95u8
+        || c == 96u8 || c == 124u8 || c == 126u8
+}
+
+priv fn is_safe_signing_param(s: str, allow_slash: bool) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 || n > 256u64 { return false }
+    for i in 0..n {
+        let c: u8 = s.byte(i)
+        if c <= 32u8 || c >= 127u8 || c == 44u8 || c == 59u8 { return false }
+        if !allow_slash && c == 47u8 { return false }
+    }
+    true
+}
+
+priv fn is_safe_method(m: str) -> bool {
+    if m.len() == 0u64 || m.len() > 32u64 { return false }
+    for i in 0..m.len() { if !is_tchar(m.byte(i)) { return false } }
+    true
+}
+
+pub fn sigv4_canonical_query(keys: Vec<str>, vals: Vec<str>) -> str fails { Malformed } {
+    if keys.len() != vals.len() || keys.len() > MAX_QUERY_PARAMS { fail Malformed {} }
+    let n: u64 = keys.len()
+    if n == 0u64 { return "" }
+    let ek: Vec<str> = Vec.with_capacity(n)
+    let ev: Vec<str> = Vec.with_capacity(n)
+    for i in 0..n {
+        ek.push(sigv4_uri_encode(keys[i], true))
+        ev.push(sigv4_uri_encode(vals[i], true))
+    }
+    // Insertion sort by (encoded_key, encoded_val)
+    let i: u64 = 1u64
+    while i < n {
+        let ck: str = ek[i]
+        let cv: str = ev[i]
+        let j: u64 = i
+        while j > 0u64 {
+            let cmp: i32 = str_cmp_lex(ek[j - 1u64], ck)
+            if cmp > 0i32 || (cmp == 0i32 && str_cmp_lex(ev[j - 1u64], cv) > 0i32) {
+                ek[j] = ek[j - 1u64]
+                ev[j] = ev[j - 1u64]
+                j = j - 1u64
+            } else {
+                break
+            }
+        }
+        ek[j] = ck
+        ev[j] = cv
+        i = i + 1u64
+    }
+    let out: str = ""
+    for k in 0..n {
+        if k > 0u64 { out.push("&") }
+        out.push(ek[k])
+        out.push("=")
+        out.push(ev[k])
+    }
+    out
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn clean_header_value(v: str) -> str fails { Malformed } {
+    let start: u64 = 0u64
+    let end: u64 = v.len()
+    for i in 0..end {
+        let c: u8 = v.byte(i)
+        if (c < 32u8 && c != 9u8) || c == 127u8 { fail Malformed {} }
+    }
+    while start < end && (v.byte(start) == 32u8 || v.byte(start) == 9u8) { start = start + 1u64 }
+    while end > start && (v.byte(end - 1u64) == 32u8 || v.byte(end - 1u64) == 9u8) { end = end - 1u64 }
+    let out: Bytes = Bytes.with_capacity(end - start)
+    let in_ws: bool = false
+    let i: u64 = start
+    while i < end {
+        let c: u8 = v.byte(i)
+        if c == 32u8 || c == 9u8 {
+            if !in_ws { out.push_byte(32u8); in_ws = true }
+        } else {
+            out.push_byte(c)
+            in_ws = false
+        }
+        i = i + 1u64
+    }
+    std.bytes.to_str(out.view_of())
+}
+
+pub fn sigv4_canonical_headers(names: Vec<str>, vals: Vec<str>) -> (str, str) fails { Malformed } {
+    if names.len() != vals.len() || names.len() == 0u64 || names.len() > MAX_HEADERS { fail Malformed {} }
+    let n: u64 = names.len()
+    let ln: Vec<str> = Vec.with_capacity(n)
+    let cv: Vec<str> = Vec.with_capacity(n)
+    for i in 0..n {
+        let raw_n: str = names[i]
+        if raw_n.len() == 0u64 { fail Malformed {} }
+        let nb: Bytes = Bytes.with_capacity(raw_n.len())
+        for j in 0..raw_n.len() {
+            let c: u8 = raw_n.byte(j)
+            if !is_tchar(c) { fail Malformed {} }
+            nb.push_byte(ascii_lower(c))
+        }
+        ln.push(std.bytes.to_str(nb.view_of()))
+        cv.push(clean_header_value(vals[i])?)
+    }
+    let i: u64 = 1u64
+    while i < n {
+        let cn: str = ln[i]
+        let cval: str = cv[i]
+        let j: u64 = i
+        while j > 0u64 && str_cmp_lex(ln[j - 1u64], cn) > 0i32 {
+            ln[j] = ln[j - 1u64]
+            cv[j] = cv[j - 1u64]
+            j = j - 1u64
+        }
+        ln[j] = cn
+        cv[j] = cval
+        i = i + 1u64
+    }
+    let canon: str = ""
+    let signed: str = ""
+    for k in 0..n {
+        if k > 0u64 && ln[k] == ln[k - 1u64] { fail Malformed {} }
+        canon.push(ln[k]); canon.push(":"); canon.push(cv[k]); canon.push("\n")
+        if k > 0u64 { signed.push(";") }
+        signed.push(ln[k])
+    }
+    (canon, signed)
+}
+
+priv fn is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+
+priv fn dig2(s: str, off: u64) -> u64 {
+    (s.byte(off) - 48u8).to_u64() * 10u64 + (s.byte(off + 1u64) - 48u8).to_u64()
+}
+
+priv fn is_valid_date8(d: str) -> bool {
+    if d.len() != 8u64 { return false }
+    for i in 0..8u64 { if !is_digit(d.byte(i)) { return false } }
+    let mo: u64 = dig2(d, 4u64)
+    let dy: u64 = dig2(d, 6u64)
+    mo >= 1u64 && mo <= 12u64 && dy >= 1u64 && dy <= 31u64
+}
+
+priv fn is_valid_amz_date(d: str) -> bool {
+    if d.len() != 16u64 || d.byte(8u64) != 84u8 || d.byte(15u64) != 90u8 { return false }
+    for i in 0..8u64 { if !is_digit(d.byte(i)) { return false } }
+    for i in 9..15u64 { if !is_digit(d.byte(i)) { return false } }
+    let mo: u64 = dig2(d, 4u64)
+    let dy: u64 = dig2(d, 6u64)
+    let hh: u64 = dig2(d, 9u64)
+    let mm: u64 = dig2(d, 11u64)
+    let ss: u64 = dig2(d, 13u64)
+    mo >= 1u64 && mo <= 12u64 && dy >= 1u64 && dy <= 31u64 && hh <= 23u64 && mm <= 59u64 && ss <= 60u64
+}
+
+pub fn sigv4_derive_signing_key(secret_key: str, date_yyyymmdd: str, region: str, svc: str) -> [u8; 32] fails { Malformed } {
+    if !is_valid_date8(date_yyyymmdd) || !is_safe_signing_param(region, false) || !is_safe_signing_param(svc, false) {
+        fail Malformed {}
+    }
+    let k0: str = "AWS4${secret_key}"
+    let kd: [u8; 32] = hmac_sha256(std.bytes.from_str(k0).view_of(), std.bytes.from_str(date_yyyymmdd).view_of())
+    let kdb: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { kdb.push_byte(kd[i]) }
+    let kr: [u8; 32] = hmac_sha256(kdb.view_of(), std.bytes.from_str(region).view_of())
+    let krb: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { krb.push_byte(kr[i]) }
+    let ks: [u8; 32] = hmac_sha256(krb.view_of(), std.bytes.from_str(svc).view_of())
+    let ksb: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { ksb.push_byte(ks[i]) }
+    hmac_sha256(ksb.view_of(), std.bytes.from_str("aws4_request").view_of())
+}
+
+pub fn sigv4_sign_authorization(
+    access_key: str,
+    secret_key: str,
+    method: str,
+    uri_path: str,
+    q_keys: Vec<str>,
+    q_vals: Vec<str>,
+    h_names: Vec<str>,
+    h_vals: Vec<str>,
+    payload: [u8],
+    amz_date: str,
+    region: str,
+    svc: str
+) -> str fails { Malformed } {
+    if !is_safe_signing_param(access_key, false)
+        || !is_safe_method(method)
+        || !is_safe_signing_param(region, false)
+        || !is_safe_signing_param(svc, false)
+        || !is_valid_amz_date(amz_date) {
+        fail Malformed {}
+    }
+    if uri_path.len() > 0u64 && uri_path.byte(0u64) != 47u8 { fail Malformed {} }
+    let date_b: Bytes = Bytes.with_capacity(8u64)
+    for i in 0..8u64 { date_b.push_byte(amz_date.byte(i)) }
+    let date8: str = std.bytes.to_str(date_b.view_of())
+    let cq: str = sigv4_canonical_query(q_keys, q_vals)?
+    let (ch, sh): (str, str) = sigv4_canonical_headers(h_names, h_vals)?
+    let enc_path: str = if uri_path.len() == 0u64 { "/" } else { sigv4_uri_encode(uri_path, false) }
+    let phash: str = sha256_hex(payload)
+    let creq: str = "${method}\n${enc_path}\n${cq}\n${ch}\n${sh}\n${phash}"
+    let creq_hash: str = sha256_hex(std.bytes.from_str(creq).view_of())
+    let scope: str = "${date8}/${region}/${svc}/aws4_request"
+    let sts: str = "AWS4-HMAC-SHA256\n${amz_date}\n${scope}\n${creq_hash}"
+    let sk: [u8; 32] = sigv4_derive_signing_key(secret_key, date8, region, svc)?
+    let skb: Bytes = Bytes.with_capacity(32u64)
+    for i in 0..32u64 { skb.push_byte(sk[i]) }
+    let sig: str = arr32_to_hex_lower(hmac_sha256(skb.view_of(), std.bytes.from_str(sts).view_of()))
+    "AWS4-HMAC-SHA256 Credential=${access_key}/${scope}, SignedHeaders=${sh}, Signature=${sig}"
+}
+
+priv fn is_lower_hex64(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..64u64 {
+        let c: u8 = s.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { return false }
+    }
+    true
+}
+
+pub fn sigv4_verify_hex_ct(a: str, b: str) -> bool {
+    if !is_lower_hex64(a) || !is_lower_hex64(b) { return false }
+    let diff: u64 = 0u64
+    for i in 0..64u64 { diff = diff | (a.byte(i).to_u64() ^ b.byte(i).to_u64()) }
+    diff == 0u64
+}
+
+test "s3_sigv4_official_get_vanilla_vector_and_guards" {
+    let qk: Vec<str> = ["Version", "Action"]
+    let qv: Vec<str> = ["2010-05-08", "ListUsers"]
+    let hn: Vec<str> = ["Host", "Content-Type", "X-Amz-Date"]
+    let hv: Vec<str> = ["iam.amazonaws.com", "application/x-www-form-urlencoded;  charset=utf-8", "20150830T123600Z"]
+    let auth: str = try {
+        sigv4_sign_authorization(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "GET",
+            "/",
+            qk,
+            qv,
+            hn,
+            hv,
+            Bytes.new().view_of(),
+            "20150830T123600Z",
+            "us-east-1",
+            "iam"
+        )?
+    } catch { _ => "" }
+    let exp_sig: str = "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+    let exp_auth: str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=${exp_sig}"
+    assert auth == exp_auth
+    assert sigv4_verify_hex_ct(exp_sig, exp_sig)
+    assert !sigv4_verify_hex_ct(exp_sig, "0d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7")
+    assert !sigv4_verify_hex_ct("short", "short")
+    // CR/LF header injection, semicolon header name, CTL, duplicate header & signing param rejection
+    let crlf_rej: bool = try { let _ = sigv4_canonical_headers(["Host"], ["evil\r\nX: 1"])?; false } catch { _ => true }
+    let semi_rej: bool = try { let _ = sigv4_canonical_headers(["a;b"], ["1"])?; false } catch { _ => true }
+    let ctl_rej: bool = try { let _ = sigv4_canonical_headers(["Host"], ["ok\x0bval"])?; false } catch { _ => true }
+    let dup_rej: bool = try { let _ = sigv4_canonical_headers(["Host", "host"], ["a", "b"])?; false } catch { _ => true }
+    let reg_rej: bool = try { let _ = sigv4_derive_signing_key("sec", "20150830", "us-east-1/evil", "s3")?; false } catch { _ => true }
+    let date_rej: bool = try { let _ = sigv4_derive_signing_key("sec", "20151399", "us-east-1", "s3")?; false } catch { _ => true }
+    let m_rej: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET\nX", "/", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20150830T123600Z", "us-east-1", "s3")?; false } catch { _ => true }
+    let p_rej: bool = try { let _ = sigv4_sign_authorization("AK", "SK", "GET", "relative/path", [], [], ["Host"], ["a"], Bytes.new().view_of(), "20150830T123600Z", "us-east-1", "s3")?; false } catch { _ => true }
+    assert crlf_rej && semi_rej && ctl_rej && dup_rej && reg_rej && date_rej && m_rej && p_rej
+}
