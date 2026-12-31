@@ -48,6 +48,7 @@ pub const TK_REQUIRES: u8 = 44u8
 pub const TK_TRAIT: u8 = 45u8
 pub const TK_IMPL: u8 = 46u8
 pub const TK_EXTERN: u8 = 47u8
+pub const TK_WHERE: u8 = 48u8
 
 // Punctuation & Operators (50..99)
 pub const TK_LPAREN: u8 = 50u8
@@ -225,6 +226,7 @@ pub fn sh_classify_kw(src: str, s: u32, e: u32) -> u8 {
         if src_eq_lit(src, s, e, "catch") { return TK_CATCH }
         if src_eq_lit(src, s, e, "defer") { return TK_DEFER }
         if src_eq_lit(src, s, e, "trait") { return TK_TRAIT }
+        if src_eq_lit(src, s, e, "where") { return TK_WHERE }
     } else if n == 6u64 {
         if src_eq_lit(src, s, e, "struct") { return TK_STRUCT }
         if src_eq_lit(src, s, e, "return") { return TK_RETURN }
@@ -243,9 +245,10 @@ pub fn sh_classify_kw(src: str, s: u32, e: u32) -> u8 {
 }
 
 pub fn lex_blood_range(src: str, start_off: u64, end_off: u64) -> Vec<LexTok> {
-    let toks: Vec<LexTok> = Vec.new()
-    let i: u64 = start_off
     let n: u64 = if end_off < src.len() { end_off } else { src.len() }
+    let est: u64 = if n > start_off { ((n - start_off) / 4u64) + 64u64 } else { 64u64 }
+    let toks: Vec<LexTok> = Vec.with_capacity<LexTok>(est)
+    let i: u64 = start_off
     while i < n {
         let b: u8 = src.byte(i)
         if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {

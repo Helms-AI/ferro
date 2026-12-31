@@ -31,13 +31,13 @@ pub const TY_POLLEV: u32 = 20u32
 pub const TY_TOKEN: u32 = 21u32
 pub const TY_CONNECT_START: u32 = 22u32
 pub const TY_ORDERING: u32 = 23u32
-pub const TY_STRUCT_BASE: u32 = 100u32
-pub const TY_ARRAY_BASE: u32 = 1000u32
-pub const TY_OPTION_BASE: u32 = 2000u32
-pub const TY_RESULT_BASE: u32 = 3000u32
-pub const TY_TUPLE_BASE: u32 = 4000u32
-pub const TY_ENUM_BASE: u32 = 5000u32
-pub const TY_FN_BASE: u32 = 6000u32
+pub const TY_STRUCT_BASE: u32 = 65536u32
+pub const TY_ARRAY_BASE: u32 = 131072u32
+pub const TY_OPTION_BASE: u32 = 196608u32
+pub const TY_RESULT_BASE: u32 = 262144u32
+pub const TY_TUPLE_BASE: u32 = 327680u32
+pub const TY_ENUM_BASE: u32 = 393216u32
+pub const TY_FN_BASE: u32 = 458752u32
 
 pub fn is_struct_ty(ty: u32) -> bool { ty >= TY_STRUCT_BASE && ty < TY_ARRAY_BASE }
 pub fn is_array_ty(ty: u32) -> bool { ty >= TY_ARRAY_BASE && ty < TY_OPTION_BASE }
@@ -62,8 +62,23 @@ pub struct TupleInfo { pub start: u32, pub count: u32 }
 @derive(Copy)
 pub struct FnTypeInfo { pub start: u32, pub count: u32, pub ret_ty: u32, pub ret_elem: u32 }
 
+pub const MK_FN: u8 = 0u8
+pub const MK_STRUCT: u8 = 1u8
+pub const MK_ENUM: u8 = 2u8
+pub const MK_IMPL: u8 = 3u8
+
 @derive(Copy)
-pub struct EnumInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub var_start: u32, pub var_count: u32, pub payload_bytes: u32 }
+pub struct EnumInfo {
+    pub ns_s: u32, pub ns_e: u32,
+    pub name_s: u32, pub name_e: u32,
+    pub var_start: u32, pub var_count: u32,
+    pub payload_bytes: u32,
+    pub tparam_start: u32, pub tparam_count: u32,
+    pub body_pos: u64,
+    pub tmpl_idx: i32,
+    pub mono_bind_start: u32, pub mono_bind_count: u32,
+    pub next_hash: u32,
+}
 
 @derive(Copy)
 pub struct EnumVarInfo { pub enum_idx: u32, pub var_s: u32, pub var_e: u32, pub tag: u32, pub field_start: u32, pub field_count: u32, pub is_tuple_var: bool }
@@ -87,7 +102,16 @@ pub struct TypeSpec { pub ty: u32, pub elem: u32 }
 pub struct Val { pub reg: u32, pub ty: u32, pub elem: u32 }
 
 @derive(Copy)
-pub struct StructInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub field_start: u32, pub field_count: u32 }
+pub struct StructInfo {
+    pub ns_s: u32, pub ns_e: u32,
+    pub name_s: u32, pub name_e: u32,
+    pub field_start: u32, pub field_count: u32,
+    pub tparam_start: u32, pub tparam_count: u32,
+    pub body_pos: u64,
+    pub tmpl_idx: i32,
+    pub mono_bind_start: u32, pub mono_bind_count: u32,
+    pub next_hash: u32,
+}
 
 @derive(Copy)
 pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32, pub idx: u32, pub def_s: u32, pub def_e: u32, pub cli_def_s: u32, pub cli_def_e: u32 }
@@ -101,25 +125,39 @@ pub struct FnClauses { pub has_fails: bool, pub needs_start: u32, pub needs_coun
 pub struct DiagEntry { pub file: str, pub line: u64, pub col: u64, pub msg: str }
 
 @derive(Copy)
-pub struct TraitInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub method_start: u32, pub method_count: u32 }
+pub struct TraitInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub tparam_start: u32, pub tparam_count: u32, pub method_start: u32, pub method_count: u32 }
 
 @derive(Copy)
 pub struct TraitMethodInfo { pub name_s: u32, pub name_e: u32, pub sig_pos: u64, pub has_body: bool, pub body_pos: u64, pub body_end: u64 }
 
 @derive(Copy)
-pub struct ImplInfo { pub trait_s: u32, pub trait_e: u32, pub target_ty: u32, pub target_elem: u32 }
+pub struct ImplInfo { pub trait_s: u32, pub trait_e: u32, pub target_ty: u32, pub target_elem: u32, pub targ_start: u32, pub targ_count: u32 }
+
+@derive(Copy)
+pub struct GenericImplInfo {
+    pub ns_s: u32, pub ns_e: u32,
+    pub tparam_start: u32, pub tparam_count: u32,
+    pub has_for: bool,
+    pub trait_s: u32, pub trait_e: u32,
+    pub trait_args_pos: u64,
+    pub target_pos: u64,
+    pub target_is_param: bool,
+    pub target_name_s: u32, pub target_name_e: u32,
+    pub body_pos: u64,
+    pub impl_tok_pos: u64,
+}
 
 @derive(Copy)
 pub struct TypeParamInfo { pub name_s: u32, pub name_e: u32, pub bound_start: u32, pub bound_count: u32 }
 
 @derive(Copy)
-pub struct TypeBoundInfo { pub is_std: bool, pub name_s: u32, pub name_e: u32 }
+pub struct TypeBoundInfo { pub is_std: bool, pub name_s: u32, pub name_e: u32, pub args_pos: u64 }
 
 @derive(Copy)
 pub struct TypeArgBind { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: u32 }
 
 @derive(Copy)
-pub struct MonoEntry { pub tmpl_idx: u32, pub bind_start: u32, pub bind_count: u32, pub fn_idx: u32 }
+pub struct MonoEntry { pub kind: u8, pub tmpl_idx: u32, pub bind_start: u32, pub bind_count: u32, pub fn_idx: u32, pub next_hash: u32 }
 
 @derive(Copy)
 pub struct FnSigRes { pub pstart: u32, pub pcnt: u32, pub rty: u32, pub relem: u32 }
@@ -152,6 +190,8 @@ pub struct FnInfo {
     pub body_end: u64,
     pub mono_bind_start: u32,
     pub mono_bind_count: u32,
+    pub next_hash: u32,
+    pub inst_depth: u8,
 }
 
 @derive(Copy)
@@ -161,7 +201,7 @@ pub struct ParamInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: 
 pub struct LocalInfo { pub name_s: u32, pub name_e: u32, pub slot: u32, pub ty: u32, pub elem: u32, pub is_ref: bool }
 
 @derive(Copy)
-pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool, pub expr_pos: u32 }
+pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool, pub expr_pos: u32, pub next_hash: u32 }
 
 @derive(Copy)
 pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32, pub res_slot: u32, pub res_ty: u32, pub res_elem: u32, pub has_val: bool }
@@ -198,11 +238,26 @@ pub struct Compiler {
     pub traits: Vec<TraitInfo>,
     pub trait_methods: Vec<TraitMethodInfo>,
     pub impls: Vec<ImplInfo>,
+    pub impl_targs: Vec<TypeSpec>,
+    pub generic_impls: Vec<GenericImplInfo>,
     pub type_params: Vec<TypeParamInfo>,
     pub type_bounds: Vec<TypeBoundInfo>,
     pub cur_targs: Vec<TypeArgBind>,
     pub mono_binds: Vec<TypeArgBind>,
     pub mono_cache: Vec<MonoEntry>,
+    pub struct_buckets: Vec<u32>,
+    pub enum_buckets: Vec<u32>,
+    pub fn_buckets: Vec<u32>,
+    pub method_buckets: Vec<u32>,
+    pub const_buckets: Vec<u32>,
+    pub mono_buckets: Vec<u32>,
+    pub struct_ll_names: Vec<str>,
+    pub enum_ll_names: Vec<str>,
+    pub check_only: bool,
+    pub has_generic_structs: bool,
+    pub mono_depth: u32,
+    pub cur_inst_depth: u8,
+    pub suppress_bound_err: bool,
     pub ast_decls: Vec<AstDecl>,
     pub ast_nodes: Vec<AstNode>,
     pub locals: Vec<LocalInfo>,
@@ -324,11 +379,83 @@ pub fn record_err_tok(mut c: Compiler, msg: str, t: LexTok) {
     }
 }
 
+@noinline
+pub fn new_zero_u32_vec(n: u64) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity<u32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0u32); i = i + 1u64 }
+    v
+}
+
+@overflow(wrap)
+@noinline
+pub fn hash_src_span(src: str, s: u32, e: u32) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let i: u64 = s.to_u64()
+    let lim: u64 = e.to_u64()
+    while i < lim {
+        h = (h ^ src.byte(i).to_u64()) * 0x100000001b3u64
+        i = i + 1u64
+    }
+    h
+}
+
+@overflow(wrap)
+@noinline
+pub fn hash_method_key(src: str, ty: u32, m_s: u32, m_e: u32) -> u64 {
+    (hash_src_span(src, m_s, m_e) ^ (ty.to_u64() * 0x9e3779b97f4a7c15u64)) & 1023u64
+}
+
+@noinline
+pub fn index_struct(mut c: Compiler, idx: u64) {
+    let st: StructInfo = c.structs[idx]
+    let b: u64 = hash_src_span(c.src, st.name_s, st.name_e) & 511u64
+    let ns: StructInfo = st
+    ns.next_hash = c.struct_buckets[b]
+    c.structs[idx] = ns
+    c.struct_buckets[b] = (idx + 1u64).to_u32()
+}
+
+@noinline
+pub fn index_enum(mut c: Compiler, idx: u64) {
+    let en: EnumInfo = c.enums[idx]
+    let b: u64 = hash_src_span(c.src, en.name_s, en.name_e) & 255u64
+    let ne: EnumInfo = en
+    ne.next_hash = c.enum_buckets[b]
+    c.enums[idx] = ne
+    c.enum_buckets[b] = (idx + 1u64).to_u32()
+}
+
+@noinline
+pub fn index_const(mut c: Compiler, idx: u64) {
+    let k: ConstInfo = c.consts[idx]
+    let b: u64 = hash_src_span(c.src, k.name_s, k.name_e) & 511u64
+    let nk: ConstInfo = k
+    nk.next_hash = c.const_buckets[b]
+    c.consts[idx] = nk
+    c.const_buckets[b] = (idx + 1u64).to_u32()
+}
+
+@noinline
+pub fn index_fn(mut c: Compiler, idx: u64) {
+    let f: FnInfo = c.fns[idx]
+    if f.owner_ty == TY_VOID && f.mono_bind_count > 0u32 { return () }
+    let b: u64 = if f.owner_ty != TY_VOID {
+        hash_method_key(c.src, f.owner_ty, f.name_s, f.name_e)
+    } else {
+        hash_src_span(c.src, f.name_s, f.name_e) & 1023u64
+    }
+    let head: u32 = if f.owner_ty != TY_VOID { c.method_buckets[b] } else { c.fn_buckets[b] }
+    let nf: FnInfo = f
+    nf.next_hash = head
+    c.fns[idx] = nf
+    if f.owner_ty != TY_VOID { c.method_buckets[b] = (idx + 1u64).to_u32() }
+    else { c.fn_buckets[b] = (idx + 1u64).to_u32() }
+}
+
 pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
     let toks: Vec<LexTok> = lex_blood_src(src)
-    let buckets: Vec<u32> = Vec.with_capacity<u32>(4096u64)
-    let bi: u64 = 0u64
-    while bi < 4096u64 { buckets.push(0u32); bi = bi + 1u64 }
+    let buckets: Vec<u32> = new_zero_u32_vec(4096u64)
     Compiler {
         src: src,
         src_files: files,
@@ -355,11 +482,26 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         traits: Vec.new(),
         trait_methods: Vec.new(),
         impls: Vec.new(),
+        impl_targs: Vec.new(),
+        generic_impls: Vec.new(),
         type_params: Vec.new(),
         type_bounds: Vec.new(),
         cur_targs: Vec.new(),
         mono_binds: Vec.new(),
         mono_cache: Vec.new(),
+        struct_buckets: new_zero_u32_vec(512u64),
+        enum_buckets: new_zero_u32_vec(256u64),
+        fn_buckets: new_zero_u32_vec(1024u64),
+        method_buckets: new_zero_u32_vec(1024u64),
+        const_buckets: new_zero_u32_vec(512u64),
+        mono_buckets: new_zero_u32_vec(1024u64),
+        struct_ll_names: Vec.new(),
+        enum_ll_names: Vec.new(),
+        check_only: false,
+        has_generic_structs: false,
+        mono_depth: 0u32,
+        cur_inst_depth: 0u8,
+        suppress_bound_err: false,
         ast_decls: Vec.new(),
         ast_nodes: Vec.new(),
         locals: Vec.new(),
@@ -486,11 +628,12 @@ pub fn int_bits(ty: u32) -> u32 {
 
 @noinline
 pub fn find_struct_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.structs.len() {
+    let cur: u32 = c.struct_buckets[hash_src_span(c.src, s, e) & 511u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let st: StructInfo = c.structs[i]
         if src_spans_eq(c.src, st.name_s, st.name_e, s, e) { return i.to_i64() }
-        i = i + 1u64
+        cur = st.next_hash
     }
     -1i64
 }
@@ -511,34 +654,45 @@ pub fn find_field_idx(mut c: Compiler, st_idx: u32, s: u32, e: u32) -> i64 {
 
 @noinline
 pub fn find_fn_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.fns.len() {
+    let cur: u32 = c.fn_buckets[hash_src_span(c.src, s, e) & 1023u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let f: FnInfo = c.fns[i]
         if f.owner_e == f.owner_s && f.owner_ty == TY_VOID && f.mono_bind_count == 0u32 && src_spans_eq(c.src, f.name_s, f.name_e, s, e) { return i.to_i64() }
-        i = i + 1u64
+        cur = f.next_hash
     }
     -1i64
 }
 
 @noinline
 pub fn find_fn_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
+    let head: u32 = c.fn_buckets[hash_src_span(c.src, s, e) & 1023u64]
     if ns_e > ns_s {
-        let i: u64 = 0u64
-        while i < c.fns.len() {
+        let cur: u32 = head
+        while cur != 0u32 {
+            let i: u64 = (cur - 1u32).to_u64()
             let f: FnInfo = c.fns[i]
             if f.owner_e == f.owner_s && f.owner_ty == TY_VOID && f.mono_bind_count == 0u32 && src_spans_eq(c.src, f.ns_s, f.ns_e, ns_s, ns_e) && src_spans_eq(c.src, f.name_s, f.name_e, s, e) {
                 return i.to_i64()
             }
-            i = i + 1u64
+            cur = f.next_hash
         }
     }
-    find_fn_idx(mut c, s, e)
+    let cur2: u32 = head
+    while cur2 != 0u32 {
+        let i2: u64 = (cur2 - 1u32).to_u64()
+        let f2: FnInfo = c.fns[i2]
+        if f2.owner_e == f2.owner_s && f2.owner_ty == TY_VOID && f2.mono_bind_count == 0u32 && src_spans_eq(c.src, f2.name_s, f2.name_e, s, e) { return i2.to_i64() }
+        cur2 = f2.next_hash
+    }
+    -1i64
 }
 
 @noinline
 pub fn find_qualified_fn(mut c: Compiler, q_s: u32, q_e: u32, m_s: u32, m_e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.fns.len() {
+    let cur: u32 = c.fn_buckets[hash_src_span(c.src, m_s, m_e) & 1023u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let f: FnInfo = c.fns[i]
         if f.owner_e == f.owner_s && f.owner_ty == TY_VOID && f.mono_bind_count == 0u32 && f.ns_e > f.ns_s && src_spans_eq(c.src, f.ns_s, f.ns_e, q_s, q_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
             return i.to_i64()
@@ -546,7 +700,7 @@ pub fn find_qualified_fn(mut c: Compiler, q_s: u32, q_e: u32, m_s: u32, m_e: u32
         if f.owner_e > f.owner_s && src_spans_eq(c.src, f.owner_s, f.owner_e, q_s, q_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
             return i.to_i64()
         }
-        i = i + 1u64
+        cur = f.next_hash
     }
     -1i64
 }
@@ -563,35 +717,96 @@ pub fn find_trait_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
 }
 
 @noinline
-pub fn has_trait_impl(mut c: Compiler, tr_s: u32, tr_e: u32, ty: u32, elem: u32) -> bool {
+pub fn has_trait_impl_args(mut c: Compiler, tr_s: u32, tr_e: u32, ty: u32, elem: u32, arg_start: u32, arg_count: u32) -> bool {
     let i: u64 = 0u64
     while i < c.impls.len() {
         let im: ImplInfo = c.impls[i]
         if src_spans_eq(c.src, im.trait_s, im.trait_e, tr_s, tr_e) && im.target_ty == ty && (ty != TY_VEC || im.target_elem == elem) {
-            return true
+            if arg_count == 0u32 { return true }
+            if im.targ_count == arg_count {
+                let ok: bool = true
+                let j: u64 = 0u64
+                while j < arg_count.to_u64() {
+                    let a: TypeSpec = c.impl_targs[im.targ_start.to_u64() + j]
+                    let b: TypeSpec = c.impl_targs[arg_start.to_u64() + j]
+                    if a.ty != b.ty || ((a.ty == TY_VEC || a.ty == TY_SLICE) && a.elem != b.elem) { ok = false; break }
+                    j = j + 1u64
+                }
+                if ok { return true }
+            }
         }
         i = i + 1u64
+    }
+    if c.generic_impls.len() > 0u64 && c.mono_depth < 32u32 {
+        let before: u64 = c.impls.len()
+        try_instantiate_generic_impls_for_ty(mut c, ty, elem, tr_s, tr_e)
+        if c.impls.len() > before {
+            let k: u64 = before
+            while k < c.impls.len() {
+                let im2: ImplInfo = c.impls[k]
+                if src_spans_eq(c.src, im2.trait_s, im2.trait_e, tr_s, tr_e) && im2.target_ty == ty && (ty != TY_VEC || im2.target_elem == elem) {
+                    if arg_count == 0u32 { return true }
+                    if im2.targ_count == arg_count {
+                        let ok2: bool = true
+                        let j2: u64 = 0u64
+                        while j2 < arg_count.to_u64() {
+                            let a2: TypeSpec = c.impl_targs[im2.targ_start.to_u64() + j2]
+                            let b2: TypeSpec = c.impl_targs[arg_start.to_u64() + j2]
+                            if a2.ty != b2.ty || ((a2.ty == TY_VEC || a2.ty == TY_SLICE) && a2.elem != b2.elem) { ok2 = false; break }
+                            j2 = j2 + 1u64
+                        }
+                        if ok2 { return true }
+                    }
+                }
+                k = k + 1u64
+            }
+        }
     }
     false
 }
 
 @noinline
+pub fn has_trait_impl(mut c: Compiler, tr_s: u32, tr_e: u32, ty: u32, elem: u32) -> bool {
+    has_trait_impl_args(mut c, tr_s, tr_e, ty, elem, 0u32, 0u32)
+}
+
+@noinline
 pub fn find_method_for_ty(mut c: Compiler, ty: u32, elem: u32, m_s: u32, m_e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.fns.len() {
+    let cur: u32 = c.method_buckets[hash_method_key(c.src, ty, m_s, m_e)]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let f: FnInfo = c.fns[i]
-        if f.owner_ty == ty && f.owner_ty != TY_VOID && (ty != TY_VEC || f.owner_elem == elem) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
+        if f.owner_ty == ty && (ty != TY_VEC || f.owner_elem == elem) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
             return i.to_i64()
         }
-        i = i + 1u64
+        cur = f.next_hash
+    }
+    if c.generic_impls.len() > 0u64 && c.mono_depth < 32u32 {
+        let before: u64 = c.fns.len()
+        try_instantiate_generic_impls_for_ty(mut c, ty, elem, 0u32, 0u32)
+        if c.fns.len() > before {
+            let cur2: u32 = c.method_buckets[hash_method_key(c.src, ty, m_s, m_e)]
+            while cur2 != 0u32 {
+                let i2: u64 = (cur2 - 1u32).to_u64()
+                let f2: FnInfo = c.fns[i2]
+                if f2.owner_ty == ty && (ty != TY_VEC || f2.owner_elem == elem) && src_spans_eq(c.src, f2.name_s, f2.name_e, m_s, m_e) {
+                    return i2.to_i64()
+                }
+                cur2 = f2.next_hash
+            }
+        }
     }
     if is_struct_ty(ty) {
         let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
-        return find_method_in_ns(mut c, st.ns_s, st.ns_e, st.name_s, st.name_e, m_s, m_e)
+        if st.tmpl_idx < 0i32 {
+            return find_method_in_ns(mut c, st.ns_s, st.ns_e, st.name_s, st.name_e, m_s, m_e)
+        }
     }
     if is_enum_ty(ty) {
         let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]
-        return find_method_in_ns(mut c, en.ns_s, en.ns_e, en.name_s, en.name_e, m_s, m_e)
+        if en.tmpl_idx < 0i32 {
+            return find_method_in_ns(mut c, en.ns_s, en.ns_e, en.name_s, en.name_e, m_s, m_e)
+        }
     }
     -1i64
 }
@@ -608,39 +823,43 @@ pub fn find_targ_bind(mut c: Compiler, s: u32, e: u32) -> i64 {
 
 @noinline
 pub fn find_method_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, owner_s: u32, owner_e: u32, m_s: u32, m_e: u32) -> i64 {
+    let head: u32 = c.fn_buckets[hash_src_span(c.src, m_s, m_e) & 1023u64]
     if ns_e > ns_s {
-        let i: u64 = 0u64
-        while i < c.fns.len() {
+        let cur: u32 = head
+        while cur != 0u32 {
+            let i: u64 = (cur - 1u32).to_u64()
             let f: FnInfo = c.fns[i]
             if f.owner_e > f.owner_s && src_spans_eq(c.src, f.ns_s, f.ns_e, ns_s, ns_e) && src_spans_eq(c.src, f.owner_s, f.owner_e, owner_s, owner_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
                 return i.to_i64()
             }
-            i = i + 1u64
+            cur = f.next_hash
         }
     }
-    find_method_fn(mut c, owner_s, owner_e, m_s, m_e)
-}
-
-pub fn find_method_fn(mut c: Compiler, owner_s: u32, owner_e: u32, m_s: u32, m_e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.fns.len() {
-        let f: FnInfo = c.fns[i]
-        if f.owner_e > f.owner_s && src_spans_eq(c.src, f.owner_s, f.owner_e, owner_s, owner_e) && src_spans_eq(c.src, f.name_s, f.name_e, m_s, m_e) {
-            return i.to_i64()
+    let cur2: u32 = head
+    while cur2 != 0u32 {
+        let i2: u64 = (cur2 - 1u32).to_u64()
+        let f2: FnInfo = c.fns[i2]
+        if f2.owner_e > f2.owner_s && src_spans_eq(c.src, f2.owner_s, f2.owner_e, owner_s, owner_e) && src_spans_eq(c.src, f2.name_s, f2.name_e, m_s, m_e) {
+            return i2.to_i64()
         }
-        i = i + 1u64
+        cur2 = f2.next_hash
     }
     -1i64
 }
 
+pub fn find_method_fn(mut c: Compiler, owner_s: u32, owner_e: u32, m_s: u32, m_e: u32) -> i64 {
+    find_method_in_ns(mut c, 0u32, 0u32, owner_s, owner_e, m_s, m_e)
+}
+
 pub fn find_struct_exact_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.structs.len() {
+    let cur: u32 = c.struct_buckets[hash_src_span(c.src, s, e) & 511u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let st: StructInfo = c.structs[i]
         if src_spans_eq(c.src, st.ns_s, st.ns_e, ns_s, ns_e) && src_spans_eq(c.src, st.name_s, st.name_e, s, e) {
             return i.to_i64()
         }
-        i = i + 1u64
+        cur = st.next_hash
     }
     -1i64
 }
@@ -656,11 +875,12 @@ pub fn find_struct_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) 
 
 @noinline
 pub fn find_const_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.consts.len() {
+    let cur: u32 = c.const_buckets[hash_src_span(c.src, s, e) & 511u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let k: ConstInfo = c.consts[i]
         if src_spans_eq(c.src, k.name_s, k.name_e, s, e) { return i.to_i64() }
-        i = i + 1u64
+        cur = k.next_hash
     }
     -1i64
 }
@@ -748,13 +968,14 @@ pub fn find_const_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -
 }
 
 pub fn find_enum_exact_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.enums.len() {
+    let cur: u32 = c.enum_buckets[hash_src_span(c.src, s, e) & 255u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let en: EnumInfo = c.enums[i]
         if src_spans_eq(c.src, en.ns_s, en.ns_e, ns_s, ns_e) && src_spans_eq(c.src, en.name_s, en.name_e, s, e) {
             return i.to_i64()
         }
-        i = i + 1u64
+        cur = en.next_hash
     }
     -1i64
 }
@@ -769,11 +990,12 @@ pub fn find_enum_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) ->
 }
 
 pub fn find_enum_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
-    let i: u64 = 0u64
-    while i < c.enums.len() {
+    let cur: u32 = c.enum_buckets[hash_src_span(c.src, s, e) & 255u64]
+    while cur != 0u32 {
+        let i: u64 = (cur - 1u32).to_u64()
         let en: EnumInfo = c.enums[i]
         if src_spans_eq(c.src, en.name_s, en.name_e, s, e) { return i.to_i64() }
-        i = i + 1u64
+        cur = en.next_hash
     }
     -1i64
 }
@@ -1181,24 +1403,35 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "CancelToken") {
         return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
     }
-    // Optional generic args on user types
+    // Optional generic args on user types (instantiate lazily for generic struct/enum templates)
+    let targs: Vec<TypeSpec> = Vec.new()
+    let has_targs: bool = false
     if eat_kind(mut c, TK_LT) {
-        let depth: u64 = 1u64
-        while depth > 0u64 && peek_kind(mut c) != TK_EOF {
-            let k: u8 = peek_kind(mut c)
-            if k == TK_LT { let _ = bump_tok(mut c); depth = depth + 1u64 }
-            else if k == TK_GT || k == TK_SHR { let _ = eat_gt(mut c); depth = depth - 1u64 }
-            else { let _ = bump_tok(mut c) }
+        has_targs = true
+        while peek_kind(mut c) != TK_GT && peek_kind(mut c) != TK_SHR && peek_kind(mut c) != TK_EOF {
+            targs.push(parse_type_spec(mut c))
+            let _ = eat_kind(mut c, TK_COMMA)
         }
+        let _ = eat_gt(mut c)
     }
     let ns_q_s: u32 = if has_pref { pref_s } else { c.cur_ns_s }
     let ns_q_e: u32 = if has_pref { pref_e } else { c.cur_ns_e }
     let si: i64 = find_struct_in_ns(mut c, ns_q_s, ns_q_e, s, e)
     if si >= 0i64 {
+        let st: StructInfo = c.structs[si.to_u64()]
+        if st.tparam_count > 0u32 && has_targs {
+            let inst_ty: i64 = instantiate_generic_struct(mut c, si.to_u64(), targs, name_t)
+            if inst_ty >= 0i64 { return TypeSpec { ty: inst_ty.to_u32(), elem: TY_VOID } }
+        }
         return TypeSpec { ty: TY_STRUCT_BASE + si.to_u32(), elem: TY_VOID }
     }
     let ei: i64 = find_enum_in_ns(mut c, ns_q_s, ns_q_e, s, e)
     if ei >= 0i64 {
+        let en: EnumInfo = c.enums[ei.to_u64()]
+        if en.tparam_count > 0u32 && has_targs {
+            let inst_ety: i64 = instantiate_generic_enum(mut c, ei.to_u64(), targs, name_t)
+            if inst_ety >= 0i64 { return TypeSpec { ty: inst_ety.to_u32(), elem: TY_VOID } }
+        }
         return TypeSpec { ty: TY_ENUM_BASE + ei.to_u32(), elem: TY_VOID }
     }
     TypeSpec { ty: TY_U64, elem: TY_VOID }
@@ -1249,6 +1482,31 @@ pub fn parse_fn_sig_into_params(mut c: Compiler) -> FnSigRes {
 }
 
 @noinline
+pub fn parse_bound_list_for_tp(mut c: Compiler, existing_start: u32, existing_cnt: u32) -> (u32, u32) {
+    let new_start: u32 = c.type_bounds.len().to_u32()
+    let cnt: u32 = 0u32
+    while cnt < existing_cnt {
+        c.type_bounds.push(c.type_bounds[existing_start.to_u64() + cnt.to_u64()])
+        cnt = cnt + 1u32
+    }
+    while peek_kind(mut c) != TK_COMMA && peek_kind(mut c) != TK_GT && peek_kind(mut c) != TK_SHR && peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_NEEDS && peek_kind(mut c) != TK_FAILS && peek_kind(mut c) != TK_REQUIRES && peek_kind(mut c) != TK_SEMI && peek_kind(mut c) != TK_EOF {
+        let first: LexTok = bump_tok(mut c)
+        let last: LexTok = first
+        let is_s: bool = src_eq_lit(c.src, first.start, first.end, "std")
+        while eat_kind(mut c, TK_DOT) { last = bump_tok(mut c) }
+        let apos: u64 = 0u64
+        if peek_kind(mut c) == TK_LT {
+            apos = c.pos
+            skip_generic_params(mut c)
+        }
+        c.type_bounds.push(TypeBoundInfo { is_std: is_s, name_s: last.start, name_e: last.end, args_pos: apos })
+        cnt = cnt + 1u32
+        if !eat_kind(mut c, TK_PLUS) { break }
+    }
+    (new_start, cnt)
+}
+
+@noinline
 pub fn parse_generic_param_list(mut c: Compiler) -> u32 {
     if !eat_kind(mut c, TK_LT) { return 0u32 }
     let cnt: u32 = 0u32
@@ -1257,15 +1515,9 @@ pub fn parse_generic_param_list(mut c: Compiler) -> u32 {
         let bstart: u32 = c.type_bounds.len().to_u32()
         let bcnt: u32 = 0u32
         if eat_kind(mut c, TK_COLON) {
-            while peek_kind(mut c) != TK_COMMA && peek_kind(mut c) != TK_GT && peek_kind(mut c) != TK_SHR && peek_kind(mut c) != TK_EOF {
-                let first: LexTok = bump_tok(mut c)
-                let last: LexTok = first
-                let is_s: bool = src_eq_lit(c.src, first.start, first.end, "std")
-                while eat_kind(mut c, TK_DOT) { last = bump_tok(mut c) }
-                c.type_bounds.push(TypeBoundInfo { is_std: is_s, name_s: last.start, name_e: last.end })
-                bcnt = bcnt + 1u32
-                let _ = eat_kind(mut c, TK_PLUS)
-            }
+            let (ns, nc): (u32, u32) = parse_bound_list_for_tp(mut c, 0u32, 0u32)
+            bstart = ns
+            bcnt = nc
         }
         c.type_params.push(TypeParamInfo { name_s: nm.start, name_e: nm.end, bound_start: bstart, bound_count: bcnt })
         cnt = cnt + 1u32
@@ -1276,75 +1528,363 @@ pub fn parse_generic_param_list(mut c: Compiler) -> u32 {
 }
 
 @noinline
-pub fn parse_trait_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
-    let _ = bump_tok(mut c)
-    let nm: LexTok = bump_tok(mut c)
-    skip_generic_params(mut c)
-    let mstart: u32 = c.trait_methods.len().to_u32()
-    let mcnt: u32 = 0u32
-    if eat_kind(mut c, TK_LBRACE) {
-        while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-            let _ = skip_attrs(mut c)
-            let _ = eat_kind(mut c, TK_PUB)
-            let _ = eat_kind(mut c, TK_PRIV)
-            if eat_kind(mut c, TK_FN) {
-                let mnm: LexTok = bump_tok(mut c)
-                skip_generic_params(mut c)
-                let spos: u64 = c.pos
-                if eat_kind(mut c, TK_LPAREN) {
-                    let pd: u64 = 1u64
-                    while pd > 0u64 && peek_kind(mut c) != TK_EOF {
-                        let pk: u8 = bump_tok(mut c).kind
-                        if pk == TK_LPAREN { pd = pd + 1u64 }
-                        else if pk == TK_RPAREN { pd = pd - 1u64 }
-                    }
-                }
-                if eat_kind(mut c, TK_ARROW) { let _ = parse_type_spec(mut c) }
-                let _ = parse_fn_clauses(mut c)
-                let has_b: bool = peek_kind(mut c) == TK_LBRACE
-                let bpos: u64 = c.pos
-                if has_b { skip_balanced_braces(mut c) } else { let _ = eat_kind(mut c, TK_SEMI) }
-                let bend: u64 = c.pos
-                c.trait_methods.push(TraitMethodInfo { name_s: mnm.start, name_e: mnm.end, sig_pos: spos, has_body: has_b, body_pos: bpos, body_end: bend })
-                mcnt = mcnt + 1u32
-            } else {
-                let _ = bump_tok(mut c)
+pub fn parse_where_bounds(mut c: Compiler, tp_start: u32, tp_cnt: u32) {
+    if !eat_kind(mut c, TK_WHERE) { return () }
+    while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_NEEDS && peek_kind(mut c) != TK_FAILS && peek_kind(mut c) != TK_REQUIRES && peek_kind(mut c) != TK_SEMI && peek_kind(mut c) != TK_EOF {
+        let pnm: LexTok = bump_tok(mut c)
+        if !eat_kind(mut c, TK_COLON) { break }
+        let found_i: i64 = -1i64
+        let i: u64 = 0u64
+        while i < tp_cnt.to_u64() {
+            let tp: TypeParamInfo = c.type_params[tp_start.to_u64() + i]
+            if src_spans_eq(c.src, tp.name_s, tp.name_e, pnm.start, pnm.end) {
+                found_i = (tp_start.to_u64() + i).to_i64()
+                break
             }
+            i = i + 1u64
         }
-        let _ = eat_kind(mut c, TK_RBRACE)
+        if found_i >= 0i64 {
+            let old_tp: TypeParamInfo = c.type_params[found_i.to_u64()]
+            let (ns, nc): (u32, u32) = parse_bound_list_for_tp(mut c, old_tp.bound_start, old_tp.bound_count)
+            c.type_params[found_i.to_u64()] = TypeParamInfo { name_s: old_tp.name_s, name_e: old_tp.name_e, bound_start: ns, bound_count: nc }
+        } else {
+            let _ = parse_bound_list_for_tp(mut c, 0u32, 0u32)
+        }
+        if !eat_kind(mut c, TK_COMMA) { break }
     }
-    c.traits.push(TraitInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, method_start: mstart, method_count: mcnt })
 }
 
 @noinline
-pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
-    let impl_tok: LexTok = bump_tok(mut c)
-    skip_generic_params(mut c)
-    // Scan ahead at angle-depth 0 to check whether `for` precedes `{`
-    let has_for: bool = false
-    let scan: u64 = c.pos
-    let ad: u64 = 0u64
-    while scan < c.toks.len() {
-        let sk: u8 = c.toks[scan].kind
-        if ad == 0u64 && sk == TK_LBRACE { break }
-        if ad == 0u64 && sk == TK_FOR { has_for = true; break }
-        if sk == TK_LT { ad = ad + 1u64 }
-        else if sk == TK_GT && ad > 0u64 { ad = ad - 1u64 }
-        scan = scan + 1u64
+pub fn save_cur_targs(mut c: Compiler) -> Vec<TypeArgBind> {
+    let sv: Vec<TypeArgBind> = Vec.new()
+    let i: u64 = 0u64
+    while i < c.cur_targs.len() { sv.push(c.cur_targs[i]); i = i + 1u64 }
+    sv
+}
+
+@noinline
+pub fn restore_cur_targs(mut c: Compiler, sv: Vec<TypeArgBind>) {
+    c.cur_targs.clear()
+    let i: u64 = 0u64
+    while i < sv.len() { c.cur_targs.push(sv[i]); i = i + 1u64 }
+}
+
+@noinline
+pub fn parse_type_arg_list(mut c: Compiler) -> Vec<TypeSpec> {
+    let out: Vec<TypeSpec> = Vec.new()
+    if eat_kind(mut c, TK_LT) {
+        while peek_kind(mut c) != TK_GT && peek_kind(mut c) != TK_SHR && peek_kind(mut c) != TK_EOF {
+            out.push(parse_type_spec(mut c))
+            let _ = eat_kind(mut c, TK_COMMA)
+        }
+        let _ = eat_gt(mut c)
     }
-    let tr_s: u32 = 0u32
-    let tr_e: u32 = 0u32
-    if has_for {
-        let tr_t: LexTok = bump_tok(mut c)
-        while eat_kind(mut c, TK_DOT) { tr_t = bump_tok(mut c) }
-        skip_generic_params(mut c)
-        tr_s = tr_t.start
-        tr_e = tr_t.end
-        let _ = eat_kind(mut c, TK_FOR)
+    out
+}
+
+@noinline
+pub fn push_range_to_impl_targs(mut c: Compiler, apos: u64) -> (u32, u32) {
+    let sv_p: u64 = c.pos
+    c.pos = apos
+    let start: u32 = c.impl_targs.len().to_u32()
+    let ts: Vec<TypeSpec> = parse_type_arg_list(mut c)
+    let i: u64 = 0u64
+    while i < ts.len() { c.impl_targs.push(ts[i]); i = i + 1u64 }
+    c.pos = sv_p
+    (start, ts.len().to_u32())
+}
+
+@noinline
+pub fn check_type_param_bounds(mut c: Compiler, tp_start: u32, tp_cnt: u32, targs: Vec<TypeSpec>, err_tok: LexTok, quiet: bool) -> bool {
+    let all_ok: bool = true
+    let k: u64 = 0u64
+    while k < tp_cnt.to_u64() {
+        let tp: TypeParamInfo = c.type_params[tp_start.to_u64() + k]
+        let bi: u64 = 0u64
+        while bi < tp.bound_count.to_u64() {
+            let tb: TypeBoundInfo = c.type_bounds[tp.bound_start.to_u64() + bi]
+            if !tb.is_std {
+                let a_start: u32 = 0u32
+                let a_cnt: u32 = 0u32
+                if tb.args_pos > 0u64 {
+                    let sv_ta: Vec<TypeArgBind> = save_cur_targs(mut c)
+                    c.cur_targs.clear()
+                    let ti: u64 = 0u64
+                    while ti < tp_cnt.to_u64() && ti < targs.len() {
+                        let tpi: TypeParamInfo = c.type_params[tp_start.to_u64() + ti]
+                        c.cur_targs.push(TypeArgBind { name_s: tpi.name_s, name_e: tpi.name_e, ty: targs[ti].ty, elem: targs[ti].elem })
+                        ti = ti + 1u64
+                    }
+                    let (as0, ac0): (u32, u32) = push_range_to_impl_targs(mut c, tb.args_pos)
+                    a_start = as0; a_cnt = ac0
+                    restore_cur_targs(mut c, sv_ta)
+                }
+                let ok: bool = has_trait_impl_args(mut c, tb.name_s, tb.name_e, targs[k].ty, targs[k].elem, a_start, a_cnt)
+                if !ok {
+                    all_ok = false
+                    if !quiet {
+                        let msg: str = "type does not satisfy trait bound `"
+                        push_src_span(mut msg, c.src, tb.name_s, tb.name_e)
+                        msg.push("`")
+                        record_err_tok(mut c, msg, err_tok)
+                    }
+                }
+            }
+            bi = bi + 1u64
+        }
+        k = k + 1u64
     }
-    let tgt: TypeSpec = parse_type_spec(mut c)
+    all_ok
+}
+
+@noinline
+pub fn parse_struct_fields_at(mut c: Compiler, si: u64, body_pos: u64) {
+    let sv_p: u64 = c.pos
+    c.pos = body_pos
+    let fstart: u32 = c.fields.len().to_u32()
+    let fcnt: u32 = 0u32
+    if eat_kind(mut c, TK_LBRACE) {
+        while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+            let cli_ds: u32 = 0u32
+            let cli_de: u32 = 0u32
+            while eat_kind(mut c, TK_AT) {
+                let _ = bump_tok(mut c)
+                while eat_kind(mut c, TK_DOT) { let _ = bump_tok(mut c) }
+                if eat_kind(mut c, TK_LPAREN) {
+                    let depth: u64 = 1u64
+                    while depth > 0u64 && peek_kind(mut c) != TK_EOF {
+                        let at: LexTok = bump_tok(mut c)
+                        if at.kind == TK_LPAREN { depth = depth + 1u64 }
+                        else if at.kind == TK_RPAREN { depth = depth - 1u64 }
+                        else if depth == 1u64 && at.kind == TK_IDENT && src_eq_lit(c.src, at.start, at.end, "default") && eat_kind(mut c, TK_COLON) {
+                            let dv: LexTok = bump_tok(mut c)
+                            if dv.kind == TK_STR && dv.end > dv.start + 1u32 {
+                                cli_ds = dv.start + 1u32
+                                cli_de = dv.end - 1u32
+                            }
+                        }
+                    }
+                }
+            }
+            if peek_kind(mut c) == TK_RBRACE { break }
+            let _ = eat_kind(mut c, TK_PUB)
+            let _ = eat_kind(mut c, TK_PRIV)
+            let fnm: LexTok = bump_tok(mut c)
+            let _ = eat_kind(mut c, TK_COLON)
+            let ts: TypeSpec = parse_type_spec(mut c)
+            let ds: u32 = 0u32
+            let de: u32 = 0u32
+            if eat_kind(mut c, TK_EQ) {
+                ds = c.pos.to_u32()
+                let pd: u64 = 0u64
+                let bd: u64 = 0u64
+                let brd: u64 = 0u64
+                while peek_kind(mut c) != TK_EOF {
+                    let fk: u8 = peek_kind(mut c)
+                    if pd == 0u64 && bd == 0u64 && brd == 0u64 && (fk == TK_COMMA || fk == TK_RBRACE) { break }
+                    if fk == TK_LPAREN { pd = pd + 1u64 }
+                    else if fk == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
+                    else if fk == TK_LBRACK { bd = bd + 1u64 }
+                    else if fk == TK_RBRACK && bd > 0u64 { bd = bd - 1u64 }
+                    else if fk == TK_LBRACE { brd = brd + 1u64 }
+                    else if fk == TK_RBRACE && brd > 0u64 { brd = brd - 1u64 }
+                    let _ = bump_tok(mut c)
+                }
+                de = c.pos.to_u32()
+            }
+            c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt, def_s: ds, def_e: de, cli_def_s: cli_ds, cli_def_e: cli_de })
+            fcnt = fcnt + 1u32
+            let _ = eat_kind(mut c, TK_COMMA)
+        }
+        let _ = eat_kind(mut c, TK_RBRACE)
+    }
+    let old: StructInfo = c.structs[si]
+    c.structs[si] = StructInfo {
+        ns_s: old.ns_s, ns_e: old.ns_e, name_s: old.name_s, name_e: old.name_e,
+        field_start: fstart, field_count: fcnt,
+        tparam_start: old.tparam_start, tparam_count: old.tparam_count,
+        body_pos: old.body_pos, tmpl_idx: old.tmpl_idx,
+        mono_bind_start: old.mono_bind_start, mono_bind_count: old.mono_bind_count,
+        next_hash: old.next_hash,
+    }
+    c.pos = sv_p
+}
+
+@noinline
+pub fn parse_enum_variants_at(mut c: Compiler, ei: u64, body_pos: u64) {
+    let sv_p: u64 = c.pos
+    c.pos = body_pos
+    let ei_u: u32 = ei.to_u32()
+    let vstart: u32 = c.enum_vars.len().to_u32()
+    let vcnt: u32 = 0u32
+    let max_pb: u32 = 0u32
+    if eat_kind(mut c, TK_LBRACE) {
+        let tag: u32 = 0u32
+        while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+            let vnm: LexTok = bump_tok(mut c)
+            let fstart: u32 = c.enum_fields.len().to_u32()
+            let fcnt: u32 = 0u32
+            let is_tup: bool = false
+            let pb: u32 = 0u32
+            if eat_kind(mut c, TK_LBRACE) {
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let fnm: LexTok = bump_tok(mut c)
+                    let _ = eat_kind(mut c, TK_COLON)
+                    let fts: TypeSpec = parse_type_spec(mut c)
+                    c.enum_fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
+                    pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
+                    fcnt = fcnt + 1u32
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            } else if eat_kind(mut c, TK_LPAREN) {
+                is_tup = true
+                while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
+                    let fts: TypeSpec = parse_type_spec(mut c)
+                    c.enum_fields.push(FieldInfo { name_s: 0u32, name_e: 0u32, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
+                    pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
+                    fcnt = fcnt + 1u32
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RPAREN)
+            }
+            if pb > max_pb { max_pb = pb }
+            c.enum_vars.push(EnumVarInfo { enum_idx: ei_u, var_s: vnm.start, var_e: vnm.end, tag: tag, field_start: fstart, field_count: fcnt, is_tuple_var: is_tup })
+            tag = tag + 1u32
+            vcnt = vcnt + 1u32
+            let _ = eat_kind(mut c, TK_COMMA)
+        }
+        let _ = eat_kind(mut c, TK_RBRACE)
+    }
+    let old: EnumInfo = c.enums[ei]
+    c.enums[ei] = EnumInfo {
+        ns_s: old.ns_s, ns_e: old.ns_e, name_s: old.name_s, name_e: old.name_e,
+        var_start: vstart, var_count: vcnt, payload_bytes: max_pb,
+        tparam_start: old.tparam_start, tparam_count: old.tparam_count,
+        body_pos: old.body_pos, tmpl_idx: old.tmpl_idx,
+        mono_bind_start: old.mono_bind_start, mono_bind_count: old.mono_bind_count,
+        next_hash: old.next_hash,
+    }
+    c.pos = sv_p
+}
+
+@noinline
+pub fn find_mono_entry(mut c: Compiler, kind: u8, tmpl_idx: u64, targs: Vec<TypeSpec>) -> i64 {
+    let mbk: u64 = hash_mono_key_k(kind, tmpl_idx, targs)
+    let mcur: u32 = c.mono_buckets[mbk]
+    while mcur != 0u32 {
+        let me: MonoEntry = c.mono_cache[(mcur - 1u32).to_u64()]
+        if me.kind == kind && me.tmpl_idx.to_u64() == tmpl_idx && me.bind_count.to_u64() == targs.len() {
+            let same: bool = true
+            let j: u64 = 0u64
+            while j < targs.len() {
+                let mb: TypeArgBind = c.mono_binds[me.bind_start.to_u64() + j]
+                if mb.ty != targs[j].ty || ((mb.ty == TY_VEC || mb.ty == TY_SLICE) && mb.elem != targs[j].elem) { same = false; break }
+                j = j + 1u64
+            }
+            if same { return me.fn_idx.to_i64() }
+        }
+        mcur = me.next_hash
+    }
+    -1i64
+}
+
+@noinline
+pub fn instantiate_generic_struct(mut c: Compiler, tmpl_idx: u64, targs: Vec<TypeSpec>, err_tok: LexTok) -> i64 {
+    let tmpl: StructInfo = c.structs[tmpl_idx]
+    let tpc: u64 = tmpl.tparam_count.to_u64()
+    if targs.len() < tpc {
+        while targs.len() < tpc { targs.push(TypeSpec { ty: TY_U64, elem: TY_VOID }) }
+    }
+    let hit: i64 = find_mono_entry(mut c, MK_STRUCT, tmpl_idx, targs)
+    if hit >= 0i64 { return TY_STRUCT_BASE.to_i64() + hit }
+    if c.mono_depth >= 32u32 || c.cur_inst_depth >= 32u8 { record_err_tok(mut c, "generic recursion depth exceeded", err_tok); return -1i64 }
+    if c.mono_cache.len() >= 4096u64 { record_err_tok(mut c, "generic instantiation limit exceeded", err_tok); return -1i64 }
+    let _ = check_type_param_bounds(mut c, tmpl.tparam_start, tmpl.tparam_count, targs, err_tok, false)
+    let bstart: u32 = c.mono_binds.len().to_u32()
+    let bk: u64 = 0u64
+    while bk < tpc {
+        let tp: TypeParamInfo = c.type_params[tmpl.tparam_start.to_u64() + bk]
+        c.mono_binds.push(TypeArgBind { name_s: tp.name_s, name_e: tp.name_e, ty: targs[bk].ty, elem: targs[bk].elem })
+        bk = bk + 1u64
+    }
+    let new_si: u64 = c.structs.len()
+    c.structs.push(StructInfo {
+        ns_s: tmpl.ns_s, ns_e: tmpl.ns_e, name_s: tmpl.name_s, name_e: tmpl.name_e,
+        field_start: 0u32, field_count: 0u32,
+        tparam_start: 0u32, tparam_count: 0u32,
+        body_pos: tmpl.body_pos, tmpl_idx: tmpl_idx.to_i32(),
+        mono_bind_start: bstart, mono_bind_count: tpc.to_u32(), next_hash: 0u32,
+    })
+    c.struct_ll_names.push("")
+    let mbk: u64 = hash_mono_key_k(MK_STRUCT, tmpl_idx, targs)
+    let midx: u32 = (c.mono_cache.len() + 1u64).to_u32()
+    c.mono_cache.push(MonoEntry { kind: MK_STRUCT, tmpl_idx: tmpl_idx.to_u32(), bind_start: bstart, bind_count: tpc.to_u32(), fn_idx: new_si.to_u32(), next_hash: c.mono_buckets[mbk] })
+    c.mono_buckets[mbk] = midx
+    let sv_ns_s: u32 = c.cur_ns_s; let sv_ns_e: u32 = c.cur_ns_e
+    let sv_ta: Vec<TypeArgBind> = save_cur_targs(mut c)
+    c.cur_ns_s = tmpl.ns_s; c.cur_ns_e = tmpl.ns_e
+    c.cur_targs.clear()
+    let ci2: u64 = 0u64
+    while ci2 < tpc { c.cur_targs.push(c.mono_binds[bstart.to_u64() + ci2]); ci2 = ci2 + 1u64 }
+    c.mono_depth = c.mono_depth + 1u32
+    parse_struct_fields_at(mut c, new_si, tmpl.body_pos)
+    c.mono_depth = c.mono_depth - 1u32
+    c.cur_ns_s = sv_ns_s; c.cur_ns_e = sv_ns_e
+    restore_cur_targs(mut c, sv_ta)
+    TY_STRUCT_BASE.to_i64() + new_si.to_i64()
+}
+
+@noinline
+pub fn instantiate_generic_enum(mut c: Compiler, tmpl_idx: u64, targs: Vec<TypeSpec>, err_tok: LexTok) -> i64 {
+    let tmpl: EnumInfo = c.enums[tmpl_idx]
+    let tpc: u64 = tmpl.tparam_count.to_u64()
+    if targs.len() < tpc {
+        while targs.len() < tpc { targs.push(TypeSpec { ty: TY_U64, elem: TY_VOID }) }
+    }
+    let hit: i64 = find_mono_entry(mut c, MK_ENUM, tmpl_idx, targs)
+    if hit >= 0i64 { return TY_ENUM_BASE.to_i64() + hit }
+    if c.mono_depth >= 32u32 || c.cur_inst_depth >= 32u8 { record_err_tok(mut c, "generic recursion depth exceeded", err_tok); return -1i64 }
+    if c.mono_cache.len() >= 4096u64 { record_err_tok(mut c, "generic instantiation limit exceeded", err_tok); return -1i64 }
+    let _ = check_type_param_bounds(mut c, tmpl.tparam_start, tmpl.tparam_count, targs, err_tok, false)
+    let bstart: u32 = c.mono_binds.len().to_u32()
+    let bk: u64 = 0u64
+    while bk < tpc {
+        let tp: TypeParamInfo = c.type_params[tmpl.tparam_start.to_u64() + bk]
+        c.mono_binds.push(TypeArgBind { name_s: tp.name_s, name_e: tp.name_e, ty: targs[bk].ty, elem: targs[bk].elem })
+        bk = bk + 1u64
+    }
+    let new_ei: u64 = c.enums.len()
+    c.enums.push(EnumInfo {
+        ns_s: tmpl.ns_s, ns_e: tmpl.ns_e, name_s: tmpl.name_s, name_e: tmpl.name_e,
+        var_start: 0u32, var_count: 0u32, payload_bytes: 0u32,
+        tparam_start: 0u32, tparam_count: 0u32,
+        body_pos: tmpl.body_pos, tmpl_idx: tmpl_idx.to_i32(),
+        mono_bind_start: bstart, mono_bind_count: tpc.to_u32(), next_hash: 0u32,
+    })
+    c.enum_ll_names.push("")
+    let mbk: u64 = hash_mono_key_k(MK_ENUM, tmpl_idx, targs)
+    let midx: u32 = (c.mono_cache.len() + 1u64).to_u32()
+    c.mono_cache.push(MonoEntry { kind: MK_ENUM, tmpl_idx: tmpl_idx.to_u32(), bind_start: bstart, bind_count: tpc.to_u32(), fn_idx: new_ei.to_u32(), next_hash: c.mono_buckets[mbk] })
+    c.mono_buckets[mbk] = midx
+    let sv_ns_s: u32 = c.cur_ns_s; let sv_ns_e: u32 = c.cur_ns_e
+    let sv_ta: Vec<TypeArgBind> = save_cur_targs(mut c)
+    c.cur_ns_s = tmpl.ns_s; c.cur_ns_e = tmpl.ns_e
+    c.cur_targs.clear()
+    let ci2: u64 = 0u64
+    while ci2 < tpc { c.cur_targs.push(c.mono_binds[bstart.to_u64() + ci2]); ci2 = ci2 + 1u64 }
+    c.mono_depth = c.mono_depth + 1u32
+    parse_enum_variants_at(mut c, new_ei, tmpl.body_pos)
+    c.mono_depth = c.mono_depth - 1u32
+    c.cur_ns_s = sv_ns_s; c.cur_ns_e = sv_ns_e
+    restore_cur_targs(mut c, sv_ta)
+    TY_ENUM_BASE.to_i64() + new_ei.to_i64()
+}
+
+@noinline
+pub fn instantiate_impl_body(mut c: Compiler, ns_s: u32, ns_e: u32, has_for: bool, tr_s: u32, tr_e: u32, tr_arg_start: u32, tr_arg_cnt: u32, tgt: TypeSpec, impl_tok: LexTok, bstart: u32, bcnt: u32) {
     if has_for {
-        c.impls.push(ImplInfo { trait_s: tr_s, trait_e: tr_e, target_ty: tgt.ty, target_elem: tgt.elem })
+        c.impls.push(ImplInfo { trait_s: tr_s, trait_e: tr_e, target_ty: tgt.ty, target_elem: tgt.elem, targ_start: tr_arg_start, targ_count: tr_arg_cnt })
     }
     let sv_st: u32 = c.cur_self_ty
     let sv_se: u32 = c.cur_self_elem
@@ -1359,10 +1899,12 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
             if eat_kind(mut c, TK_FN) {
                 c.item_count = c.item_count + 1u64
                 let mnm: LexTok = bump_tok(mut c)
-                skip_generic_params(mut c)
+                let mtp_s: u32 = c.type_params.len().to_u32()
+                let mtp_c: u32 = parse_generic_param_list(mut c)
                 let spos: u64 = c.pos
                 let sig: FnSigRes = parse_fn_sig_into_params(mut c)
                 let cl: FnClauses = parse_fn_clauses(mut c)
+                parse_where_bounds(mut c, mtp_s, mtp_c)
                 let bpos: u64 = c.pos
                 skip_balanced_braces(mut c)
                 let bend: u64 = c.pos
@@ -1378,11 +1920,14 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                     is_extern: false, link_s: 0u32, link_e: 0u32,
                     idx_id: fidx, layer_idx: -1i32,
                     has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
-                    tparam_start: 0u32, tparam_count: 0u32,
+                    tparam_start: mtp_s, tparam_count: mtp_c,
                     sig_pos: spos, body_pos: bpos, body_end: bend,
-                    mono_bind_start: 0u32, mono_bind_count: 0u32,
+                    mono_bind_start: bstart, mono_bind_count: bcnt, next_hash: 0u32, inst_depth: 0u8,
                 })
-                c.ast_decls.push(AstDecl { kind: DK_METHOD, fn_idx: fidx, ns_s: ns_s, ns_e: ns_e, body_pos: bpos, body_end: bend, root_node: 0u32 })
+                index_fn(mut c, fidx.to_u64())
+                if mtp_c == 0u32 {
+                    c.ast_decls.push(AstDecl { kind: DK_METHOD, fn_idx: fidx, ns_s: ns_s, ns_e: ns_e, body_pos: bpos, body_end: bend, root_node: 0u32 })
+                }
                 def_names.push(NameSpan { s: mnm.start, e: mnm.end })
             } else {
                 let _ = bump_tok(mut c)
@@ -1406,10 +1951,34 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                 if !found {
                     if tm.has_body {
                         let sv_p: u64 = c.pos
+                        let sv_ta: Vec<TypeArgBind> = save_cur_targs(mut c)
+                        let db_start: u32 = bstart
+                        let db_cnt: u32 = bcnt
+                        if tr.tparam_count > 0u32 && tr_arg_cnt > 0u32 {
+                            db_start = c.mono_binds.len().to_u32()
+                            db_cnt = 0u32
+                            let tbi: u64 = 0u64
+                            while tbi < bcnt.to_u64() {
+                                c.mono_binds.push(c.mono_binds[bstart.to_u64() + tbi])
+                                db_cnt = db_cnt + 1u32
+                                tbi = tbi + 1u64
+                            }
+                            let ti: u64 = 0u64
+                            while ti < tr.tparam_count.to_u64() && ti < tr_arg_cnt.to_u64() {
+                                let tpi: TypeParamInfo = c.type_params[tr.tparam_start.to_u64() + ti]
+                                let tv: TypeSpec = c.impl_targs[tr_arg_start.to_u64() + ti]
+                                let tb_new: TypeArgBind = TypeArgBind { name_s: tpi.name_s, name_e: tpi.name_e, ty: tv.ty, elem: tv.elem }
+                                c.mono_binds.push(tb_new)
+                                c.cur_targs.push(tb_new)
+                                db_cnt = db_cnt + 1u32
+                                ti = ti + 1u64
+                            }
+                        }
                         c.pos = tm.sig_pos
                         let sig: FnSigRes = parse_fn_sig_into_params(mut c)
                         let cl: FnClauses = parse_fn_clauses(mut c)
                         c.pos = sv_p
+                        restore_cur_targs(mut c, sv_ta)
                         let fidx: u32 = c.fns.len().to_u32()
                         c.fns.push(FnInfo {
                             ns_s: tr.ns_s, ns_e: tr.ns_e,
@@ -1424,8 +1993,9 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                             has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
                             tparam_start: 0u32, tparam_count: 0u32,
                             sig_pos: tm.sig_pos, body_pos: tm.body_pos, body_end: tm.body_end,
-                            mono_bind_start: 0u32, mono_bind_count: 0u32,
+                            mono_bind_start: db_start, mono_bind_count: db_cnt, next_hash: 0u32, inst_depth: 0u8,
                         })
+                        index_fn(mut c, fidx.to_u64())
                         c.ast_decls.push(AstDecl { kind: DK_METHOD, fn_idx: fidx, ns_s: tr.ns_s, ns_e: tr.ns_e, body_pos: tm.body_pos, body_end: tm.body_end, root_node: 0u32 })
                     } else {
                         let msg: str = "missing required trait method `"
@@ -1440,6 +2010,218 @@ pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
     }
     c.cur_self_ty = sv_st
     c.cur_self_elem = sv_se
+}
+
+@noinline
+pub fn try_instantiate_generic_impls_for_ty(mut c: Compiler, ty: u32, elem: u32, filt_tr_s: u32, filt_tr_e: u32) {
+    let n: u64 = c.generic_impls.len()
+    let gi_i: u64 = 0u64
+    while gi_i < n {
+        let gi: GenericImplInfo = c.generic_impls[gi_i]
+        let skip: bool = false
+        if filt_tr_e > filt_tr_s {
+            if !gi.has_for || !src_spans_eq(c.src, gi.trait_s, gi.trait_e, filt_tr_s, filt_tr_e) { skip = true }
+        }
+        if !skip && !gi.target_is_param {
+            if is_struct_ty(ty) {
+                let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+                if !src_spans_eq(c.src, st.name_s, st.name_e, gi.target_name_s, gi.target_name_e) { skip = true }
+            } else if is_enum_ty(ty) {
+                let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]
+                if !src_spans_eq(c.src, en.name_s, en.name_e, gi.target_name_s, gi.target_name_e) { skip = true }
+            } else if ty == TY_VEC {
+                if !src_eq_lit(c.src, gi.target_name_s, gi.target_name_e, "Vec") { skip = true }
+            } else if is_option_ty(ty) {
+                if !src_eq_lit(c.src, gi.target_name_s, gi.target_name_e, "Option") { skip = true }
+            } else if is_result_ty(ty) {
+                if !src_eq_lit(c.src, gi.target_name_s, gi.target_name_e, "Result") { skip = true }
+            } else {
+                skip = true
+            }
+        }
+        if !skip {
+            let tpc: u64 = gi.tparam_count.to_u64()
+            let inf: Vec<TypeSpec> = Vec.new()
+            let ii: u64 = 0u64
+            while ii < tpc { inf.push(TypeSpec { ty: TY_VOID, elem: TY_VOID }); ii = ii + 1u64 }
+            unify_type_pattern(mut c, gi.tparam_start, gi.tparam_count, gi.target_pos, ty, elem, mut inf)
+            let ok_all: bool = true
+            let ci: u64 = 0u64
+            while ci < tpc {
+                if inf[ci].ty == TY_VOID { ok_all = false; break }
+                ci = ci + 1u64
+            }
+            if ok_all && find_mono_entry(mut c, MK_IMPL, gi_i, inf) < 0i64 {
+                c.mono_depth = c.mono_depth + 1u32
+                let dummy_tok: LexTok = c.toks[gi.impl_tok_pos]
+                let b_ok: bool = check_type_param_bounds(mut c, gi.tparam_start, gi.tparam_count, inf, dummy_tok, true)
+                if b_ok {
+                    let bstart: u32 = c.mono_binds.len().to_u32()
+                    let bk: u64 = 0u64
+                    while bk < tpc {
+                        let tp: TypeParamInfo = c.type_params[gi.tparam_start.to_u64() + bk]
+                        c.mono_binds.push(TypeArgBind { name_s: tp.name_s, name_e: tp.name_e, ty: inf[bk].ty, elem: inf[bk].elem })
+                        bk = bk + 1u64
+                    }
+                    let mbk: u64 = hash_mono_key_k(MK_IMPL, gi_i, inf)
+                    let midx: u32 = (c.mono_cache.len() + 1u64).to_u32()
+                    c.mono_cache.push(MonoEntry { kind: MK_IMPL, tmpl_idx: gi_i.to_u32(), bind_start: bstart, bind_count: tpc.to_u32(), fn_idx: 0u32, next_hash: c.mono_buckets[mbk] })
+                    c.mono_buckets[mbk] = midx
+                    let sv_p: u64 = c.pos
+                    let sv_ns_s: u32 = c.cur_ns_s; let sv_ns_e: u32 = c.cur_ns_e
+                    let sv_ta: Vec<TypeArgBind> = save_cur_targs(mut c)
+                    c.cur_ns_s = gi.ns_s; c.cur_ns_e = gi.ns_e
+                    c.cur_targs.clear()
+                    let ci2: u64 = 0u64
+                    while ci2 < tpc { c.cur_targs.push(c.mono_binds[bstart.to_u64() + ci2]); ci2 = ci2 + 1u64 }
+                    let tr_arg_start: u32 = 0u32
+                    let tr_arg_cnt: u32 = 0u32
+                    if gi.trait_args_pos > 0u64 {
+                        let (tas, tac): (u32, u32) = push_range_to_impl_targs(mut c, gi.trait_args_pos)
+                        tr_arg_start = tas; tr_arg_cnt = tac
+                    }
+                    c.pos = gi.target_pos
+                    let parsed_tgt: TypeSpec = parse_type_spec(mut c)
+                    if parsed_tgt.ty == ty && (ty != TY_VEC || parsed_tgt.elem == elem) {
+                        c.pos = gi.body_pos
+                        instantiate_impl_body(mut c, gi.ns_s, gi.ns_e, gi.has_for, gi.trait_s, gi.trait_e, tr_arg_start, tr_arg_cnt, parsed_tgt, dummy_tok, bstart, tpc.to_u32())
+                    }
+                    c.pos = sv_p
+                    c.cur_ns_s = sv_ns_s; c.cur_ns_e = sv_ns_e
+                    restore_cur_targs(mut c, sv_ta)
+                }
+                c.mono_depth = c.mono_depth - 1u32
+            }
+        }
+        gi_i = gi_i + 1u64
+    }
+}
+
+@noinline
+pub fn parse_trait_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
+    let _ = bump_tok(mut c)
+    let nm: LexTok = bump_tok(mut c)
+    let tp_start: u32 = c.type_params.len().to_u32()
+    let tp_cnt: u32 = parse_generic_param_list(mut c)
+    parse_where_bounds(mut c, tp_start, tp_cnt)
+    let mstart: u32 = c.trait_methods.len().to_u32()
+    let mcnt: u32 = 0u32
+    if eat_kind(mut c, TK_LBRACE) {
+        while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+            let _ = skip_attrs(mut c)
+            let _ = eat_kind(mut c, TK_PUB)
+            let _ = eat_kind(mut c, TK_PRIV)
+            if eat_kind(mut c, TK_FN) {
+                let mnm: LexTok = bump_tok(mut c)
+                skip_generic_params(mut c)
+                let spos: u64 = c.pos
+                if eat_kind(mut c, TK_LPAREN) {
+                    let pd: u64 = 1u64
+                    while pd > 0u64 && peek_kind(mut c) != TK_EOF {
+                        let pk: u8 = bump_tok(mut c).kind
+                        if pk == TK_LPAREN { pd = pd + 1u64 }
+                        else if pk == TK_RPAREN { pd = pd - 1u64 }
+                    }
+                }
+                if eat_kind(mut c, TK_ARROW) { let _ = parse_type_spec(mut c) }
+                let _ = parse_fn_clauses(mut c)
+                let _ = parse_where_bounds(mut c, 0u32, 0u32)
+                let has_b: bool = peek_kind(mut c) == TK_LBRACE
+                let bpos: u64 = c.pos
+                if has_b { skip_balanced_braces(mut c) } else { let _ = eat_kind(mut c, TK_SEMI) }
+                let bend: u64 = c.pos
+                c.trait_methods.push(TraitMethodInfo { name_s: mnm.start, name_e: mnm.end, sig_pos: spos, has_body: has_b, body_pos: bpos, body_end: bend })
+                mcnt = mcnt + 1u32
+            } else {
+                let _ = bump_tok(mut c)
+            }
+        }
+        let _ = eat_kind(mut c, TK_RBRACE)
+    }
+    c.traits.push(TraitInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, tparam_start: tp_start, tparam_count: tp_cnt, method_start: mstart, method_count: mcnt })
+}
+
+@noinline
+pub fn parse_impl_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
+    let impl_tok_pos: u64 = c.pos
+    let impl_tok: LexTok = bump_tok(mut c)
+    let tp_start: u32 = c.type_params.len().to_u32()
+    let tp_cnt: u32 = parse_generic_param_list(mut c)
+    // Scan ahead at angle-depth 0 to check whether `for` precedes `{`
+    let has_for: bool = false
+    let scan: u64 = c.pos
+    let ad: u64 = 0u64
+    while scan < c.toks.len() {
+        let sk: u8 = c.toks[scan].kind
+        if ad == 0u64 && (sk == TK_LBRACE || sk == TK_WHERE) { break }
+        if ad == 0u64 && sk == TK_FOR { has_for = true; break }
+        if sk == TK_LT { ad = ad + 1u64 }
+        else if sk == TK_GT && ad > 0u64 { ad = ad - 1u64 }
+        else if sk == TK_SHR { ad = if ad >= 2u64 { ad - 2u64 } else { 0u64 } }
+        scan = scan + 1u64
+    }
+    let tr_s: u32 = 0u32
+    let tr_e: u32 = 0u32
+    let tr_args_pos: u64 = 0u64
+    let tr_arg_start: u32 = 0u32
+    let tr_arg_cnt: u32 = 0u32
+    if has_for {
+        let tr_t: LexTok = bump_tok(mut c)
+        while eat_kind(mut c, TK_DOT) { tr_t = bump_tok(mut c) }
+        tr_s = tr_t.start
+        tr_e = tr_t.end
+        if peek_kind(mut c) == TK_LT {
+            tr_args_pos = c.pos
+            if tp_cnt > 0u32 {
+                skip_generic_params(mut c)
+            } else {
+                tr_arg_start = c.impl_targs.len().to_u32()
+                let _ = eat_kind(mut c, TK_LT)
+                while peek_kind(mut c) != TK_GT && peek_kind(mut c) != TK_SHR && peek_kind(mut c) != TK_EOF {
+                    c.impl_targs.push(parse_type_spec(mut c))
+                    tr_arg_cnt = tr_arg_cnt + 1u32
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_gt(mut c)
+            }
+        }
+        let _ = eat_kind(mut c, TK_FOR)
+    }
+    let tgt_pos: u64 = c.pos
+    if tp_cnt > 0u32 {
+        let tgt_first: LexTok = peek_tok(mut c)
+        let tgt_name: LexTok = tgt_first
+        let is_param: bool = false
+        let ti: u64 = 0u64
+        while ti < tp_cnt.to_u64() {
+            let tp: TypeParamInfo = c.type_params[tp_start.to_u64() + ti]
+            if src_spans_eq(c.src, tp.name_s, tp.name_e, tgt_first.start, tgt_first.end) && peek_kind_at(mut c, 1u64) != TK_DOT && peek_kind_at(mut c, 1u64) != TK_LT {
+                is_param = true
+                break
+            }
+            ti = ti + 1u64
+        }
+        while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_WHERE && peek_kind(mut c) != TK_EOF {
+            let tk: LexTok = bump_tok(mut c)
+            if tk.kind == TK_LT { c.pos = c.pos - 1u64; skip_generic_params(mut c) }
+            else if tk.kind == TK_IDENT { tgt_name = tk }
+        }
+        parse_where_bounds(mut c, tp_start, tp_cnt)
+        let body_pos: u64 = c.pos
+        skip_balanced_braces(mut c)
+        c.generic_impls.push(GenericImplInfo {
+            ns_s: ns_s, ns_e: ns_e,
+            tparam_start: tp_start, tparam_count: tp_cnt,
+            has_for: has_for, trait_s: tr_s, trait_e: tr_e, trait_args_pos: tr_args_pos,
+            target_pos: tgt_pos, target_is_param: is_param,
+            target_name_s: tgt_name.start, target_name_e: tgt_name.end,
+            body_pos: body_pos, impl_tok_pos: impl_tok_pos,
+        })
+        return ()
+    }
+    let tgt: TypeSpec = parse_type_spec(mut c)
+    parse_where_bounds(mut c, tp_start, tp_cnt)
+    instantiate_impl_body(mut c, ns_s, ns_e, has_for, tr_s, tr_e, tr_arg_start, tr_arg_cnt, tgt, impl_tok, 0u32, 0u32)
 }
 
 @noinline
@@ -1528,9 +2310,10 @@ pub fn skip_generic_params(mut c: Compiler) {
     if !eat_kind(mut c, TK_LT) { return () }
     let depth: u64 = 1u64
     while depth > 0u64 && peek_kind(mut c) != TK_EOF {
-        let k: u8 = bump_tok(mut c).kind
-        if k == TK_LT { depth = depth + 1u64 }
-        else if k == TK_GT { depth = depth - 1u64 }
+        let k: u8 = peek_kind(mut c)
+        if k == TK_LT { let _ = bump_tok(mut c); depth = depth + 1u64 }
+        else if k == TK_GT || k == TK_SHR { let _ = eat_gt(mut c); depth = depth - 1u64 }
+        else { let _ = bump_tok(mut c) }
     }
 }
 
@@ -1614,17 +2397,42 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_STRUCT {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
-            skip_generic_params(mut c)
+            let tp_s: u32 = c.type_params.len().to_u32()
+            let tp_c: u32 = parse_generic_param_list(mut c)
+            parse_where_bounds(mut c, tp_s, tp_c)
+            let bpos: u64 = c.pos
+            if tp_c > 0u32 { c.has_generic_structs = true }
             if find_struct_exact_ns(mut c, ns_s, ns_e, nm.start, nm.end) < 0i64 {
-                c.structs.push(StructInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, field_start: 0u32, field_count: 0u32 })
+                let sidx: u64 = c.structs.len()
+                c.structs.push(StructInfo {
+                    ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end,
+                    field_start: 0u32, field_count: 0u32,
+                    tparam_start: tp_s, tparam_count: tp_c,
+                    body_pos: bpos, tmpl_idx: -1i32,
+                    mono_bind_start: 0u32, mono_bind_count: 0u32, next_hash: 0u32,
+                })
+                c.struct_ll_names.push("")
+                index_struct(mut c, sidx)
             }
             skip_balanced_braces(mut c)
         } else if k == TK_ENUM {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
-            skip_generic_params(mut c)
+            let tp_s: u32 = c.type_params.len().to_u32()
+            let tp_c: u32 = parse_generic_param_list(mut c)
+            parse_where_bounds(mut c, tp_s, tp_c)
+            let bpos: u64 = c.pos
             if find_enum_exact_ns(mut c, ns_s, ns_e, nm.start, nm.end) < 0i64 {
-                c.enums.push(EnumInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, var_start: 0u32, var_count: 0u32, payload_bytes: 0u32 })
+                let eidx: u64 = c.enums.len()
+                c.enums.push(EnumInfo {
+                    ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end,
+                    var_start: 0u32, var_count: 0u32, payload_bytes: 0u32,
+                    tparam_start: tp_s, tparam_count: tp_c,
+                    body_pos: bpos, tmpl_idx: -1i32,
+                    mono_bind_start: 0u32, mono_bind_count: 0u32, next_hash: 0u32,
+                })
+                c.enum_ll_names.push("")
+                index_enum(mut c, eidx)
             }
             skip_balanced_braces(mut c)
         } else if k == TK_TRAIT {
@@ -1665,66 +2473,12 @@ pub fn collect_all_decls(mut c: Compiler) {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
             skip_generic_params(mut c)
+            while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }
             let si: i64 = find_struct_exact_ns(mut c, ns_s, ns_e, nm.start, nm.end)
-            let fstart: u32 = c.fields.len().to_u32()
-            let fcnt: u32 = 0u32
-            if eat_kind(mut c, TK_LBRACE) {
-                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-                    let cli_ds: u32 = 0u32
-                    let cli_de: u32 = 0u32
-                    while eat_kind(mut c, TK_AT) {
-                        let _ = bump_tok(mut c)
-                        while eat_kind(mut c, TK_DOT) { let _ = bump_tok(mut c) }
-                        if eat_kind(mut c, TK_LPAREN) {
-                            let depth: u64 = 1u64
-                            while depth > 0u64 && peek_kind(mut c) != TK_EOF {
-                                let at: LexTok = bump_tok(mut c)
-                                if at.kind == TK_LPAREN { depth = depth + 1u64 }
-                                else if at.kind == TK_RPAREN { depth = depth - 1u64 }
-                                else if depth == 1u64 && at.kind == TK_IDENT && src_eq_lit(c.src, at.start, at.end, "default") && eat_kind(mut c, TK_COLON) {
-                                    let dv: LexTok = bump_tok(mut c)
-                                    if dv.kind == TK_STR && dv.end > dv.start + 1u32 {
-                                        cli_ds = dv.start + 1u32
-                                        cli_de = dv.end - 1u32
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if peek_kind(mut c) == TK_RBRACE { break }
-                    let _ = eat_kind(mut c, TK_PUB)
-                    let _ = eat_kind(mut c, TK_PRIV)
-                    let fnm: LexTok = bump_tok(mut c)
-                    let _ = eat_kind(mut c, TK_COLON)
-                    let ts: TypeSpec = parse_type_spec(mut c)
-                    let ds: u32 = 0u32
-                    let de: u32 = 0u32
-                    if eat_kind(mut c, TK_EQ) {
-                        ds = c.pos.to_u32()
-                        let pd: u64 = 0u64
-                        let bd: u64 = 0u64
-                        let brd: u64 = 0u64
-                        while peek_kind(mut c) != TK_EOF {
-                            let fk: u8 = peek_kind(mut c)
-                            if pd == 0u64 && bd == 0u64 && brd == 0u64 && (fk == TK_COMMA || fk == TK_RBRACE) { break }
-                            if fk == TK_LPAREN { pd = pd + 1u64 }
-                            else if fk == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
-                            else if fk == TK_LBRACK { bd = bd + 1u64 }
-                            else if fk == TK_RBRACK && bd > 0u64 { bd = bd - 1u64 }
-                            else if fk == TK_LBRACE { brd = brd + 1u64 }
-                            else if fk == TK_RBRACE && brd > 0u64 { brd = brd - 1u64 }
-                            let _ = bump_tok(mut c)
-                        }
-                        de = c.pos.to_u32()
-                    }
-                    c.fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: ts.ty, elem: ts.elem, idx: fcnt, def_s: ds, def_e: de, cli_def_s: cli_ds, cli_def_e: cli_de })
-                    fcnt = fcnt + 1u32
-                    let _ = eat_kind(mut c, TK_COMMA)
-                }
-                let _ = eat_kind(mut c, TK_RBRACE)
-            }
-            if si >= 0i64 {
-                c.structs[si.to_u64()] = StructInfo { ns_s: ns_s, ns_e: ns_e, name_s: nm.start, name_e: nm.end, field_start: fstart, field_count: fcnt }
+            let bpos: u64 = c.pos
+            skip_balanced_braces(mut c)
+            if si >= 0i64 && c.structs[si.to_u64()].tparam_count == 0u32 {
+                parse_struct_fields_at(mut c, si.to_u64(), bpos)
             }
         } else if k == TK_CONST {
             c.item_count = c.item_count + 1u64
@@ -1757,7 +2511,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                 else if vt.kind == TK_FALSE { 0u64 }
                 else { parse_int_lit_val(c.src, vt.start, vt.end) }
             if !is_cmpd && neg && vt.kind != TK_FLOAT { val = 0u64.wrapping_sub(val) }
-            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: expr_pos })
+            let cidx: u64 = c.consts.len()
+            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: expr_pos, next_hash: 0u32 })
+            index_const(mut c, cidx)
             let _ = eat_kind(mut c, TK_SEMI)
         } else if k == TK_TRAIT {
             c.item_count = c.item_count + 1u64
@@ -1793,8 +2549,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                     has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
                     tparam_start: 0u32, tparam_count: 0u32,
                     sig_pos: spos, body_pos: 0u64, body_end: 0u64,
-                    mono_bind_start: 0u32, mono_bind_count: 0u32,
+                    mono_bind_start: 0u32, mono_bind_count: 0u32, next_hash: 0u32, inst_depth: 0u8,
                 })
+                index_fn(mut c, fidx.to_u64())
             }
         } else if k == TK_FN {
             c.item_count = c.item_count + 1u64
@@ -1813,6 +2570,8 @@ pub fn collect_all_decls(mut c: Compiler) {
             let spos: u64 = c.pos
             let sig: FnSigRes = parse_fn_sig_into_params(mut c)
             let cl: FnClauses = parse_fn_clauses(mut c)
+            parse_where_bounds(mut c, tp_start, tp_cnt)
+            let _ = parse_fn_clauses(mut c)
             let is_m_fn: bool = owner_e == owner_s && tp_cnt == 0u32 && src_eq_lit(c.src, nm.start, nm.end, "main")
             if is_m_fn {
                 c.has_main = true
@@ -1847,7 +2606,10 @@ pub fn collect_all_decls(mut c: Compiler) {
                 body_end: bend,
                 mono_bind_start: 0u32,
                 mono_bind_count: 0u32,
+                next_hash: 0u32,
+                inst_depth: 0u8,
             })
+            index_fn(mut c, fidx.to_u64())
             if tp_cnt == 0u32 {
                 let dk: u8 = if owner_e > owner_s { DK_METHOD } else { DK_FN }
                 c.ast_decls.push(AstDecl {
@@ -1883,51 +2645,12 @@ pub fn collect_all_decls(mut c: Compiler) {
             let _ = bump_tok(mut c)
             let enm: LexTok = bump_tok(mut c)
             skip_generic_params(mut c)
+            while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }
             let ei_i: i64 = find_enum_exact_ns(mut c, ns_s, ns_e, enm.start, enm.end)
-            let ei_u: u32 = if ei_i >= 0i64 { ei_i.to_u32() } else { 0u32 }
-            let vstart: u32 = c.enum_vars.len().to_u32()
-            let vcnt: u32 = 0u32
-            let max_pb: u32 = 0u32
-            if eat_kind(mut c, TK_LBRACE) {
-                let tag: u32 = 0u32
-                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-                    let vnm: LexTok = bump_tok(mut c)
-                    let fstart: u32 = c.enum_fields.len().to_u32()
-                    let fcnt: u32 = 0u32
-                    let is_tup: bool = false
-                    let pb: u32 = 0u32
-                    if eat_kind(mut c, TK_LBRACE) {
-                        while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-                            let fnm: LexTok = bump_tok(mut c)
-                            let _ = eat_kind(mut c, TK_COLON)
-                            let fts: TypeSpec = parse_type_spec(mut c)
-                            c.enum_fields.push(FieldInfo { name_s: fnm.start, name_e: fnm.end, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
-                            pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
-                            fcnt = fcnt + 1u32
-                            let _ = eat_kind(mut c, TK_COMMA)
-                        }
-                        let _ = eat_kind(mut c, TK_RBRACE)
-                    } else if eat_kind(mut c, TK_LPAREN) {
-                        is_tup = true
-                        while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
-                            let fts: TypeSpec = parse_type_spec(mut c)
-                            c.enum_fields.push(FieldInfo { name_s: 0u32, name_e: 0u32, ty: fts.ty, elem: fts.elem, idx: fcnt, def_s: 0u32, def_e: 0u32, cli_def_s: 0u32, cli_def_e: 0u32 })
-                            pb = pb + approx_ty_bytes(mut c, fts.ty, 0u32)
-                            fcnt = fcnt + 1u32
-                            let _ = eat_kind(mut c, TK_COMMA)
-                        }
-                        let _ = eat_kind(mut c, TK_RPAREN)
-                    }
-                    if pb > max_pb { max_pb = pb }
-                    c.enum_vars.push(EnumVarInfo { enum_idx: ei_u, var_s: vnm.start, var_e: vnm.end, tag: tag, field_start: fstart, field_count: fcnt, is_tuple_var: is_tup })
-                    tag = tag + 1u32
-                    vcnt = vcnt + 1u32
-                    let _ = eat_kind(mut c, TK_COMMA)
-                }
-                let _ = eat_kind(mut c, TK_RBRACE)
-            }
-            if ei_i >= 0i64 {
-                c.enums[ei_i.to_u64()] = EnumInfo { ns_s: ns_s, ns_e: ns_e, name_s: enm.start, name_e: enm.end, var_start: vstart, var_count: vcnt, payload_bytes: max_pb }
+            let bpos: u64 = c.pos
+            skip_balanced_braces(mut c)
+            if ei_i >= 0i64 && c.enums[ei_i.to_u64()].tparam_count == 0u32 {
+                parse_enum_variants_at(mut c, ei_i.to_u64(), bpos)
             }
         } else if k == TK_LAYER {
             c.item_count = c.item_count + 1u64
@@ -1973,7 +2696,9 @@ pub fn collect_all_decls(mut c: Compiler) {
                         let neg: bool = eat_kind(mut c, TK_MINUS)
                         let vt: LexTok = bump_tok(mut c)
                         let val: u64 = if vt.kind == TK_FLOAT { 0u64 } else { parse_int_lit_val(c.src, vt.start, vt.end) }
-                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: 0u32 })
+                        let lcidx: u64 = c.consts.len()
+                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: 0u32, next_hash: 0u32 })
+                        index_const(mut c, lcidx)
                         let _ = eat_kind(mut c, TK_SEMI)
                     } else if lk == TK_FN {
                         let _ = bump_tok(mut c)
@@ -2027,7 +2752,10 @@ pub fn collect_all_decls(mut c: Compiler) {
                             body_end: 0u64,
                             mono_bind_start: 0u32,
                             mono_bind_count: 0u32,
+                            next_hash: 0u32,
+                            inst_depth: 0u8,
                         })
+                        index_fn(mut c, fidx.to_u64())
                         c.layer_ops.push(LayerOpInfo { svc_s: svc.start, svc_e: svc.end, op_s: onm.start, op_e: onm.end, fn_idx: fidx })
                         let bpos: u64 = c.pos
                         skip_balanced_braces(mut c)
@@ -2065,19 +2793,21 @@ pub fn emit_struct_type_defs(mut out: str, mut c: Compiler) {
     let i: u64 = 0u64
     while i < c.structs.len() {
         let st: StructInfo = c.structs[i]
-        out.push("%S_")
-        out.push_u64(i)
-        out.push("_")
-        push_src_span(mut out, c.src, st.name_s, st.name_e)
-        out.push(" = type { ")
-        let j: u64 = 0u64
-        while j < st.field_count.to_u64() {
-            if j > 0u64 { out.push(", ") }
-            let f: FieldInfo = c.fields[st.field_start.to_u64() + j]
-            push_llvm_ty(mut out, mut c, f.ty)
-            j = j + 1u64
+        if st.tparam_count == 0u32 {
+            out.push("%S_")
+            out.push_u64(i)
+            out.push("_")
+            push_src_span(mut out, c.src, st.name_s, st.name_e)
+            out.push(" = type { ")
+            let j: u64 = 0u64
+            while j < st.field_count.to_u64() {
+                if j > 0u64 { out.push(", ") }
+                let f: FieldInfo = c.fields[st.field_start.to_u64() + j]
+                push_llvm_ty(mut out, mut c, f.ty)
+                j = j + 1u64
+            }
+            out.push(" }\n")
         }
-        out.push(" }\n")
         i = i + 1u64
     }
     out.push("\n")
