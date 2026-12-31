@@ -178,6 +178,35 @@ pub fn status_reason(code: u16) -> str {
     "Error"
 }
 
+// Refuse dot-prefixed static segments by default, plus `..`, `\`, and NUL (`0u8`).
+pub fn is_safe_static_path(path: str, allow_dotfiles: bool) -> bool {
+    let n: u64 = path.len()
+    if n == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < n {
+        let s: u64 = i
+        while i < n && path.byte(i) != 47u8 {
+            let b: u8 = path.byte(i)
+            if b == 0u8 || b == 92u8 { return false }
+            i += 1u64
+        }
+        let slen: u64 = i - s
+        if slen > 0u64 {
+            if slen == 2u64 && path.byte(s) == 46u8 && path.byte(s + 1u64) == 46u8 { return false }
+            if !allow_dotfiles && path.byte(s) == 46u8 { return false }
+        }
+        if i < n { i += 1u64 }
+    }
+    true
+}
+
+test "http_static_path_dotfile_guard" {
+    assert is_safe_static_path("/index.html", false) && is_safe_static_path("/assets/app.js", false) && is_safe_static_path("/v1.0/readme.txt", false)
+    assert !is_safe_static_path("", false) && !is_safe_static_path(".git", false) && !is_safe_static_path(".env", false)
+    assert !is_safe_static_path("/.secret", false) && !is_safe_static_path("/a/.hidden/b", false)
+    assert is_safe_static_path("/.secret", true) && !is_safe_static_path("/../etc/passwd", true) && !is_safe_static_path("/a\\b", true)
+}
+
 pub fn format_reply_bytes(resp: Response) -> std.bytes.Bytes {
     let reason: str = status_reason(resp.status)
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + resp.body.len())

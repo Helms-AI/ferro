@@ -666,3 +666,21 @@ pub fn Client.get(url: str) -> ClientResponse fails { ClientError } {
     }
     fail ClientError.Request { method: Method.Get, url: url.clone(), kind: RequestError.Transport { detail: "unreachable" } }
 }
+
+pub fn is_sensitive_auth_header(name: str) -> bool {
+    eq_ascii_ci(name, "authorization")
+        || eq_ascii_ci(name, "cookie")
+        || eq_ascii_ci(name, "proxy-authorization")
+}
+
+pub fn should_strip_auth_on_redirect(from_host: str, from_port: u16, to_host: str, to_port: u16) -> bool {
+    !eq_ascii_ci(from_host, to_host) || from_port != to_port
+}
+
+test "http_redirect_auth_header_stripping" {
+    assert is_sensitive_auth_header("Authorization") && is_sensitive_auth_header("cookie") && is_sensitive_auth_header("Proxy-Authorization")
+    assert !is_sensitive_auth_header("Accept") && !is_sensitive_auth_header("Content-Type")
+    assert !should_strip_auth_on_redirect("Example.COM", 443u16, "example.com", 443u16)
+    assert should_strip_auth_on_redirect("api.example.com", 443u16, "cdn.example.com", 443u16)
+    assert should_strip_auth_on_redirect("example.com", 443u16, "example.com", 8443u16)
+}

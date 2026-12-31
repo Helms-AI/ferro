@@ -4,6 +4,7 @@ namespace pkg.tls;
 pub struct Overflow {}
 pub struct Malformed {}
 pub struct Tls { pub unused: u8 = 0u8 }
+pub struct Disabled { pub unused: u8 = 0u8 }
 
 pub const CT_HANDSHAKE: u8 = 22u8
 pub const CT_APP_DATA: u8 = 23u8
@@ -56,6 +57,7 @@ test "tls_13_record_framing_and_ciphers" {
 
 test "tls_issuer_ca_constraint_guard" {
     let _t: Tls = Tls {}
+    let _d: Disabled = Disabled {}
     assert !issuer_has_ca_constraint(false, true, 0u64, -1i64)
     assert !issuer_has_ca_constraint(true, false, 0u64, -1i64)
     assert !issuer_has_ca_constraint(false, false, 0u64, -1i64)
