@@ -1,0 +1,318 @@
+namespace c21;
+
+// ---- Generic Structs, Nested Generic Structs, Defaults & Shorthand ----
+
+pub struct Box<T> {
+    pub val: T,
+}
+
+pub struct Pair<A, B> {
+    pub first: A,
+    pub second: B,
+}
+
+pub struct TaggedBox<T> where T: Scale {
+    pub tag: u64 = 7u64,
+    pub item: T,
+}
+
+// ---- Generic Enums (Unit, Tuple, Struct Variants) ----
+
+pub enum Either<L, R> {
+    Empty,
+    Left(L),
+    Right { val: R },
+}
+
+// ---- Traits & Generic Traits (with Default Methods) ----
+
+pub trait Scale {
+    fn scaled(self, k: u64) -> u64
+}
+
+pub trait Mapper<I, O> {
+    fn map_val(self, x: I) -> O
+    fn map_label(self, x: I) -> O {
+        self.map_val(x)
+    }
+}
+
+impl Scale for u64 {
+    fn scaled(self, k: u64) -> u64 {
+        self * k
+    }
+}
+
+impl Scale for str {
+    fn scaled(self, k: u64) -> u64 {
+        self.len() * k
+    }
+}
+
+// ---- Generic Inherent Impls & Generic Methods ----
+
+impl<T> Box<T> {
+    pub fn wrap(v: T) -> Box<T> {
+        Box<T> { val: v }
+    }
+    pub fn get(self) -> T {
+        self.val
+    }
+    pub fn set(mut self, v: T) {
+        self.val = v
+    }
+    pub fn map<U>(self, f: T -> U) -> Box<U> {
+        Box<U> { val: f(self.val) }
+    }
+}
+
+impl<A, B> Pair<A, B> {
+    pub fn make(a: A, b: B) -> Pair<A, B> {
+        Pair<A, B> { first: a, second: b }
+    }
+    pub fn swap(self) -> Pair<B, A> {
+        Pair<B, A> { first: self.second, second: self.first }
+    }
+}
+
+// ---- Generic Trait Impls & Bounded Where Clauses ----
+
+impl<T: Scale> Scale for Box<T> {
+    fn scaled(self, k: u64) -> u64 {
+        self.val.scaled(k)
+    }
+}
+
+pub struct Doubler {
+    pub mult: u64,
+}
+
+impl Mapper<u64, u64> for Doubler {
+    fn map_val(self, x: u64) -> u64 {
+        x * self.mult
+    }
+}
+
+pub struct TagMapper {
+    pub prefix: str,
+}
+
+impl Mapper<u64, str> for TagMapper {
+    fn map_val(self, x: u64) -> str {
+        let out: str = ""
+        out.push(self.prefix)
+        out.push_u64(x)
+        out
+    }
+}
+
+priv fn apply_mapper_u64<M>(m: M, x: u64) -> u64 where M: Mapper<u64, u64> {
+    m.map_label(x)
+}
+
+priv fn apply_mapper_str<M: Mapper<u64, str>>(m: M, x: u64) -> str {
+    m.map_label(x)
+}
+
+priv fn scale_plus<T>(x: T, k: u64) -> u64 where T: Scale {
+    x.scaled(k) + x.scaled(1u64)
+}
+
+priv fn unwrap_left<L, R>(e: Either<L, R>, fallback: L) -> L {
+    match e {
+        .Empty => fallback,
+        .Left(v) => v,
+        .Right { val: _ } => fallback,
+    }
+}
+
+priv fn make_either_left<L, R>(v: L) -> Either<L, R> {
+    .Left(v)
+}
+
+// ---- Helpers ----
+
+priv fn has_substr(hay: str, ndl: str) -> bool {
+    if ndl.len() == 0u64 { return true }
+    if hay.len() < ndl.len() { return false }
+    let lim: u64 = hay.len() - ndl.len() + 1u64
+    let i: u64 = 0u64
+    while i < lim {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn resolve_ferro_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "target/release/ferro" }
+    if std.sys.Fs.exists("ferro/target/release/ferro") { return "ferro/target/release/ferro" }
+    ""
+}
+
+// ---- Tests ----
+
+test "c21_01_generic_structs_nested_defaults_and_inference" {
+    // Explicit turbofish literals
+    let b1: Box<u64> = Box<u64> { val: 42u64 }
+    let b2: Box<str> = Box<str> { val: "ferro" }
+    assert b1.val == 42u64
+    assert b2.val == "ferro"
+
+    // Inferred literal without turbofish
+    let b3 = Box { val: 99u64 }
+    let p1 = Pair { first: 7u64, second: "ok" }
+    assert b3.val == 99u64
+    assert p1.first == 7u64 && p1.second == "ok"
+
+    // Contextual literal with field default & where bound
+    let tb: TaggedBox<u64> = TaggedBox { item: 5u64 }
+    assert tb.tag == 7u64 && tb.item == 5u64
+
+    // Nested generic struct: Box<Pair<u64, Vec<str>>>
+    let names: Vec<str> = Vec.new()
+    names.push("alpha")
+    names.push("beta")
+    let nested: Box<Pair<u64, Vec<str>>> = Box<Pair<u64, Vec<str>>> {
+        val: Pair<u64, Vec<str>> { first: 2u64, second: names },
+    }
+    assert nested.val.first == 2u64
+    assert nested.val.second.len() == 2u64
+    assert nested.val.second[1u64] == "beta"
+}
+
+test "c21_02_generic_enums_patterns_and_exhaustiveness" {
+    let e1: Either<u64, str> = Either<u64, str>.Left(123u64)
+    let e2: Either<u64, str> = Either<u64, str>.Right { val: "err" }
+    let e3: Either<u64, str> = .Empty
+    let e4: Either<u64, str> = make_either_left<u64, str>(55u64)
+
+    assert unwrap_left(e1, 0u64) == 123u64
+    assert unwrap_left(e2, 9u64) == 9u64
+    assert unwrap_left(e3, 8u64) == 8u64
+    assert unwrap_left(e4, 0u64) == 55u64
+
+    assert e1 is Either.Left
+    assert e2 is .Right
+    let msg: str = match e2 {
+        Either<u64, str>.Empty => "empty",
+        Either<u64, str>.Left(_) => "left",
+        Either<u64, str>.Right { val } => val,
+    }
+    assert msg == "err"
+
+    let Either.Left(lv) = e4 else { assert false; return }
+    assert lv == 55u64
+}
+
+test "c21_03_generic_impls_methods_traits_and_zero_vtable_ir" {
+    // Generic inherent impl<T> static constructor, get, mut set
+    let b: Box<u64> = Box<u64>.wrap(10u64)
+    assert b.get() == 10u64
+    b.set(20u64)
+    assert b.get() == 20u64
+
+    // Generic method .map<U> (inferred closure & explicit turbofish)
+    let b_dbl: Box<u64> = b.map({ x => x * 3u64 })
+    assert b_dbl.get() == 60u64
+    let b_str: Box<str> = b.map<str>({ x => "v=${x}" })
+    assert b_str.get() == "v=20"
+
+    // Chained generic static ctor + generic method
+    let chained: u64 = Box<u64>.wrap(7u64).map({ x => x + 5u64 }).get()
+    assert chained == 12u64
+
+    // Pair<A, B>.make + .swap
+    let ps: Pair<str, u64> = Pair<u64, str>.make(4u64, "hi").swap()
+    assert ps.first == "hi" && ps.second == 4u64
+
+    // Generic trait impl<T: Scale> Scale for Box<T>
+    assert b.scaled(3u64) == 60u64
+    assert scale_plus(b, 4u64) == 100u64
+    assert b_str.scaled(2u64) == 8u64
+
+    // Generic trait Mapper<I, O> with default method & parameterized where bounds
+    let dm: Doubler = Doubler { mult: 3u64 }
+    let tm: TagMapper = TagMapper { prefix: "id=" }
+    assert apply_mapper_u64(dm, 14u64) == 42u64
+    assert apply_mapper_str(tm, 99u64) == "id=99"
+
+    // Verify zero-vtable direct monomorphized IR
+    let bin: str = resolve_ferro_bin()
+    if bin.len() > 0u64 {
+        let sp: str = "/tmp/c21_zv.ferro"
+        let lp: str = "/tmp/c21_zv.ll"
+        let bp: str = "/tmp/c21_zv_bin"
+        let code: str = "namespace zv21;\npub struct Box<T> { pub v: T }\npub trait S { fn val(self) -> u64 }\nimpl<T: S> S for Box<T> { fn val(self) -> u64 { self.v.val() } }\nimpl S for u64 { fn val(self) -> u64 { self } }\npriv fn go<X: S>(x: X) -> u64 { x.val() }\npub fn main() -> u8 { let b: Box<u64> = Box<u64> { v: 7u64 }; assert go(b) == 7u64; 0u8 }\n"
+        assert std.sys.Fs.write_str(sp, code)
+        let rc: i32 = std.sys.Process.exec_sh("'${bin}' build '${sp}' --emit-llvm '${lp}' -o '${bp}' >/dev/null 2>&1")
+        let ir: str = std.sys.Fs.read_str(lp)
+        let _ = std.sys.Fs.remove(sp)
+        let _ = std.sys.Fs.remove(lp)
+        let _ = std.sys.Fs.remove(bp)
+        assert rc == 0i32
+        assert has_substr(ir, "call i64 @fn_")
+        assert !has_substr(ir, "vtable")
+    }
+}
+
+test "c21_04_adversarial_must_fail_checks" {
+    let bin: str = resolve_ferro_bin()
+    if bin.len() == 0u64 { return }
+
+    // 1. Unsatisfied trait bound in where clause
+    let p1: str = "/tmp/c21_neg1.ferro"
+    assert std.sys.Fs.write_str(p1, "namespace n1;\npub trait Need { fn go(self) -> u64 }\npub struct Bad { pub x: u64 }\npriv fn f<T>(x: T) -> u64 where T: Need { x.go() }\npub fn main() -> u8 { let b: Bad = Bad { x: 1u64 }; let _ = f(b); 0u8 }\n")
+    let r1: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p1}' >/tmp/c21_n1.json 2>&1")
+    let j1: str = std.sys.Fs.read_str("/tmp/c21_n1.json")
+    let _ = std.sys.Fs.remove(p1); let _ = std.sys.Fs.remove("/tmp/c21_n1.json")
+    assert r1 != 0i32 && has_substr(j1, "trait bound")
+
+    // 2. Generic struct type mismatch (Box<u64> vs Box<str>)
+    let p2: str = "/tmp/c21_neg2.ferro"
+    assert std.sys.Fs.write_str(p2, "namespace n2;\npub struct Box<T> { pub v: T }\npub fn main() -> u8 { let b: Box<u64> = Box<str> { v: \"no\" }; let _ = b; 0u8 }\n")
+    let r2: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p2}' >/tmp/c21_n2.json 2>&1")
+    let j2: str = std.sys.Fs.read_str("/tmp/c21_n2.json")
+    let _ = std.sys.Fs.remove(p2); let _ = std.sys.Fs.remove("/tmp/c21_n2.json")
+    assert r2 != 0i32 && has_substr(j2, "type mismatch")
+
+    // 3. Generic trait type-arg mismatch (Mapper<u64, str> vs Mapper<u64, u64>)
+    let p3: str = "/tmp/c21_neg3.ferro"
+    assert std.sys.Fs.write_str(p3, "namespace n3;\npub trait Mapper<I, O> { fn go(self, x: I) -> O }\npub struct D { pub k: u64 }\nimpl Mapper<u64, u64> for D { fn go(self, x: u64) -> u64 { x } }\npriv fn need_str<M: Mapper<u64, str>>(m: M) -> str { m.go(1u64) }\npub fn main() -> u8 { let d: D = D { k: 1u64 }; let _ = need_str(d); 0u8 }\n")
+    let r3: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p3}' >/tmp/c21_n3.json 2>&1")
+    let j3: str = std.sys.Fs.read_str("/tmp/c21_n3.json")
+    let _ = std.sys.Fs.remove(p3); let _ = std.sys.Fs.remove("/tmp/c21_n3.json")
+    assert r3 != 0i32 && has_substr(j3, "trait bound")
+
+    // 4. Missing required method in generic impl Trait for Box<T>
+    let p4: str = "/tmp/c21_neg4.ferro"
+    assert std.sys.Fs.write_str(p4, "namespace n4;\npub struct Box<T> { pub v: T }\npub trait Req { fn must_have(self) -> u64 }\nimpl<T> Req for Box<T> {}\npub fn main() -> u8 { let b: Box<u64> = Box<u64> { v: 1u64 }; let _ = b.must_have(); 0u8 }\n")
+    let r4: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p4}' >/tmp/c21_n4.json 2>&1")
+    let j4: str = std.sys.Fs.read_str("/tmp/c21_n4.json")
+    let _ = std.sys.Fs.remove(p4); let _ = std.sys.Fs.remove("/tmp/c21_n4.json")
+    assert r4 != 0i32 && has_substr(j4, "missing required trait method")
+
+    // 5. Non-exhaustive match on generic enum
+    let p5: str = "/tmp/c21_neg5.ferro"
+    assert std.sys.Fs.write_str(p5, "namespace n5;\npub enum Either<L, R> { Left(L), Right(R) }\npub fn main() -> u8 { let e: Either<u64, str> = Either<u64, str>.Left(1u64); let x: u64 = match e { Either.Left(v) => v }; let _ = x; 0u8 }\n")
+    let r5: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p5}' >/tmp/c21_n5.json 2>&1")
+    let j5: str = std.sys.Fs.read_str("/tmp/c21_n5.json")
+    let _ = std.sys.Fs.remove(p5); let _ = std.sys.Fs.remove("/tmp/c21_n5.json")
+    assert r5 != 0i32 && has_substr(j5, "non-exhaustive")
+
+    // 6. Infinite generic recursion depth guard
+    let p6: str = "/tmp/c21_neg6.ferro"
+    assert std.sys.Fs.write_str(p6, "namespace n6;\npub struct Wrap<T> { pub v: T }\npub fn boom<T>(x: T) -> u64 { boom<Wrap<T>>(Wrap<T> { v: x }) }\npub fn main() -> u8 { let _ = boom<u64>(1u64); 0u8 }\n")
+    let r6: i32 = std.sys.Process.exec_sh("'${bin}' check --json '${p6}' >/tmp/c21_n6.json 2>&1")
+    let j6: str = std.sys.Fs.read_str("/tmp/c21_n6.json")
+    let _ = std.sys.Fs.remove(p6); let _ = std.sys.Fs.remove("/tmp/c21_n6.json")
+    assert r6 != 0i32 && has_substr(j6, "recursion depth")
+}
