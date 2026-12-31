@@ -16,6 +16,17 @@ pub fn print_help() {
     std.sys.Stdio.write_out("  loc                                       Measure pure-Ferro & bootstrap LOC\n")
 }
 
+@noinline
+pub fn detect_host_target() -> u8 {
+    if std.sys.Fs.exists("/proc/self/stat") {
+        if std.sys.Fs.exists("/lib64/ld-linux-x86-64.so.2") || std.sys.Fs.exists("/lib/x86_64-linux-gnu/libc.so.6") {
+            return TGT_LINUX_X64
+        }
+        return TGT_LINUX_ARM64
+    }
+    TGT_MACOS_ARM64
+}
+
 pub fn parse_target_arg(t: str) -> i32 {
     if t == "macos-arm64" || t == "aarch64-apple-darwin" || t == "arm64-apple-darwin" { return TGT_MACOS_ARM64.to_i32() }
     if t == "linux-x86_64" || t == "x86_64-unknown-linux-gnu" { return TGT_LINUX_X64.to_i32() }
@@ -70,7 +81,7 @@ pub fn main() -> u8 {
     if cmd == "check" {
         let target: str = "."
         let json_mode: bool = false
-        let tgt_id: u8 = TGT_MACOS_ARM64
+        let tgt_id: u8 = detect_host_target()
         let plugger_p: str = ""
         let i: u64 = 2u64
         while i < argc {
@@ -107,7 +118,7 @@ pub fn main() -> u8 {
         let target: str = "."
         let out_path: str = "a.out"
         let emit_ll: str = ""
-        let tgt_id: u8 = TGT_MACOS_ARM64
+        let tgt_id: u8 = detect_host_target()
         let plugger_p: str = ""
         let json_mode: bool = false
         let i: u64 = 2u64
@@ -187,8 +198,17 @@ pub fn main() -> u8 {
     }
     if cmd == "fmt" {
         let target: str = if argc >= 3u64 { std.sys.Env.raw_arg(argc - 1u64) } else { "." }
-        return cmd_check(target, false, TGT_MACOS_ARM64, "")
+        return cmd_check(target, false, detect_host_target(), "")
     }
     std.sys.Stdio.write_err("ferro: unknown command `${cmd}`\n")
     1u8
+}
+
+test "selfhost_detect_host_target" {
+    let ht: u8 = detect_host_target()
+    if std.sys.Fs.exists("/proc/self/stat") {
+        assert ht == TGT_LINUX_X64 || ht == TGT_LINUX_ARM64
+    } else {
+        assert ht == TGT_MACOS_ARM64
+    }
 }
