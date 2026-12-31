@@ -1,16 +1,16 @@
 {
   "schemaVersion": "blood-upstream-ratchet@1",
-  "generatedAt": "2026-12-31T10:45:00Z",
+  "generatedAt": "2026-12-31T12:33:00Z",
   "ratchetMode": "monotonic-wave-parity",
-  "activeWave": 2,
+  "activeWave": 3,
   "openDependencies": [],
   "summary": {
     "total_in_scope": 38,
-    "verified_or_superset": 9,
-    "partial": 5,
-    "missing": 24,
+    "verified_or_superset": 11,
+    "partial": 6,
+    "missing": 21,
     "explicitly_excluded": 4,
-    "parity_percent_floor": 23.7,
+    "parity_percent_floor": 28.9,
     "target_parity_percent": 100.0
   },
   "repos": {
@@ -542,7 +542,7 @@
       "id": "blood-llvm-bulk-init-and-oz-helpers",
       "source_repo": "blood",
       "target_repo": "Helms-AI/ferro",
-      "target_path": "compiler/llvm/,compiler/drive/selfhost_emit.ferro",
+      "target_path": "compiler/llvm/,compiler/drive/selfhost_emit.ferro,std/simd.ferro",
       "title": "Bulk Vec/struct init, read-only string literal const handles, scalar SIMD shift masks, -Oz buffer helpers",
       "upstream_refs": [
         "#12030",
@@ -552,9 +552,9 @@
         "#13385"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 3,
-      "security_memory_perf_notes": "Directly preserves Mach-O compiler_kb budget and reduces emitted binary size & zero-copy rodata churn."
+      "security_memory_perf_notes": "Wave 3 verified: bulk Vec literal init with single @sh_vec_with_cap + memcpy + element type check (plus WASM32 null-pointer trap guard), existing single-alloca struct literal emission, zero-copy rodata string literal const handles (insertvalue %Buf { ptr @.s..., i64 n, i64 0 }), optsize minsize on buffer/hash/UTF-8 helpers (450,424 B Linux binary, 0-byte 3-stage fixed point), and masked scalar SIMD shift helpers in std/simd.ferro (#10408)."
     },
     {
       "id": "blood-compiler-memoization-and-pkg-test-scope",
@@ -571,9 +571,9 @@
         "#12427"
       ],
       "gate": "SAFE_DIRECT_PARITY",
-      "status": "missing",
+      "status": "partial",
       "wave": 3,
-      "security_memory_perf_notes": "Reduces compiler peak RSS and incremental check/test latency; must preserve 0-byte stage2.ll == stage3.ll."
+      "security_memory_perf_notes": "Wave 3 wired single-pass --pkg/-p/--pkg= scoped workspace test runs (with normalized seen_dirs, sibling library dep resolution, empty-member isolation, and SourceFile.is_dep skipping inline dependency tests), implicit std/std.* fast-skip (only when no explicit source is declared), existing O(1) compiler memoization plus cycle-safe compiler/query DAG helper, and TY_SLICE.clear() rejection. Marked partial because automatic free()-backed shrinking of oversized retained buffers inside @sh_str_clear was reverted to avoid UAF under %Buf value-copy aliasing; awaits Wave 1b unique-ownership/drop analysis."
     },
     {
       "id": "blood-wasm-trap-retire-and-android-staticlib",
@@ -587,9 +587,9 @@
         "#13301"
       ],
       "gate": "ADAPT_AND_HARDEN",
-      "status": "missing",
+      "status": "parity_verified",
       "wave": 3,
-      "security_memory_perf_notes": "Retiring trapped WASM instances prevents corrupted linear memory reuse; enforce zero cross-OS symbol bleed."
+      "security_memory_perf_notes": "Wave 3 verified: WASM32 volatile @__sh_wasm_trapped store in @sh_trap, volatile load in @ferro_wasm_is_trapped and exported pub fn entry guards, and null-pointer trap on bulk Vec init (all verified surviving clang -O3); zero Darwin/ObjC symbol bleed on WASM32 and android-arm64; android-arm64 staticlib emission with unmangled pub exports, @main suppression, Bionic @__errno() (instead of glibc @__errno_location()), and explicit --emit exe|obj|staticlib handling (cross --emit exe fails cleanly)."
     },
     {
       "id": "blood-pkg-bsqlite-openbytes-fts5",

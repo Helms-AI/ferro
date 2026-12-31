@@ -55,6 +55,10 @@ pub fn arena_escape_safe(val_arena_depth: u32, target_scope_depth: u32) -> bool 
     val_arena_depth <= target_scope_depth
 }
 
+pub fn check_repeat_fill_ownership(is_copy: bool, is_clone: bool, has_interior_mut: bool) -> bool {
+    !has_interior_mut && (is_copy || is_clone)
+}
+
 test "compiler_own_move_loan_and_arena" {
     let ok_tr: Vec<OwnAction> = Vec.new()
     ok_tr.push(OwnAction { local_id: 0u32, action: ACT_LOAN_SHARED, is_copy: false })
@@ -66,4 +70,8 @@ test "compiler_own_move_loan_and_arena" {
     let bad: OwnVerdict = check_ownership_trace(2u64, ok_tr.view_of())
     assert !bad.ok && bad.error_step == 4u32
     assert arena_escape_safe(1u32, 2u32) && !arena_escape_safe(3u32, 1u32)
+    assert check_repeat_fill_ownership(true, false, false)
+    assert check_repeat_fill_ownership(false, true, false)
+    assert !check_repeat_fill_ownership(false, false, false)
+    assert !check_repeat_fill_ownership(true, true, true)
 }

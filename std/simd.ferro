@@ -192,3 +192,65 @@ test "simd_wave2_masks_compress_q15_sat_and_bitcasts" {
     let vr: U32x4 = u64_pair_to_u32x4(p_lo, p_hi)
     assert vr.v0 == 10u32 && vr.v1 == 20u32 && vr.v2 == 30u32 && vr.v3 == 40u32
 }
+
+pub fn u32x4_shl_scalar(v: U32x4, shift: u32) -> U32x4 {
+    let s: u32 = shift & 31u32
+    U32x4 { v0: v.v0 << s, v1: v.v1 << s, v2: v.v2 << s, v3: v.v3 << s }
+}
+
+pub fn u32x4_shr_scalar(v: U32x4, shift: u32) -> U32x4 {
+    let s: u32 = shift & 31u32
+    U32x4 { v0: v.v0 >> s, v1: v.v1 >> s, v2: v.v2 >> s, v3: v.v3 >> s }
+}
+
+pub fn i16x4_shl_scalar(v: I16x4, shift: u16) -> I16x4 {
+    let s: i32 = (shift & 15u16).to_i32()
+    I16x4 {
+        v0: (v.v0.to_i32() << s).to_i16(),
+        v1: (v.v1.to_i32() << s).to_i16(),
+        v2: (v.v2.to_i32() << s).to_i16(),
+        v3: (v.v3.to_i32() << s).to_i16(),
+    }
+}
+
+pub fn i16x4_shr_scalar(v: I16x4, shift: u16) -> I16x4 {
+    let s: i32 = (shift & 15u16).to_i32()
+    I16x4 {
+        v0: (v.v0.to_i32() >> s).to_i16(),
+        v1: (v.v1.to_i32() >> s).to_i16(),
+        v2: (v.v2.to_i32() >> s).to_i16(),
+        v3: (v.v3.to_i32() >> s).to_i16(),
+    }
+}
+
+pub fn u64x4_shl_scalar(v: U64x4, shift: u64) -> U64x4 {
+    let s: u64 = shift & 63u64
+    U64x4 { v0: v.v0 << s, v1: v.v1 << s, v2: v.v2 << s, v3: v.v3 << s }
+}
+
+pub fn u64x4_shr_scalar(v: U64x4, shift: u64) -> U64x4 {
+    let s: u64 = shift & 63u64
+    U64x4 { v0: v.v0 >> s, v1: v.v1 >> s, v2: v.v2 >> s, v3: v.v3 >> s }
+}
+
+test "simd_wave3_masked_scalar_shifts" {
+    let v32: U32x4 = U32x4 { v0: 1u32, v1: 3u32, v2: 0x80000000u32, v3: 16u32 }
+    let sl32_a: U32x4 = u32x4_shl_scalar(v32, 33u32)
+    let sl32_b: U32x4 = u32x4_shl_scalar(v32, 1u32)
+    assert sl32_a.v0 == sl32_b.v0 && sl32_a.v1 == sl32_b.v1 && sl32_a.v2 == sl32_b.v2 && sl32_a.v3 == sl32_b.v3
+    assert sl32_a.v0 == 2u32 && sl32_a.v2 == 0u32 && sl32_a.v3 == 32u32
+    let sr32_a: U32x4 = u32x4_shr_scalar(v32, 33u32)
+    let sr32_b: U32x4 = u32x4_shr_scalar(v32, 1u32)
+    assert sr32_a.v0 == sr32_b.v0 && sr32_a.v2 == 0x40000000u32 && sr32_a.v3 == 8u32
+    let v16: I16x4 = I16x4 { v0: -16i16, v1: 8i16, v2: -1i16, v3: 3i16 }
+    let sl16: I16x4 = i16x4_shl_scalar(v16, 17u16)
+    assert sl16.v0 == -32i16 && sl16.v1 == 16i16 && sl16.v3 == 6i16
+    let sr16: I16x4 = i16x4_shr_scalar(v16, 18u16)
+    assert sr16.v0 == -4i16 && sr16.v1 == 2i16 && sr16.v2 == -1i16
+    let v64: U64x4 = U64x4 { v0: 4u64, v1: 0x8000000000000000u64, v2: 1u64, v3: 10u64 }
+    let sl64: U64x4 = u64x4_shl_scalar(v64, 65u64)
+    assert sl64.v0 == 8u64 && sl64.v1 == 0u64 && sl64.v2 == 2u64 && sl64.v3 == 20u64
+    let sr64_a: U64x4 = u64x4_shr_scalar(v64, 65u64)
+    let sr64_b: U64x4 = u64x4_shr_scalar(v64, 1u64)
+    assert sr64_a.v0 == sr64_b.v0 && sr64_a.v1 == 0x4000000000000000u64 && sr64_a.v3 == 5u64
+}

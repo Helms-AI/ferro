@@ -47,3 +47,91 @@ test "compiler_query_early_cutoff" {
     qs2.push(QueryNode { id: 3u32, rank: 2u32, sig_hash: 99u64, prev_sig_hash: 99u64, dep_bloom: b2 })
     assert count_recomputed_after_cutoff(qs2.view_of(), 1u64) == 2u64
 }
+
+@derive(Copy)
+pub struct EvidenceNode {
+    pub id: u32,
+    pub dep_a: i32,
+    pub dep_b: i32,
+    pub cost: u64,
+}
+
+@derive(Copy)
+pub struct DagEvalResult {
+    pub total_cost: u64,
+    pub visits: u64,
+}
+
+fn eval_dag_node(nodes: [EvidenceNode], idx: i32, mut state: Vec<u8>, mut memo: Vec<u64>, mut visits: u64, mut saw_cycle: Vec<u8>) -> u64 {
+    if idx < 0i32 || idx.to_u64() >= nodes.len() { return 0u64 }
+    let u: u64 = idx.to_u64()
+    if state[u] == 2u8 { return memo[u] }
+    if state[u] == 1u8 { saw_cycle[0] = 1u8; return 0u64 }
+    state[u] = 1u8
+    visits = visits + 1u64
+    let nd: EvidenceNode = nodes[u]
+    let ca: u64 = eval_dag_node(nodes, nd.dep_a, mut state, mut memo, mut visits, mut saw_cycle)
+    let cb: u64 = eval_dag_node(nodes, nd.dep_b, mut state, mut memo, mut visits, mut saw_cycle)
+    let total: u64 = nd.cost + ca + cb
+    if saw_cycle[0] == 0u8 {
+        memo[u] = total
+        state[u] = 2u8
+    } else {
+        state[u] = 0u8
+    }
+    total
+}
+
+pub fn eval_evidence_dag_memoized(nodes: [EvidenceNode], root: u32) -> DagEvalResult {
+    let n: u64 = nodes.len()
+    let state: Vec<u8> = Vec.with_capacity(n)
+    let memo: Vec<u64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        state.push(0u8)
+        memo.push(0u64)
+    }
+    let saw_cycle: Vec<u8> = Vec.with_capacity(1u64)
+    saw_cycle.push(0u8)
+    let visits: u64 = 0u64
+    let total: u64 = eval_dag_node(nodes, root.to_i32(), mut state, mut memo, mut visits, mut saw_cycle)
+    DagEvalResult { total_cost: total, visits: visits }
+}
+
+pub fn should_shrink_retained_buf(cap: u64, max_retained: u64) -> bool {
+    cap > max_retained
+}
+
+test "compiler_query_memoized_diamond_dag" {
+    // 10-layer diamond DAG: 21 nodes, >1024 naive paths -> memoized walk visits each node once.
+    let dag: Vec<EvidenceNode> = Vec.new()
+    dag.push(EvidenceNode { id: 0u32, dep_a: -1i32, dep_b: -1i32, cost: 1u64 })
+    let lvl: u32 = 0u32
+    while lvl < 10u32 {
+        let prev: i32 = (lvl * 2u32).to_i32()
+        if lvl == 0u32 {
+            dag.push(EvidenceNode { id: 1u32, dep_a: 0i32, dep_b: -1i32, cost: 1u64 })
+            dag.push(EvidenceNode { id: 2u32, dep_a: 0i32, dep_b: -1i32, cost: 1u64 })
+        } else {
+            let a_id: u32 = lvl * 2u32 + 1u32
+            let b_id: u32 = lvl * 2u32 + 2u32
+            dag.push(EvidenceNode { id: a_id, dep_a: prev - 1i32, dep_b: prev, cost: 1u64 })
+            dag.push(EvidenceNode { id: b_id, dep_a: prev - 1i32, dep_b: prev, cost: 1u64 })
+        }
+        lvl = lvl + 1u32
+    }
+    // Node 20 reaches 0..18 and 20 (20 nodes total); >1000 naive paths collapsed by memoization.
+    let r: DagEvalResult = eval_evidence_dag_memoized(dag.view_of(), 20u32)
+    assert r.visits == 20u64 && r.total_cost > 1000u64
+    // Connect root node 21 to both 19 and 20 -> visits all 22 nodes exactly once.
+    dag.push(EvidenceNode { id: 21u32, dep_a: 19i32, dep_b: 20i32, cost: 1u64 })
+    let r2: DagEvalResult = eval_evidence_dag_memoized(dag.view_of(), 21u32)
+    assert r2.visits == 22u64
+    assert should_shrink_retained_buf(131072u64, 65536u64)
+    assert !should_shrink_retained_buf(65536u64, 65536u64)
+    // Cycle safety check: 2-node mutual cycle terminates in 2 visits.
+    let cyc: Vec<EvidenceNode> = Vec.new()
+    cyc.push(EvidenceNode { id: 0u32, dep_a: 1i32, dep_b: -1i32, cost: 5u64 })
+    cyc.push(EvidenceNode { id: 1u32, dep_a: 0i32, dep_b: -1i32, cost: 7u64 })
+    let rc: DagEvalResult = eval_evidence_dag_memoized(cyc.view_of(), 0u64.to_u32())
+    assert rc.visits == 2u64 && rc.total_cost == 12u64
+}

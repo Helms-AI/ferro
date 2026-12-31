@@ -4,21 +4,22 @@ namespace compiler.llvm;
 pub const TARGET_ARM64_MACOS: u8 = 0u8
 pub const TARGET_X64_LINUX: u8 = 1u8
 pub const TARGET_WASM32: u8 = 2u8
+pub const TARGET_ANDROID_ARM64: u8 = 3u8
+pub const TARGET_X64_WIN: u8 = 4u8
 
 pub const ATTR_NOUNWIND: u32 = 1u32
 pub const ATTR_READONLY: u32 = 2u32
 pub const ATTR_WILLRETURN: u32 = 4u32
 pub const ATTR_ALWAYSINLINE: u32 = 8u32
 pub const ATTR_NOALIAS: u32 = 16u32
+pub const ATTR_OPTSIZE: u32 = 32u32
+pub const ATTR_MINSIZE: u32 = 64u32
 
 @derive(Copy)
 pub struct TargetSpec { pub target: u8, pub ptr_bits: u8, pub uses_fastcc: bool, pub supports_simd128: bool }
 
 pub fn target_spec(target: u8) -> TargetSpec {
-    if target == TARGET_ARM64_MACOS {
-        return TargetSpec { target: target, ptr_bits: 64u8, uses_fastcc: true, supports_simd128: true }
-    }
-    if target == TARGET_X64_LINUX {
+    if target == TARGET_ARM64_MACOS || target == TARGET_X64_LINUX || target == TARGET_ANDROID_ARM64 || target == TARGET_X64_WIN {
         return TargetSpec { target: target, ptr_bits: 64u8, uses_fastcc: true, supports_simd128: true }
     }
     TargetSpec { target: TARGET_WASM32, ptr_bits: 32u8, uses_fastcc: false, supports_simd128: true }
@@ -31,11 +32,44 @@ pub fn pure_fn_attrs(is_leaf: bool, is_small: bool) -> u32 {
     m
 }
 
+pub fn oz_buffer_helper_attrs() -> u32 {
+    ATTR_NOUNWIND | ATTR_OPTSIZE | ATTR_MINSIZE
+}
+
+pub fn is_darwin_target(target: u8) -> bool {
+    target == TARGET_ARM64_MACOS
+}
+
+pub fn supports_objc_unwind(target: u8) -> bool {
+    is_darwin_target(target)
+}
+
+pub fn scalar_shift_mask(bit_width: u8) -> u64 {
+    if bit_width == 8u8 || bit_width == 16u8 || bit_width == 32u8 || bit_width == 64u8 {
+        return (bit_width - 1u8).to_u64()
+    }
+    0u64
+}
+
+pub fn const_rodata_handle_cap() -> u64 {
+    0u64
+}
+
 test "compiler_llvm_target_and_attrs" {
     let arm: TargetSpec = target_spec(TARGET_ARM64_MACOS)
     let wasm: TargetSpec = target_spec(TARGET_WASM32)
+    let andr: TargetSpec = target_spec(TARGET_ANDROID_ARM64)
+    let win: TargetSpec = target_spec(TARGET_X64_WIN)
     assert arm.ptr_bits == 64u8 && arm.uses_fastcc
     assert wasm.ptr_bits == 32u8 && !wasm.uses_fastcc && wasm.supports_simd128
+    assert andr.ptr_bits == 64u8 && andr.uses_fastcc && andr.supports_simd128
+    assert win.ptr_bits == 64u8 && win.uses_fastcc
     let a: u32 = pure_fn_attrs(true, true)
     assert (a & ATTR_NOUNWIND) != 0u32 && (a & ATTR_READONLY) != 0u32 && (a & ATTR_ALWAYSINLINE) != 0u32
+    let oz: u32 = oz_buffer_helper_attrs()
+    assert (oz & ATTR_NOUNWIND) != 0u32 && (oz & ATTR_OPTSIZE) != 0u32 && (oz & ATTR_MINSIZE) != 0u32
+    assert is_darwin_target(TARGET_ARM64_MACOS) && supports_objc_unwind(TARGET_ARM64_MACOS)
+    assert !supports_objc_unwind(TARGET_X64_LINUX) && !supports_objc_unwind(TARGET_ANDROID_ARM64) && !supports_objc_unwind(TARGET_WASM32)
+    assert scalar_shift_mask(8u8) == 7u64 && scalar_shift_mask(32u8) == 31u64 && scalar_shift_mask(64u8) == 63u64 && scalar_shift_mask(7u8) == 0u64
+    assert const_rodata_handle_cap() == 0u64
 }

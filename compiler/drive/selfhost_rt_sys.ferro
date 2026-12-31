@@ -4,7 +4,8 @@ namespace compiler.selfhost;
 
 pub fn emit_llvm_sys_runtime(mut out: str, target_id: u8) {
     let is_mac: bool = target_id == TGT_MACOS_ARM64
-    let err_fn: str = if is_mac { "@__error()" } else { "@__errno_location()" }
+    let is_android: bool = target_id == TGT_ANDROID_ARM64
+    let err_fn: str = if is_mac { "@__error()" } else if is_android { "@__errno()" } else { "@__errno_location()" }
     let nb_on: str = if is_mac { "4" } else { "2048" }
     let nb_off: str = if is_mac { "-5" } else { "-2049" }
     let sol_sock: str = if is_mac { "65535" } else { "1" }
@@ -24,7 +25,9 @@ pub fn emit_llvm_sys_runtime(mut out: str, target_id: u8) {
         } else {
             out.push("%EpollEv = type { i32, i32, i64 }\n")
         }
-        out.push("%PollEv = type { i64, i1, i1 }\n%TimerEntry = type { i64, i64, i8 }\n%TimerHeap = type { ptr, i64, i64 }\n\ndeclare ptr @__errno_location()\ndeclare i16 @llvm.bswap.i16(i16)\n")
+        out.push("%PollEv = type { i64, i1, i1 }\n%TimerEntry = type { i64, i64, i8 }\n%TimerHeap = type { ptr, i64, i64 }\n\n")
+        if is_android { out.push("declare ptr @__errno()\n") } else { out.push("declare ptr @__errno_location()\n") }
+        out.push("declare i16 @llvm.bswap.i16(i16)\n")
     }
     out.push("declare i32 @socket(i32, i32, i32)\ndeclare i32 @setsockopt(i32, i32, i32, ptr, i32)\ndeclare i32 @getsockopt(i32, i32, i32, ptr, ptr)\ndeclare i32 @bind(i32, ptr, i32)\ndeclare i32 @listen(i32, i32)\ndeclare i32 @getsockname(i32, ptr, ptr)\ndeclare i32 @accept(i32, ptr, ptr)\ndeclare i32 @connect(i32, ptr, i32)\ndeclare i64 @send(i32, ptr, i64, i32)\ndeclare i64 @recv(i32, ptr, i64, i32)\ndeclare i32 @close(i32)\ndeclare i32 @fcntl(i32, i32, ...)\n")
     if is_mac {
@@ -38,7 +41,9 @@ pub fn emit_llvm_sys_runtime(mut out: str, target_id: u8) {
     if is_mac {
         out.push("define internal void @sh_set_io_errno() nounwind {\n  %ep = call ptr @__error()\n  %e = load i32, ptr %ep, align 4\n  store i1 true, ptr @__sh_err_flag, align 1\n  store i32 9001, ptr @__sh_err_tag, align 4\n  store i32 %e, ptr @__sh_err_buf, align 4\n  ret void\n}\n\n")
     } else {
-        out.push("define internal i32 @sh_norm_errno(i32 %e) nounwind {\n%c1 = icmp eq i32 %e, 11\n%r1 = select i1 %c1, i32 35, i32 %e\n%c2 = icmp eq i32 %r1, 110\n%r2 = select i1 %c2, i32 60, i32 %r1\n%c3 = icmp eq i32 %r2, 111\n%r3 = select i1 %c3, i32 61, i32 %r2\n%c4 = icmp eq i32 %r3, 104\n%r4 = select i1 %c4, i32 54, i32 %r3\n%c5 = icmp eq i32 %r4, 98\n%r5 = select i1 %c5, i32 48, i32 %r4\nret i32 %r5\n}\ndefine internal void @sh_set_io_errno() nounwind {\n%ep = call ptr @__errno_location()\n%e0 = load i32, ptr %ep, align 4\n%e = call i32 @sh_norm_errno(i32 %e0)\nstore i1 true, ptr @__sh_err_flag, align 1\nstore i32 9001, ptr @__sh_err_tag, align 4\nstore i32 %e, ptr @__sh_err_buf, align 4\nret void\n}\n\n")
+        out.push("define internal i32 @sh_norm_errno(i32 %e) nounwind {\n%c1 = icmp eq i32 %e, 11\n%r1 = select i1 %c1, i32 35, i32 %e\n%c2 = icmp eq i32 %r1, 110\n%r2 = select i1 %c2, i32 60, i32 %r1\n%c3 = icmp eq i32 %r2, 111\n%r3 = select i1 %c3, i32 61, i32 %r2\n%c4 = icmp eq i32 %r3, 104\n%r4 = select i1 %c4, i32 54, i32 %r3\n%c5 = icmp eq i32 %r4, 98\n%r5 = select i1 %c5, i32 48, i32 %r4\nret i32 %r5\n}\ndefine internal void @sh_set_io_errno() nounwind {\n%ep = call ptr ")
+        out.push(err_fn)
+        out.push("\n%e0 = load i32, ptr %ep, align 4\n%e = call i32 @sh_norm_errno(i32 %e0)\nstore i1 true, ptr @__sh_err_flag, align 1\nstore i32 9001, ptr @__sh_err_tag, align 4\nstore i32 %e, ptr @__sh_err_buf, align 4\nret void\n}\n\n")
     }
 
     // Shared POSIX sockets parameterized by target ABI constants

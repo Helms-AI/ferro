@@ -6,6 +6,7 @@ pub const TGT_LINUX_X64: u8 = 1u8
 pub const TGT_LINUX_ARM64: u8 = 2u8
 pub const TGT_WASM32: u8 = 3u8
 pub const TGT_WIN_X64: u8 = 4u8
+pub const TGT_ANDROID_ARM64: u8 = 5u8
 
 pub const TY_VOID: u32 = 0u32
 pub const TY_U64: u32 = 1u32
@@ -2630,19 +2631,21 @@ pub fn collect_all_decls(mut c: Compiler) {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
             let title_t: LexTok = bump_tok(mut c)
-            c.tests.push(TestInfo { idx: test_idx, title_s: title_t.start, title_e: title_t.end })
             let bpos: u64 = c.pos
             skip_balanced_braces(mut c)
             let bend: u64 = c.pos
-            c.ast_decls.push(AstDecl {
-                kind: DK_TEST,
-                fn_idx: test_idx,
-                ns_s: ns_s,
-                ns_e: ns_e,
-                body_pos: bpos,
-                body_end: bend,
-                root_node: 0u32,
-            })
+            if !is_dep_byte_off(c.src_files, title_t.start) {
+                c.tests.push(TestInfo { idx: test_idx, title_s: title_t.start, title_e: title_t.end })
+                c.ast_decls.push(AstDecl {
+                    kind: DK_TEST,
+                    fn_idx: test_idx,
+                    ns_s: ns_s,
+                    ns_e: ns_e,
+                    body_pos: bpos,
+                    body_end: bend,
+                    root_node: 0u32,
+                })
+            }
             test_idx = test_idx + 1u32
         } else if k == TK_ENUM {
             c.item_count = c.item_count + 1u64

@@ -9,6 +9,7 @@ pub fn target_canonical_name(target_id: u8) -> str {
     if target_id == TGT_LINUX_ARM64 { return "linux-aarch64" }
     if target_id == TGT_WASM32 { return "wasm32" }
     if target_id == TGT_WIN_X64 { return "windows-x86_64" }
+    if target_id == TGT_ANDROID_ARM64 { return "android-arm64" }
     "macos-arm64"
 }
 
