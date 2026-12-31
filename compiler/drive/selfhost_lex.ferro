@@ -894,7 +894,7 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
                     }
                 }
                 if pdir.len() > 0u64 && std.sys.Fs.is_dir(pdir) {
-                    let npdir: str = norm_path_simple(pdir)
+                    let npdir: str = norm_path_simple(abs_path_from_cwd(pdir))
                     let already: bool = false
                     let si: u64 = 0u64
                     while si < seen_dirs.len() {
@@ -967,7 +967,7 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
         let sdir: str = extract_manifest_field_str(ptxt, "src")
         let src_path: str = if sdir.len() > 0u64 { path_join(target, sdir) } else { target }
         let seen_dirs: Vec<str> = Vec.new()
-        seen_dirs.push(norm_path_simple(target))
+        seen_dirs.push(norm_path_simple(abs_path_from_cwd(target)))
         let dep_cnt: u64 = load_package_deps_into(mut out, mut files, target, ptxt, "", mut cap_scopes, true, mut seen_dirs, mut pkg_err)
         if pkg_err.len() > 0u64 { return dep_cnt }
         let s0: u32 = out.len().to_u32()
@@ -990,7 +990,7 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
         if pkg_scope.len() == 0u64 {
             let si: u64 = 0u64
             while si < mdirs.len() {
-                seen_dirs.push(norm_path_simple(mdirs[si]))
+                seen_dirs.push(norm_path_simple(abs_path_from_cwd(mdirs[si])))
                 si = si + 1u64
             }
         }
@@ -1010,7 +1010,7 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
                 }
                 matched = true
                 if pkg_scope.len() > 0u64 {
-                    seen_dirs.push(norm_path_simple(mp))
+                    seen_dirs.push(norm_path_simple(abs_path_from_cwd(mp)))
                 }
                 let sdir: str = extract_manifest_field_str(ptxt, "src")
                 let src_path: str = if sdir.len() > 0u64 { path_join(mp, sdir) } else { mp }
