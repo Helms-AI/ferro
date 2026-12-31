@@ -215,9 +215,9 @@ test "c22_04_path_ferro_override_and_workspace_globs" {
 
     // .Ferro official source via FERRO_PKG_OFFICIAL_REPO records canonical Helms-AI/ferro URL in lock.
     assert std.sys.Fs.write_str("${root}/official/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
-    assert std.sys.Fs.write_str("${root}/official/pkg/helper/package.ferro", "Package { name: \"helper\", version: \"0.5.1\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/official/pkg/helper/package.ferro", "Package { name: \"helper\", version: \"0.5.2\", caps: [] }\n")
     assert std.sys.Fs.write_str("${root}/official/pkg/helper/lib.ferro", "namespace helper;\npub fn hi() -> u64 { 99u64 }\n")
-    assert std.sys.Process.exec_sh("git -C '${root}/official' init -q && git -C '${root}/official' config user.email t@t && git -C '${root}/official' config user.name t && git -C '${root}/official' add -A && git -C '${root}/official' commit -q -m init && git -C '${root}/official' tag v0.5.1") == 0i32
+    assert std.sys.Process.exec_sh("git -C '${root}/official' init -q && git -C '${root}/official' config user.email t@t && git -C '${root}/official' config user.name t && git -C '${root}/official' add -A && git -C '${root}/official' commit -q -m init && git -C '${root}/official' tag v0.5.2") == 0i32
     assert std.sys.Fs.write_str("${root}/off_app/package.ferro", "Package { name: \"off_app\", deps: [Dep { name: \"helper\", source: .Ferro }] }\n")
     assert std.sys.Process.exec_sh("cd '${root}/off_app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 FERRO_PKG_OFFICIAL_REPO='file://${root}/official' '${bin}' pkg lock >/dev/null 2>&1") == 0i32
     let off_lk: str = std.sys.Fs.read_str("${root}/off_app/package.lock")
