@@ -99,7 +99,7 @@ th, td { padding: 16px 20px 16px 0; border-bottom: 1px solid color-mix(in oklab,
 thead th { font-weight: 600; }
 td:last-child, th:last-child { padding-right: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-.install { display: grid; align-items: center; min-height: 100svh; overflow: clip; isolation: isolate; }
+.install { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; min-height: 100svh; overflow: clip; isolation: isolate; }
 .ladle { position: absolute; left: 0; bottom: 0; z-index: -1; width: min(100%, 177.78svh); height: auto; mask: linear-gradient(to bottom, transparent, #000 12%), linear-gradient(to left, transparent, #000 20%); mask-composite: intersect; transform: translateX(calc((1 - var(--progress, 1)) * -4%)); }
 .get { display: grid; gap: 20px; width: min(42vw, 660px); margin-left: auto; }
 .line { position: relative; }
@@ -119,7 +119,7 @@ footer p { display: flex; align-items: center; min-height: 44px; }
   #again { order: 2; }
   .install { min-height: 0; padding-bottom: 0; }
   .get { width: auto; margin: 0; }
-  .ladle { position: relative; order: 1; width: 150vw; margin: 32px 0 0 calc(var(--inset) * -1); }
+  .ladle { position: relative; order: 1; width: 150vw; max-width: none; margin: 32px 0 0 calc(var(--inset) * -1); }
 }
 @media (max-width: 900px) {
   .program, .targets, .agents, .mistake, .mistakes { grid-template-columns: minmax(0, 1fr); }
