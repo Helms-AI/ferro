@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="application-name" content="Ferro" />
+    <title>Ferro: the language that builds itself</title>
+    <meta name="description" content="Ferro is a small compiled language with no garbage collector. Its compiler is written in Ferro and builds itself in under two seconds." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body data-theme="dark">
+    <a class="skip" href="#main">Skip to content</a>
+    <main id="main">
+      <section class="hero" id="top">
+        <picture id="plate"><source media="(max-aspect-ratio: 1/1)" srcset="/images/plate-tall.avif" type="image/avif" /><img src="/images/plate.avif" alt="A dark steel plate with round channels milled into it. Hot metal runs around the channels." width="1664" height="936" /></picture>
+        <canvas id="heat" aria-hidden="true"></canvas>
+        <header class="bar">
+          <a class="name" href="#main"><svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M10 6H57L51 20H25V58H10Z"/><path fill="var(--color-accent)" d="M28 27H49L43 41H28Z"/></svg>Ferro</a>
+          <nav aria-label="Site"><a href="#mistakes">Language</a><a href="#stages">Compiler</a><a href="docs/">Docs</a><a href="https://github.com/Helms-AI/ferro">Source</a></nav>
+        </header>
+        <div class="opening">
+          <h1>The language that builds itself</h1>
+          <p class="lead">Small, compiled, and free of garbage collection.</p>
+          <p><a class="button" href="#install">Install</a></p>
+        </div>
+        <button id="pause" type="button" hidden>Pause heat</button>
+      </section>
+
+      <section class="program">
+        <div class="words">
+          <h2>That heat is a Ferro program</h2>
+          <p>This function is all of it. It runs in your browser as WebAssembly, and works out the plate ten times for each frame.</p>
+          <dl><div><dt>Size of the module</dt><dd>375 bytes</dd></div><div><dt>One step on your device</dt><dd id="time">Not measured</dd></div></dl>
+          <p><a href="docs/webassembly/">Run your own in a browser</a></p>
+        </div>
+        <pre tabindex="0"><code data-ferro>namespace heat;
+
+/// Heat moves from each cell to its four neighbors.
+/// `plate` says how well each cell conducts it.
+pub fn step(
+    now: [f64],
+    plate: [f64],
+    mut next: [f64],
+    width: u64,
+    height: u64,
+) {
+    let y: u64 = 1u64
+    while y + 1u64 &lt; height {
+        let x: u64 = 1u64
+        while x + 1u64 &lt; width {
+            let i: u64 = y * width + x
+            let beside: f64 = now[i - 1u64] + now[i + 1u64]
+            let above: f64 = now[i - width] + now[i + width]
+            let flow: f64 = beside + above - 4.0 * now[i]
+            next[i] = (now[i] + plate[i] * flow) * 0.9997
+            x += 1u64
+        }
+        y += 1u64
+    }
+}</code></pre>
+      </section>
+
+      <section class="mistakes" id="mistakes" data-theme="light">
+        <div class="words">
+          <h2>It stops you before the program does</h2>
+          <p>Each of these looks fine at a glance. Ferro refuses to build all four.</p>
+        </div>
+        <div data-mistakes>
+          <div class="views" role="radiogroup" aria-label="Mistakes"><label><input type="radio" name="mistake" value="case" checked /><span>A forgotten case</span></label><label><input type="radio" name="mistake" value="moved" /><span>A value used twice</span></label><label><input type="radio" name="mistake" value="fail" /><span>A hidden failure</span></label><label><input type="radio" name="mistake" value="need" /><span>A hidden need</span></label></div>
+          <div class="mistake" data-mistake="case"><pre tabindex="0"><code data-ferro>enum State { Cold, Warm, Molten }
+
+fn color(s: State) -&gt; str {
+    match s {
+        State.Cold =&gt; "grey",
+        State.Warm =&gt; "red",
+    }
+}</code></pre><div class="answer"><p class="said"><code>error: non-exhaustive match</code></p><p>Molten has no color. Add a state, and the compiler shows every place that must answer for it.</p></div></div><div class="mistake" data-mistake="moved"><pre tabindex="0"><code data-ferro>fn melt(move bar: Ingot) -&gt; u64 { bar.grams }
+
+let first: u64 = melt(move bar)
+let second: u64 = melt(move bar)</code></pre><div class="answer"><p class="said"><code>error: use of moved local</code></p><p>The ingot is already melted. Each value has one owner, so nothing is freed twice or used after it is gone.</p></div></div><div class="mistake" data-mistake="fail"><pre tabindex="0"><code data-ferro>struct TooCold { celsius: u64 }
+
+fn pour() -&gt; u64 {
+    fail TooCold { celsius: 20u64 }
+}</code></pre><div class="answer"><p class="said"><code>error: unhandled fail</code></p><p>The signature must say <code>fails { TooCold }</code>. Then every caller knows, and must answer.</p></div></div><div class="mistake" data-mistake="need"><pre tabindex="0"><code data-ferro>service Clock { fn now() -&gt; u64 }
+
+fn is_late(due: u64) -&gt; bool {
+    Clock.now() &gt; due
+}</code></pre><div class="answer"><p class="said"><code>error: missing capability</code></p><p>The signature must say <code>needs { Clock }</code>. In a test, you can hand it a clock that stands still.</p></div></div>
+        </div>
+      </section>
+
+      <section class="stages" id="stages" data-scene>
+        <div class="words">
+          <h2>Build it with itself, and nothing changes</h2>
+          <p>Ferro's compiler is a Ferro program. We built it, used the result to build it again, and did that once more. Each time it wrote the same code, byte for byte.</p>
+        </div>
+        <picture><source media="(max-aspect-ratio: 1/1)" srcset="/images/blocks-tall.avif" type="image/avif" /><img src="/images/blocks.avif" alt="Three identical steel blocks. The last one still glows." width="1664" height="936" loading="lazy" /></picture>
+        <ol>
+          <li><b>Stage 1</b><span>Built by the release in 2.4 s</span><code>9ddc751bd29f</code></li>
+          <li><b>Stage 2</b><span>Built by stage 1 in 1.7 s</span><code>9ddc751bd29f</code></li>
+          <li><b>Stage 3</b><span>Built by stage 2 in 1.7 s</span><code>9ddc751bd29f</code></li>
+        </ol>
+        <p class="proof">Measured with version 0.5.2 on an Apple silicon Mac. <a href="docs/bootstrap/">Try it yourself</a></p>
+      </section>
+
+      <section class="render" data-scene>
+        <img src="/images/helios.avif" alt="Glass, chrome and gold balls on a marble floor at sunset, drawn by a ray tracer." width="1600" height="1000" loading="lazy" />
+        <div class="words">
+          <h2>Drawn by 1,314 lines of Ferro</h2>
+          <p>This picture is the program's own output. It follows light through glass and off metal on every core, and took 3.1 seconds on our Mac.</p>
+          <p><a href="docs/ray-tracer/">Draw it yourself</a></p>
+        </div>
+      </section>
+
+      <section class="targets" data-theme="light">
+        <div class="words">
+          <h2>One source, six systems</h2>
+          <p>One small program, built on a Mac. WebAssembly is for functions that do not print or open files. For other systems you get an object file to finish with that system's linker.</p>
+        </div>
+        <div class="table" tabindex="0" role="region" aria-label="Targets"><table>
+          <thead><tr><th scope="col">Target</th><th scope="col">Result</th><th scope="col">Build time</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>macos-arm64</code></th><td>Program</td><td>46 ms</td></tr>
+            <tr><th scope="row"><code>linux-x86_64</code></th><td>Object file</td><td>33 ms</td></tr>
+            <tr><th scope="row"><code>linux-aarch64</code></th><td>Object file</td><td>25 ms</td></tr>
+            <tr><th scope="row"><code>windows-x86_64</code></th><td>Object file</td><td>29 ms</td></tr>
+            <tr><th scope="row"><code>android-arm64</code></th><td>Object file</td><td>24 ms</td></tr>
+            <tr><th scope="row"><code>wasm32</code></th><td>Object file</td><td>28 ms</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section class="agents" data-theme="light">
+        <div class="words">
+          <h2>Answers a machine can read</h2>
+          <p>Ask for JSON, and a coding agent gets the file, the line and the reason. It can fix the mistake and ask again.</p>
+          <p><a href="docs/agents/">Set up your agent</a></p>
+        </div>
+        <pre tabindex="0"><code>$ ferro check --json missing.ferro
+{
+  "schema_version": 1,
+  "ok": false,
+  "diagnostics": [{
+    "file": "missing.ferro",
+    "line": 3,
+    "col": 29,
+    "message": "non-exhaustive match: `match`"
+  }]
+}</code></pre>
+      </section>
+
+      <section class="install" id="install" data-scene>
+        <picture><source media="(max-aspect-ratio: 1/1)" srcset="/images/pour-tall.avif" type="image/avif" /><img src="/images/pour.avif" alt="Molten steel pours into a mould." width="1616" height="909" loading="lazy" /></picture>
+        <div class="get" data-install>
+          <h2>Pour your first one</h2>
+          <div class="views" role="radiogroup" aria-label="Your system">
+            <label><input type="radio" name="system" value="macos" checked /><span>macOS</span></label>
+            <label><input type="radio" name="system" value="linux" /><span>Linux</span></label>
+            <label><input type="radio" name="system" value="windows" /><span>Windows</span></label>
+          </div>
+          <div class="line" data-system="macos"><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-macos-arm64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
+          <div class="line" data-system="linux" hidden><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
+          <p class="line" data-system="windows" hidden>There is no Windows compiler to download yet. On macOS or Linux, Ferro makes object files for Windows.</p>
+          <p class="needs"><span data-system="macos">For Macs with Apple silicon. Needs <code>clang</code>.</span><span data-system="linux" hidden>For x86-64. Needs <code>clang</code>.</span> <a href="docs/install/">All the ways to install</a></p>
+          <p class="next"><a class="button" href="docs/first-program/">Write a program</a><a href="docs/limits/">Know the limits first</a></p>
+        </div>
+      </section>
+    </main>
+    <footer><p>Ferro is made by Helms AI.</p><nav aria-label="More"><a href="docs/">Docs</a><a href="docs/commands/">Commands</a><a href="docs/library/">Library</a><a href="https://github.com/Helms-AI/ferro/releases">Releases</a><a href="https://github.com/Helms-AI/ferro/issues">Problems</a></nav></footer>
+  </body>
+</html>

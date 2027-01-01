@@ -1,0 +1,43 @@
+[
+  {
+    "title": "Start",
+    "pages": [
+      "install",
+      "first-program",
+      "ray-tracer",
+      "limits"
+    ]
+  },
+  {
+    "title": "Language",
+    "pages": [
+      "values",
+      "choices",
+      "functions",
+      "generics",
+      "ownership",
+      "errors",
+      "services",
+      "tasks"
+    ]
+  },
+  {
+    "title": "Tools",
+    "pages": [
+      "check",
+      "test",
+      "targets",
+      "webassembly",
+      "packages",
+      "agents"
+    ]
+  },
+  {
+    "title": "Look up",
+    "pages": [
+      "commands",
+      "library",
+      "bootstrap"
+    ]
+  }
+]
