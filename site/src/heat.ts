@@ -11,8 +11,9 @@ const STEPS_PER_FRAME = 10;
 interface Channel { readonly radius: number; readonly turns: number }
 
 /** The milled rings, as parts of the picture's width, with the way the metal runs around each. */
-const WIDE = { x: 0.637, y: 0.495, channels: [{ radius: 0.137, turns: 1 }, { radius: 0.193, turns: -1 }, { radius: 0.253, turns: 1 }] } as const;
-const TALL = { x: 0.496, y: 0.611, channels: [{ radius: 0.179, turns: 1 }, { radius: 0.295, turns: -1 }, { radius: 0.397, turns: 1 }] } as const;
+const MOULD = { x: 0.496, y: 0.611, channels: [{ radius: 0.179, turns: 1 }, { radius: 0.295, turns: -1 }, { radius: 0.397, turns: 1 }] } as const;
+/** Which part of the upright picture the square shows, as in `object-position`. */
+const SHOWN = 0.75;
 /** Where the page keeps the record that describes the `next` list. */
 const LIST = 1024;
 const CELLS = 65536;
@@ -34,12 +35,11 @@ function colorTable(): Uint8ClampedArray {
   return table;
 }
 
-/** Runs `ferro/heat.ferro` on the plate in the picture. The dark channels carry it, and the solid metal around them holds it back. `signal` stops it. */
-export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageElement, reading: HTMLElement | null, pause: HTMLButtonElement | null, signal: AbortSignal): Promise<void> {
+/** Runs `ferro/heat.ferro` on the plate in the picture. The dark channels carry it, and the solid metal around them holds it back. */
+export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageElement, reading: HTMLElement | null, pause: HTMLButtonElement | null): Promise<void> {
   const pen = canvas.getContext('2d');
   if (!pen) return;
   await picture.decode();
-  if (signal.aborted) return;
   const scale = LONG_SIDE / Math.max(picture.naturalWidth, picture.naturalHeight);
   const width = Math.round(picture.naturalWidth * scale), height = Math.round(picture.naturalHeight * scale), cells = width * height;
   canvas.width = width;
@@ -47,7 +47,6 @@ export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageEle
 
   const memory = new WebAssembly.Memory({ initial: Math.ceil((CELLS + cells * 24) / 65536) });
   const { instance } = await WebAssembly.instantiateStreaming(fetch(`${import.meta.env.BASE_URL}wasm/heat.wasm`), { env: { __linear_memory: memory } });
-  if (signal.aborted) return;
   const { step } = instance.exports as HeatExports;
   const metalAt = CELLS, starts = [CELLS + cells * 8, CELLS + cells * 16] as const;
   const metal = new Float64Array(memory.buffer, metalAt, cells);
@@ -65,10 +64,6 @@ export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageEle
 
   const colors = colorTable();
   const frame = pen.createImageData(width, height);
-  const upright = height > width;
-  const mould = upright ? TALL : WIDE;
-  /** The plain part of the plate, under the words, stays cold. */
-  const underWords = (x: number, y: number): boolean => upright ? y < height * 0.3 : x < width * 0.36;
   let hot = 0, pointer: { x: number; y: number } | null = null, visible = true, running = false, paused = false, spent = 0, frames = 0;
 
   const warm = (x: number, y: number, radius: number, onlyChannels: boolean): void => {
@@ -97,11 +92,11 @@ export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageEle
     pen.putImageData(frame, 0, 0);
   };
   const pour = (time: number): void => {
-    for (const { radius, turns } of mould.channels) {
+    for (const { radius, turns } of MOULD.channels) {
       const angle = turns * time / (radius * 9000) + radius * 20;
-      warm(width * (mould.x + Math.cos(angle) * radius), height * mould.y + Math.sin(angle) * width * radius, 4, true);
+      warm(width * (MOULD.x + Math.cos(angle) * radius), height * MOULD.y + Math.sin(angle) * width * radius, 4, true);
     }
-    if (pointer && !underWords(pointer.x, pointer.y)) warm(pointer.x, pointer.y, 4, false);
+    if (pointer) warm(pointer.x, pointer.y, 4, false);
   };
   const measured = (): void => {
     const before = performance.now();
@@ -113,7 +108,7 @@ export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageEle
     spent = 0;
   };
   const tick = (time: number): void => {
-    if (signal.aborted || !visible || paused || reducedMotion.matches || document.hidden) { running = false; return; }
+    if (!visible || paused || reducedMotion.matches || document.hidden) { running = false; return; }
     pour(time);
     measured();
     draw();
@@ -131,24 +126,23 @@ export async function startHeat(canvas: HTMLCanvasElement, picture: HTMLImageEle
     paused = !paused;
     pause.textContent = paused ? 'Play heat' : 'Pause heat';
     run();
-  }, { signal });
+  });
   if (pause) pause.textContent = 'Pause heat';
-  reducedMotion.addEventListener('change', showPause, { signal });
+  reducedMotion.addEventListener('change', showPause);
   showPause();
 
-  const stage = canvas.closest('section') ?? canvas;
+  const stage = canvas.parentElement ?? canvas;
   stage.addEventListener('pointermove', event => {
     const box = canvas.getBoundingClientRect();
     const cover = Math.max(box.width / width, box.height / height);
     pointer = {
       x: width / 2 + ((event as PointerEvent).clientX - box.left - box.width / 2) / cover,
-      y: height / 2 + ((event as PointerEvent).clientY - box.top - box.height / 2) / cover,
+      y: ((event as PointerEvent).clientY - box.top - (box.height - height * cover) * SHOWN) / cover,
     };
-  }, { passive: true, signal });
-  stage.addEventListener('pointerleave', () => { pointer = null; }, { signal });
+  }, { passive: true });
+  stage.addEventListener('pointerleave', () => { pointer = null; });
   const watcher = new IntersectionObserver(entries => { visible = entries.some(entry => entry.isIntersecting); if (visible) run(); });
   watcher.observe(canvas);
-  signal.addEventListener('abort', () => watcher.disconnect());
-  document.addEventListener('visibilitychange', run, { signal });
-  reducedMotion.addEventListener('change', run, { signal });
+  document.addEventListener('visibilitychange', run);
+  reducedMotion.addEventListener('change', run);
 }
