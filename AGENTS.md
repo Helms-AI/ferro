@@ -6,6 +6,12 @@
 - **Single-responsibility repositories:** Every Ferro framework, extension, and application (`ferro-plugger`, `ferro-ui`, `ferro-harness-detection`, `ferro-acp`, `ferro-desktop`, `ferro-capture`, `FerroDisk`, etc.) MUST live in its own segregated repository and interact only through versioned contracts (`@ferro/*@1`), lockfiles (`plugger.lock`), or released binaries.
 - **Read-only reference oracles:** Never mutate frozen upstream oracles such as `blood/` inside `Helms-AI/ferro`.
 
+# Blood Parity First (Read-Only Oracle)
+
+- **Check Blood before designing any Ferro core feature:** Before designing, specifying, or implementing any language syntax, compiler pass, stdlib API, manifest (`package.ferro` / `workspace.ferro`), lockfile (`package.lock`), package/dependency workflow (`ferro pkg`), capability/grant model, CLI verb, diagnostic, or toolchain feature in `Helms-AI/ferro` or core libraries, agents MUST inspect the read-only Blood oracle (`../blood`, `FERRO_BLOOD_REPO`, or `Helms-AI/blood`: `docs/guide/`, `skills/blood/`, `std/`, `compiler/`, `pkg/`).
+- **Follow Blood's proven design verbatim:** Never invent a parallel syntax, manifest schema, lockfile format, CLI verb, or package model when Blood already has one (e.g., `Package { name, deps, test_deps, grants, caps }`, `Workspace { members }`, `.Git { url, tag | branch | rev, path? }`, dotted package names like `sql.sqlite` / `web.connectors.oauth`, `package.lock`, `flock`-guarded bare blobless mirrors, monorepo sibling resolution, and root `Grant` capability checks).
+- **Clean-room pure-Ferro & read-only oracle:** Implement clean-room in pure Ferro (0 `.blood` files in Ferro repos) and never mutate the Blood oracle. Preserve Ferro's Mach-O binary-size and 0-byte 3-stage self-hosting invariants; any intentional divergence from Blood (such as split-binary fetchers for compiler size or zero-vtable SPI contracts) MUST be justified explicitly in the PR/ADR.
+
 # Cross-Repo Collaboration: Session-Per-Repo Handoff Protocol
 
 - **Never edit across repository boundaries:** An AI harness working inside Repo A MUST NOT directly edit, commit, or push files in Repo B (for example, do not patch `Helms-AI/ferro` directly from a `ferro-ui` or `ferro-desktop` session).
@@ -15,12 +21,42 @@
   3. **Stop boundary** (what stays in Repo B vs. what Repo A consumes).
 - **Consume versioned outputs only:** Repo A integrates Repo B's change only after Repo B's session completes, passes its own CI/tests, and publishes a commit/release.
 
+# Ferro CLI Domains, Public/Org Separation & Zero Random Scripts
+
+- **5-Domain CLI Ownership Matrix (zero overlap):** Route every command strictly to its single owning CLI:
+  1. **`ferro`** (`Helms-AI/ferro`, Public Ferro OSS) — Language compiler, stdlib, multi-target codegen, test runner, `fmt`, and compiler ratchets (`check`, `test`, `build`, `run`, `new`, `fmt`, `ratchet`, `real-app-ratchet`). Never add repo, CI, or UI scripts to compiler core.
+  2. **`ferro-architect`** (`Helms-AI/ferro-plugger`, Public Ferro OSS) — Universal architecture, plugger contracts, scaffolding, and Atomic UI audit CLI + MCP (`audit-atomic`, `scaffold-component`, `audit-ui`, `governance`, `verify`, `tck`, `matrix`).
+  3. **`ferro-kit`** (`Helms-AI/ferro-kit`, Public Ferro OSS) — Generic OSS Ferro developer hygiene, dependency fetching (`deps-fetch`), `semver-check`, `pure-ferro-check`, and cross-OS app packaging (`bundle-macos`, `package-dmg`, `package-linux`).
+  4. **Single-product app CLIs** (`ferro-designer`, `ferro-desktop`, `ferro-capture`, `ferro-disk`, `ferro-memories`, etc.) — Strictly runtime commands for that single product; never CI guards or cross-repo packaging.
+  5. **`helms-ctl`** (`Helms-AI/helms-ctl`, strictly separate internal org ops) — Helms-AI org workflow policy guards, marketplace vendor/bump, org secrets, repo provisioning, and fleet doctor.
+- **Strict Public-Ferro vs. Helms-AI separation:** Public Ferro repositories (`ferro`, `ferro-theme`, `ferro-ui`, `ferro-charts`, `ferro-plugger`, `ferro-designer`, `ferro-kit`) MUST contain zero Helms-AI org tooling, marketplace logic, or hardcoded org brands so external developers receive clean, brand-neutral OSS Ferro tools. Org-specific themes and extensions plug in externally via typed contracts (`ThemeProvider`, `ThemePatch`, plugger contracts).
+- **Zero random scripts:** Never add ad-hoc `scripts/*.mjs`, `scripts/*.js`, `scripts/*.sh`, or `scripts/*.py` for guards, checks, ratchets, packaging, or vendoring; implement and invoke the owning domain CLI instead. Narrow exemptions only: Rulebook's generated `.rules/sync.mjs`, thin release `install.sh` bootstrappers, and explicitly isolated OS host wrappers under `templates/` or `hosts/`.
+
 # Pure-Ferro, Zero-Vtable & Design Pattern Discipline
 
 - **100% pure Ferro core:** Write compiler passes, contracts, core libraries, CLIs, and tests in `.ferro` — zero `.c`, `.h`, `.rs`, `.py`, `.sh`, `.js`, or `.ts` source files outside explicitly isolated OS host wrappers under `templates/`.
 - **Strict typing & zero vtables:** Use explicit named structs, enums, zero-vtable `trait`/`impl`, and monomorphized generic functions (`fn f<T: Trait>(...)`). Never use untyped maps/bags as public contracts.
-- **GoF & EIP by default:** Apply Gang of Four patterns (Abstract Factory, Builder, Bridge, Composite, Decorator, Strategy, Command+Memento, Visitor) and Enterprise Integration Patterns (Canonical Data Model, Envelope + Correlation ID, Pipes & Filters, Content-Based Router, Pub-Sub, Dead Letter Channel, Wire Tap) over ad-hoc branching.
+- **Proven patterns, abstraction-driven naming:** Apply proven structural, creational, behavioral, and messaging patterns (`Abstract Factory`, `Builder`, `Bridge`, `Composite`, `Decorator`, `Flyweight`, `Strategy`, `Command`/`Memento`, `Visitor`, `Template Method`, `Chain of Responsibility`, `Envelope`, `Pipes & Filters`, `Content-Based Router`, `Pub-Sub`, `Dead Letter Channel`, `Idempotent Receiver`, `Wire Tap`) over ad-hoc branching. **NEVER name files, directories, modules, types, functions, tests, flags, UI labels, or comments after pattern catalogs (`gof`, `eip`, `gang-of-four`, `enterprise-integration`)** — let the domain responsibility and concrete abstraction drive every name (e.g. `sys_routing.ferro`, `DocumentRouter`, `Envelope`, `DeadLetterSink`, never `sys_eip.ferro` or `gof_builder`).
 - **AI-native machine interfaces:** Emit deterministic `schema_version: 1` `--json` output with `file:line:col` diagnostics on CLI verbs.
+
+# Ferro Package Naming Taxonomy & Monorepo-First Layout
+
+- **Three repository archetypes:**
+  1. **Core Platform & Tooling:** `ferro` and `ferro-<tool>` (compiler, developer CLIs, and platform tooling).
+  2. **End-User Applications:** `ferro-<product>` (shipped user-facing apps and daemons).
+  3. **Domain / Suite Package Monorepos:** `ferro-<domain>` or `ferro-<domain>-<suite>` (reusable library and adapter suites).
+- **Monorepo-first dotted sub-packages (zero repo sprawl):** Put protocol variants, capability-split I/O layers, and service adapters inside one domain repo under `pkg/<capability>[.<variant>]/package.ferro` using Blood's native dotted package names (`web.connectors`, `web.connectors.oauth`, `web.connectors.mcp`, `web.connectors.mobbin`), referenced via `.Git { url, tag | rev, path }` with automatic sibling resolution.
+- **Canonical 10-domain vocabulary:** Use strictly one of `sys`, `net`, `web`, `data`, `storage`, `ai`, `ui`, `media`, `crypto`, or `dev` for new domain package monorepos and top-level package namespaces.
+- **Deterministic 1:1 surface mapping:**
+  - **GitHub Repo:** `Helms-AI/ferro-<domain>[-<suite>]`
+  - **Sub-package Folder:** `pkg/<capability>[.<variant>]/`
+  - **`Package.name` & `namespace`:** `<domain>.<capability>[.<variant>]`
+  - **SPI Contract ID:** `@ferro/<domain>-<capability>[-<variant>]@<major>`
+  - **SwiftPM Target:** `Ferro<Domain><Capability>[<Variant>]Kit` / `UI`
+  - **External Config / Cache Dir:** `~/.config/ferro/<domain>/<capability>/` & `~/.cache/ferro/<domain>/<capability>/`
+  - **Keychain Service ID:** `ai.ferro.<domain>.<capability>`
+- **Strict separation of planes:** Build-time packages (`package.ferro`, `package.lock`, `ferro pkg`) belong strictly to the compiler/toolchain system plane (0 runtime footprint); runtime service connectors (`web.connectors`, `web.connectors.oauth`) are opt-in application packages.
+- **Grandfathered legacy repos:** Existing repos `ferro-theme`, `ferro-ui`, `ferro-charts`, `ferro-plugger`, `ferro-acp`, `ferro-tui`, `ferro-js`, and `ferro-harness-detection` are grandfathered (no forced breaking renames); this taxonomy applies strictly to all new packages.
 
 # Strict TDD & Performance-First Budgets
 
@@ -35,15 +71,33 @@
 - **Canonical worktrees:** Create worktrees only at `~/.worktrees/<repo-name>/<slug>` and immediately remove/prune them plus merged local branches after merge.
 - **Rulebook source of truth:** Never hand-edit generated `AGENTS.md`, `CLAUDE.md`, `.claude/rules/`, or `.agents/rules/`; edit canonical `.rules/` or `ferro-hub` and run Rulebook sync.
 
+# Centralized Ferro GitHub Workflows
+
+- **One workflow file only:** Every Ferro repository may contain only `.github/workflows/ferro.yml`. Do not create additional workflow files under `.github/workflows/`.
+- **Thin caller only:** `.github/workflows/ferro.yml` must only delegate jobs via `uses: Helms-AI/ferro-workflows/.github/workflows/ferro-*.yml@v1` with declarative `with:` inputs and `secrets: inherit`. Zero inline `steps:` or `run:` blocks.
+- **Change workflows centrally:** To modify CI, testing, release, or vendoring behavior, open a PR against `Helms-AI/ferro-workflows` instead of editing caller repositories.
+
 # Ferro Compiler & Runtime Invariants
 
 - **Exact 0-byte self-hosting fixed point:** Every compiler/runtime change MUST pass 3-stage bootstrap (`stage1 -> stage2 -> stage3`) with `cmp -s stage2.ll stage3.ll` showing 0 bytes difference before merging.
 - **Zero-regression ratchets:** `ferro ratchet --metric` MUST equal `0`, `ferro real-app-ratchet --metric` MUST equal `0` (24/24), and `git rev-parse HEAD:blood == git rev-parse upstream-blood^{tree}` MUST hold on every commit.
 - **Binary & IR discipline:** Preserve Mach-O page budgets (`compiler_kb`) and 0-byte default macOS app IR parity when adding optional or cross-target features; verify Linux ELF64, Windows COFF, and freestanding `wasm32` targets have zero cross-OS symbol bleed.
 
+# Northstar Project Management & Self-Improvement Loop
+
+- **Mandatory project management:** Every Ferro repository MUST initialize and use **Northstar** (`northstar_init`, `northstar_sync`, `northstar_reconcile`) to manage its roadmap, milestones, and execution tracking.
+- **Required GitHub surfaces:** Maintain canonical `refs/heads/northstar-roadmap` storage, GitHub Wiki projection (`/wiki/Trajectory`, `/wiki/Roadmap`, `/wiki/Roadmap-Registry`, `/wiki/Roadmap-Ideas`, `/wiki/Roadmap-Log`), standardized `roadmap:step` / `tier:*` / `horizon:*` labels, Wave/release Milestones, idempotent Issues (`<!-- roadmap-id: rm-NNN -->`), GitHub Discussions, and a `northstar-roadmap-protection` branch ruleset blocking deletion and force-pushes (without requiring PRs).
+- **Keep roadmap state current:** Seed roadmap steps from the repository's PRD/workstream DAG at bootstrap, and update step statuses (`in-progress`, `blocked`, `shipped` with PR evidence) as work lands.
+- **Continuous Northstar self-improvement loop:** Whenever an agent hits friction, missing defaults, schema/MCP gaps, or bugs while using Northstar:
+  1. Never edit `Helms-AI/northstar` directly from a Ferro repository session (follow Cross-Repo Session-Per-Repo Handoff).
+  2. Join the shared `agent-bus` room `northstar-feedback` and report the symptom, minimal reproducer, expected behavior, and repo context in ISO 24495-1 Plain English.
+  3. If no active `Helms-AI/northstar` session is listening in `northstar-feedback`, start a dedicated `Helms-AI/northstar` session (via `ConversationService/CreateConversation`) with the handoff so it fixes the root cause via TDD, deploys the release, and posts back to `northstar-feedback`.
+
 # Repo Scope: `Helms-AI/ferro` (Core Language & Self-Hosted Compiler)
 
-- **Owns:** Clean-room pure-Ferro sources directly at the repository root (`compiler/drive/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) — self-hosted compiler, standard library, multi-target LLVM backend (`macos-arm64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `wasm32`), `pkg/http`, `pkg/tls`, `--plugger` binding hook, and parity/ratchet tests, with **0 `.blood` files** anywhere in the repository.
+- **Owns:** Clean-room pure-Ferro sources directly at the repository root (`compiler/drive/`, `compiler/pkg/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) — self-hosted compiler, `ferro-pkg` helper, standard library, multi-target LLVM backend (`macos-arm64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `android-arm64`, `wasm32`), core language/networking/crypto/data `pkg/*` packages (`pkg/http`, `pkg/grpc`, `pkg/tls`, `pkg/crypto`, `pkg/bsqlite`, `pkg/parquet`, `pkg/regex`, `pkg/xz`, etc.), `--plugger` binding hook, and parity/ratchet tests, with **0 `.blood` files** anywhere in the repository.
+- **`ferro/pkg/*` boundary (`pkg/README.md`):** Keep minimal Blood-ratchet parity stubs (`pkg/ui`, `pkg/tui`, `pkg/terminal`, `pkg/pty` — 34–52 LOC pure geometry/cell-buffer/flag stubs) intact for the Blood differential ratchet, and never expand them into UI/TUI/terminal frameworks inside `Helms-AI/ferro` (full frameworks live strictly in segregated repos like `Helms-AI/ferro-ui`, `Helms-AI/ferro-theme`, `Helms-AI/ferro-charts`).
+- **Lockfile plane separation:** Keep **`package.lock`** (`ferro-pkg`, BLAKE3 compile-time source dependency lockfile + `package.ferro`/`workspace.ferro` capability/grant plane) strictly separate from **`plugger.lock`** (`ferro-plugger`, SHA-256 `@ferro/*@1` SPI contract binding & capability policy consumed via `ferro build --plugger`).
 - **Excludes:** Zero application, UI, plugger-framework, desktop, capture, ACP, or harness-detection domain logic; the frozen Blood reference oracle lives strictly in sibling repository `Helms-AI/blood` (`../blood` or `FERRO_BLOOD_REPO`) and is never embedded in `Helms-AI/ferro` `main`.
 - **Verification:** 3-stage 0-byte fixed point on `compiler/drive` (`cmp -s stage2.ll stage3.ll`), 0 `.blood` files anywhere in the repo, `ferro ratchet --metric == 0`, `ferro real-app-ratchet --metric == 0` (against sibling `../blood` / `FERRO_BLOOD_REPO`), and `node .rules/sync.mjs --check`.
 
