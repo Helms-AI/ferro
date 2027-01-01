@@ -1,0 +1,29 @@
+# Limits
+
+What version 0.5.2 does not do yet. Read this before you depend on it.
+
+Ferro is young. Each point below was tested with the released compiler for macOS.
+
+## It does not check an index
+
+Reading past the end of a list does not stop the program. It returns whatever is there. Compare the index with `len()` yourself.
+
+## Whole numbers wrap
+
+`100u8 + 200u8` gives `44`, with no error. Use `std.num` for checked and saturating arithmetic.
+
+## Lists of f32 go wrong in functions
+
+A function that takes `[f32]` reads the numbers as 64-bit whole numbers, and gives wrong results without an error. Use `[f64]`. Lists of `f64`, `u64` and `i32` gave correct results in the same test.
+
+## The check misses some type errors
+
+Adding a number and `true` in one expression passes `ferro check`. Wrong arguments, wrong return types and missing cases are caught. [Check your code](check) lists what is covered.
+
+## Other targets stop at an object file
+
+For your own system, Ferro makes a program. For [another target](targets), it makes an object file, and you need that system's linker.
+
+## Report a problem
+
+Open an issue on [GitHub](https://github.com/Helms-AI/ferro/issues) with the smallest program that shows it, and the output of `ferro --version`.
