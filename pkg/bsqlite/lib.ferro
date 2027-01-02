@@ -1,5 +1,11 @@
 // Ferro pkg.bsqlite: SQLite3 file header, OpenBytes/export_bytes in-memory DB, full B-tree page/record loader,
 // per-connection seeded RFC 8439 ChaCha20 RNG (fail-closed exhaustion), streamed inverted FTS5 & row query core.
+//
+// WARNING: this package does not save your changes.
+// - It never writes a file. Rows from `table_insert` and texts from `fts5_add_doc` stay in memory only.
+//   `conn_export_bytes` returns the database as you opened it, without them. Use SQLite for data that you want to keep.
+// - The random numbers are only as good as the key that you pass. The same key and nonce give the same numbers.
+//   Never use them for secrets with a fixed key.
 namespace pkg.bsqlite;
 
 pub struct NotFound {}

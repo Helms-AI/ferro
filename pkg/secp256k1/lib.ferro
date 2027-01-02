@@ -1,4 +1,8 @@
-// Ferro pkg.secp256k1: short Weierstrass y^2 = x^3 + 7 (mod p) curve arithmetic & scalar mul (<= 161 prod LOC).
+// WARNING: this is a teaching model, not the secp256k1 standard. It protects nothing.
+// Never use it for keys, signatures or money.
+// It adds points on y^2 = x^3 + 7 (mod p), with a small p that the caller gives. Use p below 2^32:
+// larger values overflow. The real curve needs 256-bit numbers. There are no keys and no signatures here,
+// and the run time depends on the values.
 namespace pkg.secp256k1;
 
 @derive(Copy)

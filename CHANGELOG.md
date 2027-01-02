@@ -39,9 +39,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- `pkg/http` could read outside its memory when a server sent a very large chunk size, so a server could crash a client or make it return other data from its memory. The client and `parse_reply` now refuse such a reply. They also refuse a `Content-Length` that is not a number of at most 18 digits. Before, they read it as 0, as no length or as a smaller number. This affects every release up to 0.5.2.
 - `pkg/jwt` used only the first 64 bytes of a secret, so it accepted a token signed with a different secret that starts the same. It now uses the whole secret, as the standard says. Tokens signed with a secret longer than 64 bytes must be issued again. This affects every release up to 0.5.2.
 - `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
 - Ferro has no TLS yet, and now says so. The `tls_bio_*` functions in `pkg/tls` looked like TLS 1.3, but anyone who recorded the traffic could read it. They now refuse to run.
+- `pkg/secp256k1`, `pkg/bls` and `pkg/kzg` now say in their source that they are teaching models and protect nothing. They use numbers of 64 bits or fewer, and have no keys, signatures or commitments. Do not use them for security.
+- `pkg/http`, `pkg/crypto`, `pkg/regex`, `pkg/jwt`, `pkg/html`, `pkg/mcp`, `pkg/xz`, `pkg/sql`, `pkg/time`, `pkg/pool`, `pkg/kv` and `pkg/bsqlite` now say at the top what they do not do, and what to do instead. `pkg/README.md` no longer calls packages complete that are not. Only the text changed.
 - `pkg/http` sent `https://` requests as plain text. The client, the reactor and the server's proxy now refuse them before they connect.
 - `let v: Vec<T> = Vec.with_capacity(n)` reserved 8 bytes for each element, whatever the size of `T`, so a program with larger elements wrote past the end of its memory. It now reserves the size of `T`. `Vec.with_capacity<T>(n)` was always right. This affects every release up to 0.5.2.
 - A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
