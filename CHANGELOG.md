@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
+- The Linux downloads are static programs, so they run on any Linux distribution. `ferro build` still needs `clang` to link programs.
+- `ferro --version` and `ferro-pkg --version` show the full version of a preview.
+
+---
+
 ## [0.5.2] — 2026-12-31
 
 ### Fixed

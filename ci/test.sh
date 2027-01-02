@@ -1,0 +1,21 @@
+#!/bin/sh
+# Test a compiler: it reproduces itself, and its library passes.
+# Usage: sh ci/test.sh [FERRO]. Without a compiler, the one that ci/compiler.sh builds is used.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+found=$(git ls-files '*.blood')
+[ -z "$found" ] || { echo "This repository holds only Ferro files, but found: $found" >&2; exit 1; }
+ferro=${1:-}
+if [ -z "$ferro" ]; then
+    sh ci/compiler.sh ferro macos-arm64 "$work/ferro"
+    ferro=$work/ferro
+fi
+"$ferro" build compiler/drive --emit-llvm "$work/a.ll" -o "$work/again"
+"$work/again" build compiler/drive --emit-llvm "$work/b.ll" -o "$work/last"
+cmp "$work/a.ll" "$work/b.ll" || { echo "the compiler does not reproduce itself" >&2; exit 1; }
+metric=$("$ferro" ratchet --metric)
+[ "$metric" = 0 ] || { echo "ratchet --metric is $metric, not 0" >&2; exit 1; }
+for file in std/math std/mime pkg/tls/lib; do "$ferro" test "$file.ferro"; done
+echo "All compiler tests pass"
