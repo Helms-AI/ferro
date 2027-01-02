@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
 ### Added
 
 - Ferro now has a license: MIT. `THIRD_PARTY_NOTICES.md` credits Blood, the language that Ferro began from. Both files are in the release downloads.
