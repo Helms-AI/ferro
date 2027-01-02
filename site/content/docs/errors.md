@@ -31,6 +31,22 @@ test "answer a failure" {
 - `?` passes a failure on to your caller. Your own signature must name it.
 - `catch` turns a failure into a value.
 
+## Name every failure, or pass it on
+
+A `catch` does not have to name every failure. What happens to the others depends on where it stands:
+
+| Where the `catch` is | A failure that no arm names |
+|---|---|
+| Inside a `try` block | goes to the `catch` of that block |
+| In a function whose `fails` list names it | goes to the caller, after the deferred code |
+| Anywhere else | is a compile error that lists what is missing |
+
+A last arm `_` takes everything else. You need it when the compiler cannot tell which failures arrive, for example after `std.num.parse_u64`.
+
+A task has no caller, so code in `fork` and `for_n_unordered` must handle its own failures. A failure in `race_ok` goes to the code that started it.
+
+You never have to name `Cancelled`. Only a task that lost a race or ran out of time sees it, and nobody reads the result of that task.
+
 ## Forget to say so
 
 ```ferro-error

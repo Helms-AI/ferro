@@ -136,7 +136,11 @@ pub struct FieldInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub elem: 
 pub struct NameSpan { pub s: u32, pub e: u32 }
 
 @derive(Copy)
-pub struct FnClauses { pub has_fails: bool, pub needs_start: u32, pub needs_count: u32 }
+// One name in a `fails` list: `name`, or `prefix.name`
+@derive(Copy)
+pub struct FailName { pub pre_s: u32, pub pre_e: u32, pub s: u32, pub e: u32 }
+
+pub struct FnClauses { pub has_fails: bool, pub fails_start: u32, pub fails_count: u32, pub needs_start: u32, pub needs_count: u32 }
 
 pub struct DiagEntry { pub file: str, pub line: u64, pub col: u64, pub msg: str }
 
@@ -197,6 +201,8 @@ pub struct FnInfo {
     pub idx_id: u32,
     pub layer_idx: i32,
     pub has_fails: bool,
+    pub fails_start: u32,
+    pub fails_count: u32,
     pub needs_start: u32,
     pub needs_count: u32,
     pub tparam_start: u32,
@@ -359,6 +365,17 @@ pub struct Compiler {
     pub cur_ret_elem: u32,
     pub cur_fn_idx: i32,
     pub cur_has_fails: bool,
+    pub fail_names: Vec<FailName>,
+    // The errors, by number, that the current function may pass to its caller
+    pub cur_fails: Vec<u32>,
+    // The errors of the calls so far that nothing has looked at yet
+    pub err_pending: Vec<u32>,
+    // The errors that `?` and `fail` send to the `try` block around them
+    pub err_left: Vec<u32>,
+    // How much of the generated body has had its runtime calls looked at for errors
+    pub err_mark: u64,
+    // True inside the body of a task
+    pub in_task: bool,
     pub moved_set: IndexSet,
     pub linear_set: IndexSet,
     pub aliased_set: IndexSet,
@@ -624,6 +641,12 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         cur_ret_elem: TY_VOID,
         cur_fn_idx: -1i32,
         cur_has_fails: false,
+        fail_names: Vec.new(),
+        cur_fails: Vec.new(),
+        err_pending: Vec.new(),
+        err_left: Vec.new(),
+        err_mark: 0u64,
+        in_task: false,
         moved_set: empty_set(),
         linear_set: empty_set(),
         aliased_set: empty_set(),
@@ -2395,7 +2418,7 @@ pub fn instantiate_impl_body(mut c: Compiler, ns_s: u32, ns_e: u32, has_for: boo
                     is_main: false, is_pub: is_p, is_noinline: fa.is_noinline,
                     is_extern: false, link_s: 0u32, link_e: 0u32,
                     idx_id: fidx, layer_idx: -1i32,
-                    has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
+                    has_fails: cl.has_fails, fails_start: cl.fails_start, fails_count: cl.fails_count, needs_start: cl.needs_start, needs_count: cl.needs_count,
                     tparam_start: mtp_s, tparam_count: mtp_c,
                     sig_pos: spos, body_pos: bpos, body_end: bend,
                     mono_bind_start: bstart, mono_bind_count: bcnt, next_hash: 0u32, inst_depth: 0u8,
@@ -2466,7 +2489,7 @@ pub fn instantiate_impl_body(mut c: Compiler, ns_s: u32, ns_e: u32, has_for: boo
                             is_main: false, is_pub: false, is_noinline: false,
                             is_extern: false, link_s: 0u32, link_e: 0u32,
                             idx_id: fidx, layer_idx: -1i32,
-                            has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
+                            has_fails: cl.has_fails, fails_start: cl.fails_start, fails_count: cl.fails_count, needs_start: cl.needs_start, needs_count: cl.needs_count,
                             tparam_start: 0u32, tparam_count: 0u32,
                             sig_pos: tm.sig_pos, body_pos: tm.body_pos, body_end: tm.body_end,
                             mono_bind_start: db_start, mono_bind_count: db_cnt, next_hash: 0u32, inst_depth: 0u8,
@@ -2762,13 +2785,25 @@ pub fn skip_requires_clause(mut c: Compiler) {
 pub fn parse_fn_clauses(mut c: Compiler) -> FnClauses {
     let has_f: bool = false
     let nstart: u32 = c.fn_needs.len().to_u32()
+    let fstart: u32 = c.fail_names.len().to_u32()
     let ncnt: u32 = 0u32
     while peek_kind(mut c) == TK_NEEDS || peek_kind(mut c) == TK_FAILS || peek_kind(mut c) == TK_REQUIRES {
         if peek_kind(mut c) == TK_REQUIRES {
             skip_requires_clause(mut c)
         } else if eat_kind(mut c, TK_FAILS) {
             has_f = true
-            skip_balanced_braces(mut c)
+            if eat_kind(mut c, TK_LBRACE) {
+                while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let first: LexTok = bump_tok(mut c)
+                    let last: LexTok = first
+                    let pre_e: u32 = first.start
+                    while eat_kind(mut c, TK_DOT) { pre_e = last.end; last = bump_tok(mut c) }
+                    if last.kind == TK_IDENT { c.fail_names.push(FailName { pre_s: first.start, pre_e: pre_e, s: last.start, e: last.end }) }
+                    while peek_kind(mut c) != TK_COMMA && peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }
+                    let _ = eat_kind(mut c, TK_COMMA)
+                }
+                let _ = eat_kind(mut c, TK_RBRACE)
+            }
         } else if eat_kind(mut c, TK_NEEDS) {
             if eat_kind(mut c, TK_LBRACE) {
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
@@ -2790,7 +2825,7 @@ pub fn parse_fn_clauses(mut c: Compiler) -> FnClauses {
             }
         }
     }
-    FnClauses { has_fails: has_f, needs_start: nstart, needs_count: ncnt }
+    FnClauses { has_fails: has_f, fails_start: fstart, fails_count: c.fail_names.len().to_u32() - fstart, needs_start: nstart, needs_count: ncnt }
 }
 
 @noinline
@@ -3038,7 +3073,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                     is_main: false, is_pub: is_pub, is_noinline: fa.is_noinline,
                     is_extern: true, link_s: ls, link_e: le,
                     idx_id: fidx, layer_idx: -1i32,
-                    has_fails: cl.has_fails, needs_start: cl.needs_start, needs_count: cl.needs_count,
+                    has_fails: cl.has_fails, fails_start: cl.fails_start, fails_count: cl.fails_count, needs_start: cl.needs_start, needs_count: cl.needs_count,
                     tparam_start: 0u32, tparam_count: 0u32,
                     sig_pos: spos, body_pos: 0u64, body_end: 0u64,
                     mono_bind_start: 0u32, mono_bind_count: 0u32, next_hash: 0u32, inst_depth: 0u8,
@@ -3090,7 +3125,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                 link_e: fa.link_e,
                 idx_id: fidx,
                 layer_idx: -1i32,
-                has_fails: cl.has_fails,
+                has_fails: cl.has_fails, fails_start: cl.fails_start, fails_count: cl.fails_count,
                 needs_start: cl.needs_start,
                 needs_count: cl.needs_count,
                 tparam_start: tp_start,
@@ -3249,7 +3284,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                             link_e: 0u32,
                             idx_id: fidx,
                             layer_idx: layer_idx_u.to_i32(),
-                            has_fails: cl.has_fails,
+                            has_fails: cl.has_fails, fails_start: cl.fails_start, fails_count: cl.fails_count,
                             needs_start: cl.needs_start,
                             needs_count: cl.needs_count,
                             tparam_start: 0u32,

@@ -79,6 +79,7 @@ pub fn emit_deferred(mut c: Compiler, d: DeferInfo) {
     c.pos = d.start_pos
     c.terminated = false
     c.in_try = false; c.cur_has_fails = false
+    let pend_base: u64 = c.err_pending.len(); let left_base: u64 = c.err_left.len()
     c.in_defer = true; c.defer_loops = c.loops.len()
     c.exp_ty = TY_VOID; c.exp_elem = TY_VOID
     if peek_kind(mut c) == TK_LBRACE {
@@ -93,6 +94,7 @@ pub fn emit_deferred(mut c: Compiler, d: DeferInfo) {
     c.exp_ty = sv_et; c.exp_elem = sv_ee
     c.in_defer = sv_in_defer; c.defer_loops = sv_loops
     c.in_try = sv_in_try; c.cur_has_fails = sv_fails
+    cut_errors(mut c, pend_base, left_base)
     c.pos = sv_pos
     c.terminated = sv_term
     if has_tasks {
@@ -884,6 +886,12 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     c.defers.clear()
     let sv_in_defer: bool = c.in_defer
     c.in_defer = false
+    let pend_base: u64 = c.err_pending.len(); let left_base: u64 = c.err_left.len()
+    let sv_mark: u64 = c.err_mark
+    c.err_mark = 0u64
+    let sv_tr: bool = c.in_try; let sv_hf: bool = c.cur_has_fails; let sv_task: bool = c.in_task
+    c.in_try = false
+    c.in_task = false
 
     c.fn_allocas.clear()
     c.fn_body.clear()
@@ -1018,6 +1026,9 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
     c.in_defer = sv_in_defer
+    c.in_try = sv_tr; c.cur_has_fails = sv_hf; c.in_task = sv_task
+    c.err_mark = sv_mark
+    cut_errors(mut c, pend_base, left_base)
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg
@@ -1093,11 +1104,15 @@ pub fn enum_err_tag(en: EnumInfo, var_tag: u32) -> u32 { 2000000u32 + en.var_sta
 pub fn emit_fail_expr(mut c: Compiler) -> Val {
     let ftok: LexTok = bump_tok(mut c)
     if !c.in_try && !c.cur_has_fails {
-        record_err_tok(mut c, if c.in_defer { "deferred code must handle its own errors; use `catch`" } else { "unhandled fail" }, ftok)
+        record_err_tok(mut c, unhandled_msg(c, "unhandled fail"), ftok)
     }
     let t0: LexTok = peek_tok(mut c)
     let ev: Val = emit_expr(mut c, 0u8)
     check_runtime_room(mut c, ev.ty, "error", ftok)
+    let raised: Vec<u32> = Vec.new<u32>()
+    push_ty_errors(mut c, ev.ty, mut raised)
+    if c.in_try { for ri in 0..raised.len() { c.err_left.push(raised[ri]) } }
+    else { check_declared(mut c, raised, ftok) }
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
     if is_enum_ty(ev.ty) {
         let ei: u32 = ev.ty - TY_ENUM_BASE
@@ -1131,6 +1146,13 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
         c.fn_body.push("  store "); c.fn_body.push(ets)
         c.fn_body.push(" %v"); c.fn_body.push_u64(ev.reg.to_u64()); c.fn_body.push(", ptr @__sh_err_buf\n")
     }
+    emit_leave_with_error(mut c)
+    Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+}
+
+// Sends the current error to the `try` block around this place, or else to the caller
+@noinline
+pub fn emit_leave_with_error(mut c: Compiler) {
     if c.in_try {
         emit_defers_down_to(mut c, c.try_block_depth, 0u32)
         emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
@@ -1145,10 +1167,231 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
         }
     }
     c.terminated = true
-    Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
 }
 
-pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
+// The runtime's own errors, by number. `ERR_UNKNOWN` stands for errors that the compiler cannot name.
+const ERR_IO: u32 = 9001u32
+const ERR_CANCELLED: u32 = 9002u32
+const ERR_TIMEOUT: u32 = 9003u32
+const ERR_CHANNEL_CLOSED: u32 = 9004u32
+const ERR_UNKNOWN: u32 = 9999u32
+
+pub fn builtin_err_tag(src: str, s: u32, e: u32) -> u32 {
+    if src_eq_lit(src, s, e, "IoError") { return ERR_IO }
+    if src_eq_lit(src, s, e, "Cancelled") { return ERR_CANCELLED }
+    if src_eq_lit(src, s, e, "Timeout") { return ERR_TIMEOUT }
+    if src_eq_lit(src, s, e, "ChannelClosed") { return ERR_CHANNEL_CLOSED }
+    0u32
+}
+
+priv fn push_enum_errors(mut c: Compiler, ei: u64, mut out: Vec<u32>) {
+    let en: EnumInfo = c.enums[ei]
+    for v in 0..en.var_count.to_u64() { out.push(enum_err_tag(en, v.to_u32())) }
+}
+
+// Adds every error that a value of this type can be
+@noinline
+pub fn push_ty_errors(mut c: Compiler, ty: u32, mut out: Vec<u32>) {
+    if is_struct_ty(ty) { out.push(struct_err_tag(ty - TY_STRUCT_BASE)) }
+    else if is_enum_ty(ty) { push_enum_errors(mut c, (ty - TY_ENUM_BASE).to_u64(), mut out) }
+    else { out.push(ERR_UNKNOWN) }
+}
+
+// Adds the errors in the `fails` list of a function to the pending ones
+@noinline
+pub fn push_fn_errors(mut c: Compiler, fi: FnInfo) {
+    for k in 0..fi.fails_count.to_u64() {
+        let f: FailName = c.fail_names[fi.fails_start.to_u64() + k]
+        let dotted: bool = f.pre_e > f.pre_s
+        let ns_s: u32 = if dotted { f.pre_s } else { fi.ns_s }
+        let ns_e: u32 = if dotted { f.pre_e } else { fi.ns_e }
+        let si: i64 = find_struct_in_ns(mut c, ns_s, ns_e, f.s, f.e)
+        let ei: i64 = if si < 0i64 { find_enum_in_ns(mut c, ns_s, ns_e, f.s, f.e) } else { -1i64 }
+        if si >= 0i64 { c.err_pending.push(struct_err_tag(si.to_u32())) }
+        else if ei >= 0i64 { push_enum_errors(mut c, ei.to_u64(), mut c.err_pending) }
+        else {
+            let bt: u32 = builtin_err_tag(c.src, f.s, f.e)
+            c.err_pending.push(if bt != 0u32 { bt } else { ERR_UNKNOWN })
+        }
+    }
+}
+
+// The error that a function of the runtime can raise, or 0.
+priv fn runtime_err_tag(src: str, s: u32, e: u32) -> u32 {
+    if src_eq_lit(src, s, e, "sh_sleep_ns") { return ERR_CANCELLED }
+    if src_eq_lit(src, s, e, "sh_chan_recv") { return ERR_CHANNEL_CLOSED }
+    if src_eq_lit(src, s, e, "sh_vec_pop_val") { return ERR_UNKNOWN }
+    if src_eq_lit(src, s, e, "sh_set_io_errno") || src_eq_lit(src, s, e, "sh_dns_resolve") || src_eq_lit(src, s, e, "sh_fs_read_text")
+        || src_eq_lit(src, s, e, "sh_poll_open") || src_eq_lit(src, s, e, "sh_poll_wait") { return ERR_IO }
+    if src_eq_lit(src, s, e, "sh_net_accept_nb") || src_eq_lit(src, s, e, "sh_net_connect_finish") || src_eq_lit(src, s, e, "sh_net_connect_start")
+        || src_eq_lit(src, s, e, "sh_net_listen") || src_eq_lit(src, s, e, "sh_net_local_port") || src_eq_lit(src, s, e, "sh_net_recv_upto")
+        || src_eq_lit(src, s, e, "sh_net_send") || src_eq_lit(src, s, e, "sh_net_send_from") || src_eq_lit(src, s, e, "sh_net_set_nb")
+        || src_eq_lit(src, s, e, "sh_net_socket") { return ERR_IO }
+    0u32
+}
+
+// Adds the errors of the runtime calls in the generated body, from `body_base` or from the last place that handled errors
+@noinline
+pub fn push_runtime_errors(mut c: Compiler, body_base: u64, mut out: Vec<u32>) {
+    let n: u64 = c.fn_body.len()
+    let i: u64 = if c.err_mark > body_base { c.err_mark } else { body_base }
+    let line: u64 = i
+    while i + 4u64 < n {
+        let ch: u8 = c.fn_body.byte(i)
+        if ch == 10u8 { line = i + 1u64 }
+        // `@sh_` or `@__sh_err_flag`
+        if ch == 64u8 && c.fn_body.byte(i + 1u64) == 115u8 && c.fn_body.byte(i + 2u64) == 104u8 {
+            let e: u64 = i + 1u64
+            while e < n && c.fn_body.byte(e) != 40u8 && c.fn_body.byte(e) != 32u8 && c.fn_body.byte(e) != 44u8 { e = e + 1u64 }
+            let tag: u32 = runtime_err_tag(c.fn_body, (i + 1u64).to_u32(), e.to_u32())
+            if tag != 0u32 { out.push(tag) }
+        } else if ch == 64u8 && i + 14u64 < n && src_eq_lit(c.fn_body, (i + 1u64).to_u32(), (i + 14u64).to_u32(), "__sh_err_flag")
+            && src_eq_lit(c.fn_body, line.to_u32(), (line + 12u64).to_u32(), "  store i1 %") {
+            out.push(ERR_UNKNOWN)
+        }
+        i = i + 1u64
+    }
+}
+
+// Takes the errors of the expression that began when `base` errors were pending
+@noinline
+pub fn take_errors(mut c: Compiler, base: u64, body_base: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new<u32>()
+    for i in base..c.err_pending.len() { out.push(c.err_pending[i]) }
+    while c.err_pending.len() > base { let _ = c.err_pending.pop() }
+    push_runtime_errors(mut c, body_base, mut out)
+    if out.len() == 0u64 { out.push(ERR_UNKNOWN) }
+    out
+}
+
+// True when `race_ok` or `with_timeout` must send its error to the `try` block itself.
+// When `?`, `catch` or `??` comes next, that looks at the error instead.
+pub fn leaves_to_try(mut c: Compiler) -> bool {
+    let k: u8 = peek_kind(mut c)
+    c.in_try && k != TK_QMARK && k != TK_CATCH && k != TK_QMARKQMARK
+}
+
+pub fn move_pending_to_left(mut c: Compiler, base: u64) {
+    for i in base..c.err_pending.len() { c.err_left.push(c.err_pending[i]) }
+    cut_errors(mut c, base, c.err_left.len())
+}
+
+pub fn cut_errors(mut c: Compiler, pending: u64, left: u64) {
+    while c.err_pending.len() > pending { let _ = c.err_pending.pop() }
+    while c.err_left.len() > left { let _ = c.err_left.pop() }
+}
+
+pub fn unhandled_msg(c: Compiler, plain: str) -> str {
+    if c.in_defer { return "deferred code must handle its own errors; use `catch`" }
+    if c.in_task { return "a task must handle its own errors; use `catch` inside the task" }
+    plain
+}
+
+// A task ends on its own thread, so nothing can see an error that it leaves behind.
+@noinline
+pub fn check_task_errors(mut c: Compiler, base: u64, tok: LexTok) {
+    if c.err_pending.len() > base { record_err_tok(mut c, unhandled_msg(c, ""), tok) }
+}
+
+priv fn has_err(v: Vec<u32>, tag: u32) -> bool {
+    for i in 0..v.len() { if v[i] == tag { return true } }
+    false
+}
+
+@noinline
+pub fn push_err_name(mut out: str, mut c: Compiler, tag: u32) {
+    if tag == ERR_IO { out.push("IoError") }
+    else if tag == ERR_CANCELLED { out.push("Cancelled") }
+    else if tag == ERR_TIMEOUT { out.push("Timeout") }
+    else if tag == ERR_CHANNEL_CLOSED { out.push("ChannelClosed") }
+    else if tag >= 2000000u32 {
+        let ev: EnumVarInfo = c.enum_vars[(tag - 2000000u32).to_u64()]
+        let en: EnumInfo = c.enums[ev.enum_idx.to_u64()]
+        push_src_span(mut out, c.src, en.name_s, en.name_e); out.push("."); push_src_span(mut out, c.src, ev.var_s, ev.var_e)
+    } else if tag >= 1000000u32 {
+        let st: StructInfo = c.structs[(tag - 1000000u32).to_u64()]
+        if !src_spans_eq(c.src, st.ns_s, st.ns_e, c.cur_ns_s, c.cur_ns_e) && st.ns_e > st.ns_s { push_src_span(mut out, c.src, st.ns_s, st.ns_e); out.push(".") }
+        push_src_span(mut out, c.src, st.name_s, st.name_e)
+    }
+}
+
+// Gives an error at compile time when `tags` holds known errors that `allowed` does not.
+// Only a task that lost sees `Cancelled`, so nothing has to name it.
+@noinline
+pub fn check_errors_in(mut c: Compiler, tags: Vec<u32>, allowed: Vec<u32>, before: str, after: str, tok: LexTok) -> bool {
+    let names: str = ""
+    let seen: Vec<u32> = Vec.new<u32>()
+    for i in 0..tags.len() {
+        let tag: u32 = tags[i]
+        if tag == ERR_UNKNOWN || tag == ERR_CANCELLED || has_err(allowed, tag) || has_err(seen, tag) { continue }
+        seen.push(tag)
+        if seen.len() > 6u64 { continue }
+        if names.len() > 0u64 { names.push(", ") }
+        push_err_name(mut names, mut c, tag)
+    }
+    if seen.len() == 0u64 { return true }
+    if seen.len() > 6u64 { names.push(" and ${seen.len() - 6u64} more") }
+    record_err_tok(mut c, "${before} ${names}${after}", tok)
+    false
+}
+
+// An error can only leave a function that names it, because callers rely on the `fails` list.
+@noinline
+pub fn check_declared(mut c: Compiler, raised: Vec<u32>, tok: LexTok) {
+    if !c.cur_has_fails || c.cur_fails.len() == 0u64 { return () }
+    let _ = check_errors_in(mut c, raised, c.cur_fails, "the function's `fails` list does not have", "; add it, or handle the error here", tok)
+}
+
+// `try` without `catch` gives a `Result`, which has room for one error type.
+@noinline
+pub fn check_result_errors(mut c: Compiler, raised: Vec<u32>, err_ty: u32, tok: LexTok) {
+    if !is_struct_ty(err_ty) && !is_enum_ty(err_ty) { return () }
+    let allowed: Vec<u32> = Vec.new<u32>()
+    push_ty_errors(mut c, err_ty, mut allowed)
+    let _ = check_errors_in(mut c, raised, allowed, "the result has another error type than", "; handle it with `catch`", tok)
+}
+
+// What happens to an error that no arm names: it goes on to the `try` block around the `catch`, or to the caller.
+@noinline
+pub fn emit_unmatched_error(mut c: Compiler, raised: Vec<u32>, covered: Vec<u32>, tok: LexTok, l_end: u32, rslot: u32, rty: u32) {
+    let help: str = "; add an arm for it, or a last arm `_`"
+    if c.in_try {
+        for i in 0..raised.len() { if !has_err(covered, raised[i]) { c.err_left.push(raised[i]) } }
+    } else if c.cur_has_fails {
+        for i in 0..c.cur_fails.len() { covered.push(c.cur_fails[i]) }
+        let _ = check_errors_in(mut c, raised, covered, "neither this `catch` nor the function's `fails` list has", help, tok)
+    } else {
+        let known: bool = check_errors_in(mut c, raised, covered, "this `catch` has no arm for", help, tok)
+        if known && has_err(raised, ERR_UNKNOWN) { record_err_tok(mut c, "the compiler cannot tell which errors arrive here; add a last arm `_`", tok) }
+    }
+    if c.in_try || c.cur_has_fails {
+        c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
+        emit_leave_with_error(mut c)
+    } else {
+        // A cancelled task runs on to its end, and nobody reads its result. Any other error stops the program.
+        let tag_r: u32 = fresh_reg(mut c)
+        let is_c: u32 = fresh_reg(mut c)
+        let l_cancel: u32 = fresh_lbl(mut c)
+        let l_trap: u32 = fresh_lbl(mut c)
+        emit_v_eq(mut c, tag_r.to_u64(), "load i32, ptr @__sh_err_tag, align 4\n")
+        emit_v_eq(mut c, is_c.to_u64(), "icmp eq i32 %v"); c.fn_body.push_u64(tag_r.to_u64()); c.fn_body.push(", "); c.fn_body.push_u64(ERR_CANCELLED.to_u64()); c.fn_body.push("\n")
+        emit_br_i1(mut c, is_c.to_u64(), l_cancel.to_u64(), l_trap.to_u64())
+        emit_lbl_def(mut c, l_trap.to_u64())
+        c.fn_body.push("  call void @sh_trap()\n  unreachable\n")
+        emit_lbl_def(mut c, l_cancel.to_u64())
+        c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
+        if rty != TY_VOID {
+            c.fn_body.push("  store "); c.fn_body.push(llvm_ty_str(mut c, rty)); c.fn_body.push(" "); c.fn_body.push(llvm_zero_str(mut c, rty))
+            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(rslot.to_u64()); c.fn_body.push("\n")
+        }
+        emit_br_lbl(mut c, l_end.to_u64())
+        c.terminated = true
+    }
+}
+
+pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32, raised: Vec<u32>, catch_tok: LexTok) {
+    let covered: Vec<u32> = Vec.new<u32>()
+    let has_wild: bool = false
     let pre_mv: IndexSet = c.moved_set
     let acc_mv: IndexSet = empty_set()
     let has_acc: bool = false
@@ -1177,22 +1420,20 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
             let evi_c: i64 = if ei_c >= 0i64 { find_enum_var(mut c, ei_c.to_u32(), vtok.start, vtok.end) } else { -1i64 }
             let si: i64 = if evi_c < 0i64 { find_struct_in_ns(mut c, ns_q_s, ns_q_e, vtok.start, vtok.end) } else { -1i64 }
             let is_io_err: bool = si < 0i64 && evi_c < 0i64 && src_eq_lit(c.src, vtok.start, vtok.end, "IoError")
-            let builtin_tag: u32 = if is_io_err { 9001u32 }
-                else if si < 0i64 && evi_c < 0i64 && src_eq_lit(c.src, vtok.start, vtok.end, "Cancelled") { 9002u32 }
-                else if si < 0i64 && evi_c < 0i64 && src_eq_lit(c.src, vtok.start, vtok.end, "Timeout") { 9003u32 }
-                else if si < 0i64 && evi_c < 0i64 && src_eq_lit(c.src, vtok.start, vtok.end, "ChannelClosed") { 9004u32 }
-                else { 0u32 }
+            let builtin_tag: u32 = if si < 0i64 && evi_c < 0i64 { builtin_err_tag(c.src, vtok.start, vtok.end) } else { 0u32 }
             let is_wild: bool = src_eq_lit(c.src, pt.start, pt.end, "_") || (!is_dotted && si < 0i64 && evi_c < 0i64 && builtin_tag == 0u32 && peek_kind(mut c) == TK_FATARROW)
             let arm_l: u32 = fresh_lbl(mut c)
             let nxt_l: u32 = fresh_lbl(mut c)
 
             if is_wild {
+                has_wild = true
                 emit_br_lbl(mut c, arm_l.to_u64())
             } else {
                 let etag: u32 = if si >= 0i64 { struct_err_tag(si.to_u32()) }
                     else if evi_c >= 0i64 { enum_err_tag(c.enums[ei_c.to_u64()], c.enum_vars[evi_c.to_u64()].tag) }
                     else if builtin_tag != 0u32 { builtin_tag }
                     else { find_enum_var_tag(mut c, vtok.start, vtok.end) }
+                covered.push(etag)
                 let cmp_r: u32 = fresh_reg(mut c)
                 emit_v_eq(mut c, cmp_r.to_u64(), "icmp eq i32 %v"); c.fn_body.push_u64(tag_r.to_u64())
                 c.fn_body.push(", "); c.fn_body.push_u64(etag.to_u64()); c.fn_body.push("\n")
@@ -1302,8 +1543,10 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
         }
         let _ = eat_kind(mut c, TK_RBRACE)
     }
+    c.moved_set = pre_mv
+    c.terminated = false
+    if has_wild { emit_br_lbl(mut c, l_end.to_u64()) } else { emit_unmatched_error(mut c, raised, covered, catch_tok, l_end, rslot, rty) }
     c.moved_set = if has_acc { acc_mv } else { pre_mv }
-    emit_br_lbl(mut c, l_end.to_u64())
 }
 
 // Services are matched by name only, so two services with one name cannot be told apart.
@@ -1634,6 +1877,12 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     c.defers.clear()
     let sv_in_defer: bool = c.in_defer
     c.in_defer = false
+    let pend_base: u64 = c.err_pending.len(); let left_base: u64 = c.err_left.len()
+    let sv_mark: u64 = c.err_mark
+    c.err_mark = 0u64
+    let sv_tr: bool = c.in_try; let sv_hf: bool = c.cur_has_fails; let sv_task: bool = c.in_task
+    c.in_try = false; c.cur_has_fails = false
+    c.in_task = true
 
     c.fn_allocas.clear()
     c.fn_body.clear()
@@ -1690,6 +1939,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let ftok: LexTok = peek_tok(mut c)
     let body_v: Val = emit_block(mut c, true)
     check_runtime_room(mut c, body_v.ty, "task result", ftok)
+    check_task_errors(mut c, pend_base, ftok)
     c.in_fork_depth = sv_fork_d
     c.moved_set = sv_mv_fk
     c.linear_set = sv_lin_fk
@@ -1720,6 +1970,9 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
     c.in_defer = sv_in_defer
+    c.in_try = sv_tr; c.cur_has_fails = sv_hf; c.in_task = sv_task
+    c.err_mark = sv_mark
+    cut_errors(mut c, pend_base, left_base)
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg
@@ -1741,6 +1994,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
 // ---- race_ok { arm0, arm1, ... } / all { arm0, ... } / with_timeout(dur) { body } ----
 
 pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
+    let race_base: u64 = c.err_pending.len()
     let _ = eat_kind(mut c, TK_LBRACE)
     // Create shared %RaceState { cancel_node, won_atomic, err_tag, [128 x i8] res_buf }
     let par_cn: u32 = fresh_reg(mut c)
@@ -1822,6 +2076,12 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
     c.defers.clear()
     let sv_in_defer: bool = c.in_defer
     c.in_defer = false
+    let pend_base: u64 = c.err_pending.len(); let left_base: u64 = c.err_left.len()
+    let sv_mark: u64 = c.err_mark
+    c.err_mark = 0u64
+    let sv_tr: bool = c.in_try; let sv_hf: bool = c.cur_has_fails; let sv_task: bool = c.in_task
+    c.cur_has_fails = false
+    c.in_task = true
 
         c.fn_allocas.clear()
         c.fn_body.clear()
@@ -1976,6 +2236,11 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
         c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
     c.in_defer = sv_in_defer
+    c.in_try = sv_tr; c.cur_has_fails = sv_hf; c.in_task = sv_task
+    c.err_mark = sv_mark
+        // The errors of an arm are the errors of the whole `race_ok`.
+        for li in left_base..c.err_left.len() { c.err_pending.push(c.err_left[li]) }
+        cut_errors(mut c, c.err_pending.len(), left_base)
         c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
         c.fn_body.clear(); c.fn_body.push(sv_body)
         c.next_reg = sv_reg
@@ -2034,7 +2299,8 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
     c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 @__sh_err_buf, ptr align 8 %v"); c.fn_body.push_u64(fb_p.to_u64()); c.fn_body.push(", i64 128, i1 false)\n")
     c.fn_body.push("  store i32 %v"); c.fn_body.push_u64(ft_v.to_u64()); c.fn_body.push(", ptr @__sh_err_tag, align 4\n")
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
-    if c.in_try {
+    if leaves_to_try(mut c) {
+        move_pending_to_left(mut c, race_base)
         emit_defers_down_to(mut c, c.try_block_depth, 0u32)
         emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
     } else {
@@ -2113,6 +2379,7 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     let sv_in: bool = c.in_try
     let sv_lbl: u32 = c.try_catch_lbl
     let sv_tbd: u32 = c.try_block_depth
+    let left_base: u64 = c.err_left.len()
     c.in_try = true
     c.try_catch_lbl = l_b_err
     c.try_block_depth = c.block_depth + 1u32
@@ -2120,6 +2387,10 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     c.in_try = sv_in
     c.try_catch_lbl = sv_lbl
     c.try_block_depth = sv_tbd
+    let timeout_base: u64 = c.err_pending.len()
+    for li in left_base..c.err_left.len() { c.err_pending.push(c.err_left[li]) }
+    c.err_pending.push(ERR_TIMEOUT)
+    cut_errors(mut c, c.err_pending.len(), left_base)
 
     let rslot: u32 = if bv.ty != TY_VOID { emit_alloca_slot(mut c, bv.ty) } else { 0u32 }
     if !c.terminated {
@@ -2156,7 +2427,8 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     c.fn_body.push("  store i32 9003, ptr @__sh_err_tag, align 4\n")
     emit_br_lbl(mut c, l_chk_err.to_u64())
     emit_lbl_def(mut c, l_chk_err.to_u64())
-    if c.in_try {
+    if leaves_to_try(mut c) {
+        move_pending_to_left(mut c, timeout_base)
         let ef2: u32 = fresh_reg(mut c)
         let try_defers: bool = has_defers(c, c.try_block_depth, 0u32)
         let l_leave: u32 = if try_defers { fresh_lbl(mut c) } else { c.try_catch_lbl }
@@ -2247,6 +2519,12 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     c.defers.clear()
     let sv_in_defer: bool = c.in_defer
     c.in_defer = false
+    let pend_base: u64 = c.err_pending.len(); let left_base: u64 = c.err_left.len()
+    let sv_mark: u64 = c.err_mark
+    c.err_mark = 0u64
+    let sv_tr: bool = c.in_try; let sv_hf: bool = c.cur_has_fails; let sv_task: bool = c.in_task
+    c.in_try = false; c.cur_has_fails = false
+    c.in_task = true
 
     c.fn_allocas.clear(); c.fn_body.clear()
     c.next_reg = 1u32; c.next_lbl = 1u32
@@ -2310,6 +2588,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
         last_v = emit_stmt(mut c, true, is_all)
     }
+    check_task_errors(mut c, pend_base, idx_nm)
     if !c.terminated {
         check_unconsumed_linear(mut c, b_locs, idx_nm)
     }
@@ -2352,6 +2631,9 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
     c.in_defer = sv_in_defer
+    c.in_try = sv_tr; c.cur_has_fails = sv_hf; c.in_task = sv_task
+    c.err_mark = sv_mark
+    cut_errors(mut c, pend_base, left_base)
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg; c.next_lbl = sv_lbl
