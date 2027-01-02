@@ -3,7 +3,7 @@
 namespace ferro.pkg;
 
 pub fn official_repo_url() -> str { "https://github.com/Helms-AI/ferro.git" }
-pub fn ferro_version() -> str { "0.5.2" }
+pub fn ferro_version() -> str { "0.6.0" }
 pub fn lock_schema_version() -> u64 { 1u64 }
 pub fn pkg_name_max() -> u64 { 128u64 }
 
