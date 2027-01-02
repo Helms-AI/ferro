@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Vec.with_capacity` and `clone()` no longer divide, so programs that handle secrets can forbid divisions.
 - A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays. The old memory of such a list is also freed when the list grows.
 
+### Fixed
+
+- `v[i] = x` lost the new value if `x` made the list grow, and could write into freed memory if `x` emptied the list. Ferro now finds the item after `x` has run. The index still runs first and keeps its number. This also fixes `v[i].field = x`, `v[i] += x`, `v[i].push(x)`, `std.mem.replace(mut v[i], x)` and a `mut v[i]` argument before an argument that changes the list.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added

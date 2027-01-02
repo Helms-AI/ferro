@@ -6,6 +6,13 @@ namespace compiler.selfhost;
 @derive(Copy)
 pub struct PlaceRef { pub reg: u32, pub ty: u32, pub elem: u32, pub addr_kind: u8 }
 
+// How the address in `reg` was made from the place `base`. `ty` is the struct or array at `base`, or the item type of the list there.
+// `n` is the number of the field, or the register that holds the index.
+pub struct PlaceStep { pub reg: u32, pub base: PlaceRef, pub kind: u8, pub ty: u32, pub n: u32 }
+const STEP_FIELD: u8 = 0u8
+const STEP_ARRAY_ITEM: u8 = 1u8
+const STEP_LIST_ITEM: u8 = 2u8
+
 @noinline
 pub fn llvm_ty_str(mut c: Compiler, ty: u32) -> str {
     if ty == TY_VOID { return "void" }
@@ -1098,6 +1105,7 @@ pub fn emit_place_ptr(mut c: Compiler) -> PlaceRef {
                     c.fn_body.push(", i32 0, i32 ")
                     c.fn_body.push_u64(fld.idx.to_u64())
                     c.fn_body.push("\n")
+                    c.place_steps.push(PlaceStep { reg: nr, base: cur, kind: STEP_FIELD, ty: cur.ty, n: fld.idx })
                     cur = PlaceRef { reg: nr, ty: fld.ty, elem: fld.elem, addr_kind: 1u8 }
                 }
             } else if cur.ty == TY_POLLEV {
@@ -1144,6 +1152,7 @@ pub fn emit_place_ptr(mut c: Compiler) -> PlaceRef {
                 c.fn_body.push(", i64 0, i64 %v")
                 c.fn_body.push_u64(idx_v.reg.to_u64())
                 c.fn_body.push("\n")
+                c.place_steps.push(PlaceStep { reg: ep, base: cur, kind: STEP_ARRAY_ITEM, ty: cur.ty, n: idx_v.reg })
                 cur = PlaceRef { reg: ep, ty: ai.elem, elem: TY_VOID, addr_kind: 1u8 }
             } else {
                 let dp: u32 = fresh_reg(mut c)
@@ -1164,6 +1173,7 @@ pub fn emit_place_ptr(mut c: Compiler) -> PlaceRef {
                 c.fn_body.push(", i64 %v")
                 c.fn_body.push_u64(idx_v.reg.to_u64())
                 c.fn_body.push("\n")
+                c.place_steps.push(PlaceStep { reg: ep, base: cur, kind: STEP_LIST_ITEM, ty: el_ty, n: idx_v.reg })
                 cur = PlaceRef { reg: ep, ty: el_ty, elem: TY_VOID, addr_kind: 1u8 }
             }
         } else {
@@ -1171,6 +1181,71 @@ pub fn emit_place_ptr(mut c: Compiler) -> PlaceRef {
         }
     }
     cur
+}
+
+// True if the code since the token `from` has a call or a block, also inside `${ }` in text. Only these can move a list or give it a new value.
+@noinline
+pub fn can_move_lists(c: Compiler, from: u64) -> bool {
+    for i in from..c.pos {
+        let t: LexTok = c.toks[i]
+        if t.kind == TK_LPAREN || t.kind == TK_LBRACE || (t.kind == TK_STR && has_str_interp(c.src, t.start.to_u64(), t.end.to_u64())) { return true }
+    }
+    false
+}
+
+// The step that made this address in the function that is written now, or -1
+@noinline
+pub fn find_place_step(c: Compiler, p: PlaceRef) -> i64 {
+    if p.addr_kind != 1u8 { return -1i64 }
+    let i: u64 = c.place_steps.len()
+    while i > c.place_from {
+        i = i - 1u64
+        if c.place_steps[i].reg == p.reg { return i.to_i64() }
+    }
+    -1i64
+}
+
+// Other code ran after `p` was made, from the token `from` on. It can have moved the list that `p` points into.
+// So this takes the address again, with the same index numbers.
+@noinline
+pub fn place_after(mut c: Compiler, p: PlaceRef, from: u64) -> PlaceRef {
+    if p.addr_kind != 1u8 || !can_move_lists(c, from) { return p }
+    PlaceRef { reg: again_reg(mut c, p), ty: p.ty, elem: p.elem, addr_kind: 1u8 }
+}
+
+@noinline
+pub fn again_reg(mut c: Compiler, p: PlaceRef) -> u32 {
+    let si: i64 = find_place_step(c, p)
+    if si < 0i64 { return p.reg }
+    let s: PlaceStep = c.place_steps[si.to_u64()]
+    let base: PlaceRef = PlaceRef { reg: again_reg(mut c, s.base), ty: s.base.ty, elem: s.base.elem, addr_kind: s.base.addr_kind }
+    // No list on the way: the address is still right
+    if s.kind != STEP_LIST_ITEM && base.reg == s.base.reg { return p.reg }
+    let tys: str = llvm_ty_str(mut c, s.ty)
+    let data: u32 = 0u32
+    if s.kind == STEP_LIST_ITEM {
+        data = fresh_reg(mut c)
+        emit_v_eq(mut c, data.to_u64(), "load ptr, ptr "); push_place_name(mut c.fn_body, base); c.fn_body.push(", align 8\n")
+    }
+    let r: u32 = fresh_reg(mut c)
+    emit_v_eq(mut c, r.to_u64(), "getelementptr inbounds "); c.fn_body.push(tys); c.fn_body.push(", ptr ")
+    if s.kind == STEP_LIST_ITEM {
+        c.fn_body.push("%v"); c.fn_body.push_u64(data.to_u64()); c.fn_body.push(", i64 %v")
+    } else {
+        push_place_name(mut c.fn_body, base)
+        c.fn_body.push(if s.kind == STEP_FIELD { ", i32 0, i32 " } else { ", i64 0, i64 %v" })
+    }
+    c.fn_body.push_u64(s.n.to_u64()); c.fn_body.push("\n")
+    r
+}
+
+// The same for the addresses among the arguments of a call
+@noinline
+pub fn args_after(mut c: Compiler, mut regs: Vec<u32>, kinds: Vec<u8>, from: u64) {
+    if !can_move_lists(c, from) { return () }
+    for i in 0..regs.len() {
+        if kinds[i] == 2u8 { regs[i] = again_reg(mut c, PlaceRef { reg: regs[i], ty: TY_VOID, elem: TY_VOID, addr_kind: 1u8 }) }
+    }
 }
 
 @noinline
@@ -1260,6 +1335,7 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         let _ = eat_kind(mut c, TK_LPAREN)
         let _ = eat_kind(mut c, TK_MUT)
         let dst_p: PlaceRef = emit_place_ptr(mut c)
+        let args_at: u64 = c.pos
         let _ = eat_kind(mut c, TK_COMMA)
         let mv_li: i64 = if eat_kind(mut c, TK_MOVE) { peek_bare_move_local(mut c) } else { -1i64 }
         let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
@@ -1268,6 +1344,7 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         mark_moved(mut c, mv_li)
         c.exp_ty = sv_et; c.exp_elem = sv_ee
         let _ = eat_kind(mut c, TK_RPAREN)
+        dst_p = place_after(mut c, dst_p, args_at)
         let old_v: Val = load_place(mut c, dst_p)
         let ts: str = llvm_ty_str(mut c, dst_p.ty)
         c.fn_body.push("  store "); c.fn_body.push(ts)
@@ -1281,9 +1358,11 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         let _ = eat_kind(mut c, TK_COMMA)
         let _ = eat_kind(mut c, TK_MUT)
         let dst_p: PlaceRef = emit_place_ptr(mut c)
+        let args_at: u64 = c.pos
         let _ = eat_kind(mut c, TK_COMMA)
         let max_n: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
         let _ = eat_kind(mut c, TK_RPAREN)
+        dst_p = place_after(mut c, dst_p, args_at)
         let r: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, r.to_u64(), "call i64 @sh_net_recv_upto(i32 %v"); c.fn_body.push_u64(fd.reg.to_u64())
         c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p)
@@ -1297,6 +1376,7 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         let _ = eat_kind(mut c, TK_COMMA)
         let _ = eat_kind(mut c, TK_MUT)
         let ev_p: PlaceRef = emit_place_ptr(mut c)
+        let args_at: u64 = c.pos
         let _ = eat_kind(mut c, TK_COMMA)
         let oty: u32 = intern_option_ty(mut c, TY_U64, TY_VOID)
         let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
@@ -1304,6 +1384,7 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
         let to_opt: Val = emit_expr(mut c, 0u8)
         c.exp_ty = sv_et; c.exp_elem = sv_ee
         let _ = eat_kind(mut c, TK_RPAREN)
+        ev_p = place_after(mut c, ev_p, args_at)
         let ots: str = llvm_ty_str(mut c, to_opt.ty)
         let tg: u32 = fresh_reg(mut c)
         let has_to: u32 = fresh_reg(mut c)
@@ -2120,6 +2201,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
     let target: u64 = layer_call_target(mut c, fn_idx, ctok)
     let fi: FnInfo = c.fns[target]
     let _ = eat_kind(mut c, TK_LPAREN)
+    let args_at: u64 = c.pos
     let arg_regs: Vec<u32> = Vec.new()
     let arg_is_ptr: Vec<u8> = Vec.new()
     let arg_tys: Vec<u32> = Vec.new()
@@ -2263,6 +2345,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
         pi = pi + 1u64
     }
     if pi != fi.param_count.to_u64() { record_err_tok(mut c, "argument count mismatch", ctok) }
+    args_after(mut c, mut arg_regs, arg_is_ptr, args_at)
 
     let res_r: u32 = if fi.ret_ty == TY_VOID { 0u32 } else { fresh_reg(mut c) }
     c.fn_body.push("  ")
@@ -2643,6 +2726,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
         pi = 1u64
     }
     let _ = eat_kind(mut c, TK_LPAREN)
+    let args_at: u64 = c.pos
     while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
         let is_m_arg: bool = eat_kind(mut c, TK_MUT)
         let mv_li: i64 = if eat_kind(mut c, TK_MOVE) { peek_bare_move_local(mut c) } else { -1i64 }
@@ -2677,6 +2761,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
             pi = pi + 1u64
         }
     }
+    args_after(mut c, mut arg_regs, arg_is_ptr, args_at)
     let fi_i: u64 = 0u64
     while fi_i < tpc {
         if inf[fi_i].ty == TY_VOID { inf[fi_i] = TypeSpec { ty: TY_U64, elem: TY_VOID } }
@@ -2835,7 +2920,9 @@ pub fn check_builtin_method(mut c: Compiler, ty: u32, elem: u32, m: LexTok, args
 }
 
 @noinline
-pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
+pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val {
+    let p: PlaceRef = at
+    let args_at: u64 = c.pos + 1u64
     let mfi: i64 = find_method_for_ty(mut c, p.ty, p.elem, mtok.start, mtok.end)
     if mfi >= 0i64 {
         if c.fns[mfi.to_u64()].tparam_count > 0u32 {
@@ -2881,6 +2968,7 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     }
     c.exp_ty = sv_et; c.exp_elem = sv_ee
     let _ = eat_kind(mut c, TK_RPAREN)
+    p = place_after(mut c, p, args_at)
     let sized: bool = adds || src_eq_lit(c.src, mtok.start, mtok.end, "pop") || src_eq_lit(c.src, mtok.start, mtok.end, "shrink_to_fit") || src_eq_lit(c.src, mtok.start, mtok.end, "clone")
         || src_eq_lit(c.src, mtok.start, mtok.end, "recv") || src_eq_lit(c.src, mtok.start, mtok.end, "try_recv")
     if sized && !(p.ty == TY_CHAN && src_eq_lit(c.src, mtok.start, mtok.end, "clone")) && !check_elem_known(mut c, p.ty, p.elem, mtok) { return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID } }
@@ -5795,6 +5883,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             }
         }
         let p: PlaceRef = emit_place_ptr(mut c)
+        let value_at: u64 = c.pos
         if bare_li >= 0i64 && bare_was_mv { mark_moved(mut c, bare_li) }
         let optok: LexTok = bump_tok(mut c)
         let op: u8 = optok.kind
@@ -5818,6 +5907,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             if ty_is_buf(p.ty) && rhs_shared { mark_aliased(mut c, bare_li.to_u64()) } else { clear_aliased(mut c, bare_li.to_u64()) }
             if ty_is_linear(mut c, p.ty) { mark_linear(mut c, bare_li.to_u64()) }
         }
+        p = place_after(mut c, p, value_at)
         let _ = eat_kind(mut c, TK_SEMI)
         let ts: str = llvm_ty_str(mut c, p.ty)
         if op == TK_PLUSEQ || op == TK_MINUSEQ {
@@ -5963,6 +6053,8 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_self_elem = TY_VOID
             c.block_depth = 0u32
             c.next_reg = 1u32
+            c.place_steps.clear()
+            c.place_from = 0u64
             c.next_lbl = 1u32
             c.cur_ret_ty = TY_VOID
             c.cur_ret_elem = TY_VOID
@@ -6011,6 +6103,8 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_self_elem = fi.owner_elem
             c.block_depth = 0u32
             c.next_reg = 1u32
+            c.place_steps.clear()
+            c.place_from = 0u64
             c.next_lbl = 1u32
             c.cur_ret_ty = fi.ret_ty
             c.cur_ret_elem = fi.ret_elem
