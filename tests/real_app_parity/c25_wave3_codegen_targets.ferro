@@ -158,6 +158,7 @@ test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
     let syms: str = if nm_rc == 0i32 { std.sys.Fs.read_str("${dir}/nm.txt") } else { "" }
     let and_ir: str = if rc == 0i32 { std.sys.Fs.read_str("${dir}/and.ll") } else { "" }
     let _ = std.sys.Process.exec_sh("rm -rf '${dir}'")
+    std.sys.Stdio.write_out("c25_05: build ${rc} obj ${obj_rc} file ${ft_rc} ${hft_rc} ar ${ar_rc} nm ${nm_rc}\n  object: ${hft}  members: ${art}  symbols: ${syms}\n")
     assert w1 && w2 && rc == 0i32 && obj_rc == 0i32 && ft_rc == 0i32 && hft_rc == 0i32 && ar_rc == 0i32 && nm_rc == 0i32
     assert exe_cross_rc != 0i32 && dang_rc != 0i32
     assert c25_has(ft, "ar archive")
