@@ -29,7 +29,17 @@ for file in std/math std/mime pkg/tls/lib; do "$ferro" test "$file.ferro"; done
 wait
 for log in "$work"/*.log; do
     [ -e "$log" ] || continue
-    [ ! -e "${log%.log}.failed" ] || { cat "$log"; echo "$(basename "$log" .log) failed" >&2; exit 1; }
+    if [ -e "${log%.log}.failed" ]; then
+        name=$(basename "$log" .log)
+        cat "$log"
+        clang --version | head -1
+        # The compiler does not say which test failed, so run them one by one.
+        for id in $(sed -n 's/^test "\(c[0-9]*_[0-9]*\)_.*/\1/p' "tests/real_app_parity/$name" 2>/dev/null); do
+            FERRO_BIN=$ferro "$ferro" test "tests/real_app_parity/$name" -k "$id" > "$work/one" 2>&1 || { echo "$id failed:"; cat "$work/one"; }
+        done
+        echo "$name failed" >&2
+        exit 1
+    fi
     echo "$(basename "$log" .log): $(tail -1 "$log")"
 done
 echo "All compiler tests pass"
