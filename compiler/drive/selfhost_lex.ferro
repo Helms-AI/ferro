@@ -1114,19 +1114,3 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
 pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, mut plan: LinkPlan, mut pkg_err: str) -> u64 {
     load_blood_project_mapped_caps_scoped(mut out, mut files, mut cap_scopes, target, include_tests, "", mut plan, mut pkg_err)
 }
-
-pub fn load_blood_project_mapped(mut out: str, mut files: Vec<SourceFile>, target: str, include_tests: bool) -> u64 {
-    let scopes: Vec<PkgCapScope> = Vec.new()
-    let plan: LinkPlan = link_plan_new(false)
-    let perr: str = ""
-    load_blood_project_mapped_caps_scoped(mut out, mut files, mut scopes, target, include_tests, "", mut plan, mut perr)
-}
-
-pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -> u64 {
-    let files: Vec<SourceFile> = Vec.new()
-    load_blood_project_mapped(mut out, mut files, target, include_tests)
-}
-
-pub fn load_blood_sources_into(mut out: str, target: str) -> u64 {
-    load_blood_project_into(mut out, target, true)
-}

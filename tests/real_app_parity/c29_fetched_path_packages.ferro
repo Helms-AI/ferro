@@ -202,3 +202,89 @@ test "c29_04_path_packages_of_the_app_keep_working" {
     }
     c29_drop(root)
 }
+
+priv fn c29_git_dep(root: str, name: str, extra: str) -> str {
+    "Dep { name: \"${name}\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"${name}\" }${extra} }"
+}
+
+// Writes a plugger.lock that names the same provider sources for every target a host can have.
+priv fn c29_plugger(root: str, sources: str) {
+    let t: str = "{\"sources\":[${sources}],\"link_flags\":[]}"
+    assert std.sys.Fs.write_str("${root}/app/plugger.lock", "{\"schema_version\":1,\"targets\":{\"macos-arm64\":${t},\"linux-x86_64\":${t},\"linux-aarch64\":${t}}}\n")
+}
+
+priv fn c29_lock_in(bin: str, root: str, dir: str) -> i32 {
+    std.sys.Process.exec_sh("cd '${root}/${dir}' && rm -f package.lock && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >'${root}/out' 2>&1")
+}
+
+test "c29_05_plugger_providers_cannot_widen_what_they_fetch" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c29_plugger_test"
+    c29_fresh(root)
+    let both: str = "extern fn getpid() -> i32\npub fn v() -> u64 { getpid().to_u64() + std.sys.Env.var(\"HOME\").len() }"
+    c29_pkg("${root}/repo/p", "p", "", both)
+    c29_pkg("${root}/repo/q", "q", "    caps: [.Env]", c29_env())
+    c29_pkg("${root}/repo/wrap", "wrap", "    deps: [${c29_path_dep("wrap_in", "in", ", caps: [.Env], allow_ffi: true")}]", "pub fn v() -> u64 { wrap_in.v() }")
+    c29_pkg("${root}/repo/wrap/in", "wrap_in", "", both)
+    c29_commit(root)
+
+    // The app has a limited package of its own, and a second provider loads after the first.
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\nextern fn getppid() -> i32\npub fn main() -> u8 { if prov.v() + last.v() + q.v() + getppid().to_u64() > 0u64 { 0u8 } else { 1u8 } }\n")
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"app\"\n    deps: [${c29_git_dep(root, "q", ", caps: [.Env]")}]\n}\n")
+    assert c29_run(bin, root, "pkg lock") == 0i32
+    // Providers keep their own authority, whatever `caps` their manifest lists.
+    let own: str = "extern fn getuid() -> u32\npub fn own() -> u64 { getuid().to_u64() + std.sys.Env.var(\"HOME\").len() }"
+    c29_pkg("${root}/prov", "prov", "    caps: []\n    deps: []", "${own}\npub fn v() -> u64 { own() }")
+    c29_pkg("${root}/last", "last", "    caps: []", "extern fn getgid() -> u32\npub fn v() -> u64 { getgid().to_u64() + std.sys.Env.var(\"HOME\").len() }")
+    c29_plugger(root, "\"../prov\",\"../last\"")
+    assert c29_run(bin, root, "check . --plugger plugger.lock") == 0i32
+    assert c29_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 0i32
+    assert std.sys.Process.exec_sh("'${root}/run'") == 0i32
+
+    // 1. What a provider fetches is limited by the provider's lock.
+    c29_pkg("${root}/prov", "prov", "    deps: [${c29_git_dep(root, "p", "")}]", "${own}\npub fn v() -> u64 { own() + p.v() }")
+    assert c29_lock_in(bin, root, "prov") == 0i32
+    assert c29_run(bin, root, "check . --plugger plugger.lock") == 1i32
+    assert c29_has(c29_out(root), "2 error(s)")
+    assert c29_has(c29_out(root), "external package 'p' uses extern fn")
+    assert c29_has(c29_out(root), "capability .Env not granted to package 'p'")
+    assert c29_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 1i32
+    assert c29_has(c29_out(root), "external package 'p' uses extern fn")
+
+    // 2. So is a package nested in what it fetches.
+    c29_pkg("${root}/prov", "prov", "    deps: [${c29_git_dep(root, "wrap", "")}]", "${own}\npub fn v() -> u64 { own() + wrap.v() }")
+    assert c29_lock_in(bin, root, "prov") == 0i32
+    assert c29_run(bin, root, "check . --plugger plugger.lock") == 1i32
+    assert c29_has(c29_out(root), "external package 'wrap_in'") && c29_has(c29_out(root), "capability .Env not granted to package 'wrap_in'")
+
+    // 3. Approved packages still build and run.
+    c29_pkg("${root}/prov", "prov", "    deps: [${c29_git_dep(root, "q", ", caps: [.Env]")}]", "${own}\npub fn v() -> u64 { own() + q.v() }")
+    assert c29_lock_in(bin, root, "prov") == 0i32
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"app\"\n}\n")
+    let _ = std.sys.Process.exec_sh("rm -f '${root}/app/package.lock'")
+    assert c29_run(bin, root, "check . --plugger plugger.lock") == 0i32
+    assert c29_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 0i32
+    assert std.sys.Process.exec_sh("'${root}/run'") == 0i32
+
+    // 4. A provider that cannot be loaded stops the command, and the reason is shown.
+    c29_pkg("${root}/prov", "prov", "    deps: [${c29_git_dep(root, "q", "")}]", "${own}\npub fn v() -> u64 { own() + q.v() }")
+    assert c29_run(bin, root, "check . --plugger plugger.lock") == 1i32
+    assert c29_has(c29_out(root), "dependency 'q' requires caps") && c29_has(c29_out(root), "../prov")
+    assert c29_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 1i32
+    assert c29_has(c29_out(root), "dependency 'q' requires caps")
+    c29_drop(root)
+}
+
+test "c29_06_plugger_providers_link_what_they_declare" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 || std.sys.Process.exec_sh("test \"$(uname -s)\" = Darwin") != 0i32 { return }
+    let root: str = "/tmp/c29_plugger_link_test"
+    c29_fresh(root)
+    c29_pkg("${root}/prov", "prov", "    ffi: Ffi { macos: Link { libs: [\"z\"] } }", "extern fn zlibCompileFlags() -> u64\npub fn v() -> u64 { zlibCompileFlags() }")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { if prov.v() > 0u64 { 0u8 } else { 1u8 } }\n")
+    c29_plugger(root, "\"../prov\"")
+    assert c29_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 0i32
+    assert std.sys.Process.exec_sh("'${root}/run'") == 0i32
+    c29_drop(root)
+}
