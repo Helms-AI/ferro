@@ -56,6 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A type that contains itself, and `race_ok` arms that give different types, are now errors. Before, the program used the wrong memory.
 - `catch` no longer takes an error of an enum with more than 32 variants for an error of another enum.
 - `catch { E.R { .. } => .. }` now finds the variant `R` of `E` when a struct is also called `R`.
+- The rules for moved values, `Box` and views of a local array now hold for every local of a function. Before, the compiler did not check a function's locals after the first 64, so a large function could use freed memory.
+- In a struct with more than 64 fields, a field after the 64th keeps the value it is given. Before, its default replaced that value.
 - `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
 - When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
 - `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.

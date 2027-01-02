@@ -1,0 +1,47 @@
+// The rules for locals and fields hold in a large function and a large struct too, not only for the first 64.
+namespace c43;
+
+priv fn c43_run(n: u64, top: str, body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    let pad: str = ""
+    for i in 0..n { pad.push("let x${i}: u64 = ${i}u64\n") }
+    assert std.sys.Fs.write_str("${dir}/pad", pad) && std.sys.Fs.write_str("${dir}/in", "namespace z;\nfn eat(v: Vec<u64>) { }\n${top}\npub fn main() -> u8 {\n${body}\n}\n")
+    std.sys.Process.capture_sh("cd '${dir}' && sed -e '/^PAD\$/r pad' -e '/^PAD\$/d' in > p.ferro && '${bin}' run p.ferro > log 2>&1; echo exit $?; grep error: log; rm -f p.ferro in pad log; rmdir '${dir}'")
+}
+// The same answer whether the value is local number 1, 64, 65, or 200
+priv fn c43_always(want: str, top: str, body: str) -> bool {
+    let sizes: Vec<u64> = [0u64, 63u64, 64u64, 70u64, 200u64]
+    for i in 0..sizes.len() {
+        let out: str = c43_run(sizes[i], top, body)
+        if !out.contains(want) { std.sys.Stdio.write_out("${sizes[i]} locals: ${out}\n"); return false }
+    }
+    true
+}
+
+test "a_view_of_a_local_array_cannot_be_returned" {
+    assert c43_always("cannot return a view of a local fixed array", "fn f() -> [u64] {\nPAD\n let a: [u64; 4] = [7u64; 4]\n let v: [u64] = a.view_of()\n v }", "let q: [u64] = f()\n 0u8")
+}
+
+test "a_moved_local_cannot_be_used" {
+    assert c43_always("use of moved local", "", "PAD\n let b: Vec<u64> = [7u64]\n eat(move b)\n b.push(1u64)\n 0u8")
+    assert c43_always("exit 0", "", "PAD\n let b: Vec<u64> = [7u64]\n eat(move b)\n b = [8u64]\n b.push(1u64)\n 0u8")
+}
+
+test "a_box_is_used_up_exactly_once" {
+    let mk: str = "PAD\n let b: Box<u64> = Box.new(7u64)\n let n: u64 = 1u64\n"
+    let take: str = "let _q: u64 = b.into_inner()"
+    assert c43_always("unconsumed linear Box", "", "${mk} 0u8")
+    assert c43_always("use of moved local", "", "${mk} ${take}\n let r: u64 = b.into_inner()\n 0u8")
+    assert c43_always("only one branch", "", "${mk} if n == 0u64 { ${take} }\n 0u8")
+    assert c43_always("inside loop", "", "${mk} for i in 0..2u64 { ${take} }\n 0u8")
+    assert c43_always("exit 0", "", "${mk} if n == 0u64 { ${take} } else { ${take} }\n 0u8")
+}
+
+test "a_field_keeps_the_value_that_it_is_given" {
+    let fields: str = ""
+    for i in 0..70u64 { fields.push("f${i}: u64 = 100u64, ") }
+    let out: str = c43_run(0u64, "struct P { ${fields} last: u64 = 1u64 }\nstruct G<T> { ${fields} v: T, last: u64 = 1u64 }", "let p: P = P { f3: 4u64, f69: 6u64, last: 5u64 }\n let g: G<u64> = G { v: 2u64, last: 7u64 }\n if p.f3 == 4u64 && p.f69 == 6u64 && p.f68 == 100u64 && p.last == 5u64 && g.v == 2u64 && g.last == 7u64 && g.f69 == 100u64 { 0u8 } else { 1u8 }")
+    assert out.contains("exit 0")
+}

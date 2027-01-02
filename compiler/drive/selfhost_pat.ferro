@@ -18,7 +18,7 @@ pub fn has_defers(c: Compiler, min_bdepth: u32, min_ldepth: u32) -> bool {
 @noinline
 pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
     if !has_defers(c, min_bdepth, min_ldepth) || (c.in_defer && min_bdepth == 0u32 && min_ldepth.to_u64() <= c.defer_loops) { return () }
-    let sv_mv: u64 = c.moved_mask
+    let sv_mv: IndexSet = c.moved_set
     let flag_r: u32 = fresh_reg(mut c); let tag_r: u32 = fresh_reg(mut c)
     let bytes_ty: u32 = intern_array_ty(mut c, TY_U8, 128u32)
     let flag_slot: u32 = emit_alloca_slot(mut c, TY_BOOL); let tag_slot: u32 = emit_alloca_slot(mut c, TY_U32); let buf_slot: u32 = emit_alloca_slot(mut c, bytes_ty)
@@ -34,7 +34,7 @@ pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
         let d: DeferInfo = c.defers[i]
         if d.block_depth >= min_bdepth && d.loop_depth >= min_ldepth { emit_deferred(mut c, d) }
     }
-    c.moved_mask = sv_mv
+    c.moved_set = sv_mv
     // The first error wins. Without one, an error that the deferred code left behind stays.
     let back_r: u32 = fresh_reg(mut c); let old_tag: u32 = fresh_reg(mut c)
     let l_err: u32 = fresh_lbl(mut c); let l_end: u32 = fresh_lbl(mut c)
@@ -246,7 +246,7 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
                     let li: i64 = find_local_idx(mut c, fnm.start, fnm.end)
                     if li >= 0i64 {
                         let loc: LocalInfo = c.locals[li.to_u64()]
-                        if is_local_moved(c.moved_mask, li.to_u64()) { record_err_tok(mut c, "use of moved local", fnm) }
+                        if set_has(c.moved_set, li.to_u64()) { record_err_tok(mut c, "use of moved local", fnm) }
                         if ty_is_buf(loc.ty) { mark_aliased(mut c, li.to_u64()) }
                         let ev_s: Val = load_place(mut c, PlaceRef { reg: loc.slot, ty: loc.ty, elem: loc.elem, addr_kind: if loc.is_ref { 2u8 } else { 0u8 } })
                         if ty_is_linear(mut c, loc.ty) { mark_moved(mut c, li) }
@@ -720,19 +720,19 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
     let res_elem: u32 = c.exp_elem
     let res_slot: u32 = if res_ty != TY_VOID { emit_alloca_slot(mut c, res_ty) } else { 0u32 }
     let any_open: bool = false
-    let pre_mv: u64 = c.moved_mask
-    let pre_lin: u64 = c.linear_mask
-    let pre_al: u64 = c.aliased_mask
-    let acc_mv: u64 = 0u64
-    let acc_al: u64 = 0u64
+    let pre_mv: IndexSet = c.moved_set
+    let pre_lin: IndexSet = c.linear_set
+    let pre_al: IndexSet = c.aliased_set
+    let acc_mv: IndexSet = empty_set()
+    let acc_al: IndexSet = empty_set()
     let acc_sh: bool = false
     let has_acc: bool = false
     let cov: PatCover = PatCover { mask: 0u64, is_wild: false }
 
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-        c.moved_mask = pre_mv
-        c.linear_mask = pre_lin
-        c.aliased_mask = pre_al
+        c.moved_set = pre_mv
+        c.linear_set = pre_lin
+        c.aliased_set = pre_al
         c.buf_rhs_shared = false
         let saved_locs: u64 = c.locals.len()
         let l_arm: u32 = fresh_lbl(mut c)
@@ -766,23 +766,23 @@ pub fn emit_match_expr(mut c: Compiler) -> Val {
         }
         while c.locals.len() > saved_locs { let _ = c.locals.pop() }
         if !c.terminated {
-            if !has_acc { acc_mv = c.moved_mask; acc_al = c.aliased_mask; acc_sh = c.buf_rhs_shared; has_acc = true }
+            if !has_acc { acc_mv = c.moved_set; acc_al = c.aliased_set; acc_sh = c.buf_rhs_shared; has_acc = true }
             else {
-                if ((acc_mv ^ c.moved_mask) & pre_lin) != 0u64 {
+                if set_differs(acc_mv, c.moved_set, pre_lin) {
                     record_err_tok(mut c, "linear value consumed in only one match arm", mtok)
                 }
-                acc_mv = acc_mv | c.moved_mask
-                acc_al = acc_al | c.aliased_mask
+                acc_mv = set_or(acc_mv, c.moved_set)
+                acc_al = set_or(acc_al, c.aliased_set)
                 acc_sh = acc_sh || c.buf_rhs_shared
             }
         }
         emit_lbl_def(mut c, l_next.to_u64())
     }
     let _ = eat_kind(mut c, TK_RBRACE)
-    c.moved_mask = if has_acc { acc_mv } else { pre_mv }
-    c.aliased_mask = if has_acc { acc_al } else { pre_al }
+    c.moved_set = if has_acc { acc_mv } else { pre_mv }
+    c.aliased_set = if has_acc { acc_al } else { pre_al }
     c.buf_rhs_shared = if has_acc { acc_sh } else { false }
-    c.linear_mask = pre_lin
+    c.linear_set = pre_lin
     if !pat_covers_all(mut c, subj.ty, cov) {
         record_err_tok(mut c, "non-exhaustive match", mtok)
     }
@@ -939,15 +939,15 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     clo_sig.push(" @__sh_clo_")
     clo_sig.push_u64(cid.to_u64())
     clo_sig.push("(ptr %env_p")
-    let sv_mv_clo: u64 = c.moved_mask
-    let sv_lin_clo: u64 = c.linear_mask
-    let sv_al_clo: u64 = c.aliased_mask
-    let sv_sv_clo: u64 = c.stack_view_mask
+    let sv_mv_clo: IndexSet = c.moved_set
+    let sv_lin_clo: IndexSet = c.linear_set
+    let sv_al_clo: IndexSet = c.aliased_set
+    let sv_sv_clo: IndexSet = c.stack_view_set
     let sv_saw_clo: bool = c.saw_stack_view
-    c.stack_view_mask = 0u64
+    c.stack_view_set = empty_set()
     c.saw_stack_view = false
-    c.linear_mask = 0u64
-    c.moved_mask = c.moved_mask | (sv_lin_clo & (18446744073709551615u64 ^ sv_mv_clo))
+    c.linear_set = empty_set()
+    c.moved_set = set_or(c.moved_set, set_minus(sv_lin_clo, sv_mv_clo))
     let clo_tok: LexTok = peek_tok(mut c)
     let clo_pbase: u64 = c.locals.len()
     let pi: u64 = 0u64
@@ -986,11 +986,11 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     if !c.terminated {
         check_unconsumed_linear(mut c, clo_pbase, clo_tok)
     }
-    c.moved_mask = sv_mv_clo
-    c.linear_mask = sv_lin_clo
-    c.aliased_mask = sv_al_clo
+    c.moved_set = sv_mv_clo
+    c.linear_set = sv_lin_clo
+    c.aliased_set = sv_al_clo
     if !c.terminated && last_v.ty != TY_VOID { check_view_escape(mut c, last_v.ty, clo_tok) }
-    c.stack_view_mask = sv_sv_clo
+    c.stack_view_set = sv_sv_clo
     c.saw_stack_view = sv_saw_clo
     let _ = eat_kind(mut c, TK_RBRACE)
     if !c.terminated {
@@ -1149,15 +1149,15 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
 }
 
 pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
-    let pre_mv: u64 = c.moved_mask
-    let acc_mv: u64 = 0u64
+    let pre_mv: IndexSet = c.moved_set
+    let acc_mv: IndexSet = empty_set()
     let has_acc: bool = false
     c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
     let tag_r: u32 = fresh_reg(mut c)
     emit_v_eq(mut c, tag_r.to_u64(), "load i32, ptr @__sh_err_tag, align 4\n")
     if eat_kind(mut c, TK_LBRACE) {
         while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
-            c.moved_mask = pre_mv
+            c.moved_set = pre_mv
             let saved_locs: u64 = c.locals.len()
             let pt: LexTok = bump_tok(mut c)
             let vtok: LexTok = pt
@@ -1295,14 +1295,14 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
             }
             while c.locals.len() > saved_locs { let _ = c.locals.pop() }
             if !c.terminated {
-                if !has_acc { acc_mv = c.moved_mask; has_acc = true }
-                else { acc_mv = acc_mv | c.moved_mask }
+                if !has_acc { acc_mv = c.moved_set; has_acc = true }
+                else { acc_mv = set_or(acc_mv, c.moved_set) }
             }
             emit_lbl_def(mut c, nxt_l.to_u64())
         }
         let _ = eat_kind(mut c, TK_RBRACE)
     }
-    c.moved_mask = if has_acc { acc_mv } else { pre_mv }
+    c.moved_set = if has_acc { acc_mv } else { pre_mv }
     emit_br_lbl(mut c, l_end.to_u64())
 }
 
@@ -1680,20 +1680,20 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
         ui = ui + 1u64
     }
 
-    let sv_mv_fk: u64 = c.moved_mask
-    let sv_lin_fk: u64 = c.linear_mask
-    let sv_al_fk: u64 = c.aliased_mask
-    c.linear_mask = 0u64
-    c.moved_mask = c.moved_mask | (sv_lin_fk & (18446744073709551615u64 ^ sv_mv_fk))
+    let sv_mv_fk: IndexSet = c.moved_set
+    let sv_lin_fk: IndexSet = c.linear_set
+    let sv_al_fk: IndexSet = c.aliased_set
+    c.linear_set = empty_set()
+    c.moved_set = set_or(c.moved_set, set_minus(sv_lin_fk, sv_mv_fk))
     let sv_fork_d: u32 = c.in_fork_depth
     c.in_fork_depth = sv_fork_d + 1u32
     let ftok: LexTok = peek_tok(mut c)
     let body_v: Val = emit_block(mut c, true)
     check_runtime_room(mut c, body_v.ty, "task result", ftok)
     c.in_fork_depth = sv_fork_d
-    c.moved_mask = sv_mv_fk
-    c.linear_mask = sv_lin_fk
-    c.aliased_mask = sv_al_fk
+    c.moved_set = sv_mv_fk
+    c.linear_set = sv_lin_fk
+    c.aliased_set = sv_al_fk
     let res_ty: u32 = body_v.ty
     if !c.terminated && res_ty != TY_VOID {
         let rts: str = llvm_ty_str(mut c, res_ty)
@@ -1869,11 +1869,11 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
             ui = ui + 1u64
         }
 
-        let sv_mv_ra: u64 = c.moved_mask
-        let sv_lin_ra: u64 = c.linear_mask
-        let sv_al_ra: u64 = c.aliased_mask
-        c.linear_mask = 0u64
-        c.moved_mask = c.moved_mask | (sv_lin_ra & (18446744073709551615u64 ^ sv_mv_ra))
+        let sv_mv_ra: IndexSet = c.moved_set
+        let sv_lin_ra: IndexSet = c.linear_set
+        let sv_al_ra: IndexSet = c.aliased_set
+        c.linear_set = empty_set()
+        c.moved_set = set_or(c.moved_set, set_minus(sv_lin_ra, sv_mv_ra))
         let sv_in_try: bool = c.in_try
         let sv_tcl: u32 = c.try_catch_lbl
         let sv_tbd: u32 = c.try_block_depth
@@ -1984,9 +1984,9 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         c.cur_ret_elem = sv_rel
         c.terminated = sv_term
         c.block_depth = sv_bdepth
-        c.moved_mask = sv_mv_ra
-        c.linear_mask = sv_lin_ra
-        c.aliased_mask = sv_al_ra
+        c.moved_set = sv_mv_ra
+        c.linear_set = sv_lin_ra
+        c.aliased_set = sv_al_ra
 
         let _ = eat_kind(mut c, TK_COMMA)
     }
@@ -2285,11 +2285,11 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
         ui = ui + 1u64
     }
 
-    let sv_mv_fn: u64 = c.moved_mask
-    let sv_lin_fn: u64 = c.linear_mask
-    let sv_al_fn: u64 = c.aliased_mask
-    c.linear_mask = 0u64
-    c.moved_mask = c.moved_mask | (sv_lin_fn & (18446744073709551615u64 ^ sv_mv_fn))
+    let sv_mv_fn: IndexSet = c.moved_set
+    let sv_lin_fn: IndexSet = c.linear_set
+    let sv_al_fn: IndexSet = c.aliased_set
+    c.linear_set = empty_set()
+    c.moved_set = set_or(c.moved_set, set_minus(sv_lin_fn, sv_mv_fn))
     let l_wloop: u32 = fresh_lbl(mut c); let l_wbody: u32 = fresh_lbl(mut c); let l_wexit: u32 = fresh_lbl(mut c)
     c.fn_body.push("  br label %L"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push("\nL"); c.fn_body.push_u64(l_wloop.to_u64()); c.fn_body.push(":\n")
     let is_c: u32 = fresh_reg(mut c); let l_claim: u32 = fresh_lbl(mut c)
@@ -2357,9 +2357,9 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     c.next_reg = sv_reg; c.next_lbl = sv_lbl
     c.cur_ret_ty = sv_rty; c.cur_ret_elem = sv_rel
     c.terminated = sv_term; c.block_depth = sv_bdepth
-    c.moved_mask = sv_mv_fn
-    c.linear_mask = sv_lin_fn
-    c.aliased_mask = sv_al_fn
+    c.moved_set = sv_mv_fn
+    c.linear_set = sv_lin_fn
+    c.aliased_set = sv_al_fn
 
     // Spawn W = min(cnt_v, max_v) worker pthreads, then join all W
     let lt_w: u32 = fresh_reg(mut c); let wcnt: u32 = fresh_reg(mut c)
