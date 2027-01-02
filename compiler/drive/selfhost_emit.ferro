@@ -953,7 +953,9 @@ pub fn check_fn_needs(mut c: Compiler, fn_idx: u64, tok: LexTok) {
     let j: u64 = 0u64
     while j < fi.needs_count.to_u64() {
         let n: NameSpan = c.fn_needs[fi.needs_start.to_u64() + j]
-        check_svc_cap(mut c, n.s, n.e, tok)
+        // `provide` already gave a layer what it needs, so its callers do not declare that.
+        let given: bool = fi.layer_idx >= 0i32 && (find_layer_pick(mut c, n.s, n.e, c.cur_picks.len()) >= 0i64 || is_layer_base(mut c))
+        if !given { check_svc_cap(mut c, n.s, n.e, tok) }
         j = j + 1u64
     }
 }
@@ -1917,11 +1919,90 @@ pub fn push_fn_sym(mut out: str, mut c: Compiler, fi: FnInfo, allow_main: bool) 
     }
 }
 
+// True in the original of a function that needs a choice of layers. Every call uses a copy of it.
+pub fn is_layer_base(mut c: Compiler) -> bool {
+    if c.cur_fn_idx < 0i32 { return false }
+    let fi: FnInfo = c.fns[c.cur_fn_idx.to_u64()]
+    if fi.is_main { return false }
+    let i: u64 = 0u64
+    while i < c.layer_copies.len() {
+        if c.layer_copies[i].fn_idx.to_i32() == c.cur_fn_idx { return false }
+        i = i + 1u64
+    }
+    fn_needs_choice(mut c, fi, 0u32)
+}
+
+// Return the copy of a function that is compiled for the layers provided here.
+@noinline
+pub fn layer_call_target(mut c: Compiler, fn_idx: u64, tok: LexTok) -> u64 {
+    let fi: FnInfo = c.fns[fn_idx]
+    let depth: u64 = c.cur_picks.len()
+    let own: i64 = if fi.layer_idx >= 0i32 { find_layer_pick(mut c, fi.owner_s, fi.owner_e, depth) } else { -1i64 }
+    if fi.layer_idx >= 0i32 && own < 0i64 && has_layer_choice(mut c, fi.owner_s, fi.owner_e, 0u32) {
+        if !is_layer_base(mut c) { record_err_tok(mut c, "missing capability", tok) }
+        return fn_idx
+    }
+    if !fn_needs_choice(mut c, fi, 0u32) { return fn_idx }
+    let used: Vec<bool> = Vec.new()
+    while used.len() < depth { used.push(false) }
+    let ni: u64 = 0u64
+    while ni < fi.needs_count.to_u64() {
+        let n: NameSpan = c.fn_needs[fi.needs_start.to_u64() + ni]
+        let is_own: bool = own >= 0i64 && src_spans_eq(c.src, n.s, n.e, fi.owner_s, fi.owner_e)
+        let limit: u64 = if is_own { own.to_u64() } else { depth }
+        if has_layer_choice(mut c, n.s, n.e, 0u32) && find_layer_pick(mut c, n.s, n.e, limit) < 0i64 {
+            if !is_layer_base(mut c) { record_err_tok(mut c, "missing capability", tok) }
+            return fn_idx
+        }
+        mark_layer_picks(mut c, mut used, n.s, n.e, limit)
+        ni = ni + 1u64
+    }
+    let picks: Vec<LayerPick> = Vec.new()
+    let ui: u64 = 0u64
+    while ui < depth {
+        if used[ui] { picks.push(c.cur_picks[ui]) }
+        ui = ui + 1u64
+    }
+    if picks.len() == 0u64 { return fn_idx }
+    let ci: u64 = 0u64
+    while ci < c.layer_copies.len() {
+        let known: LayerCopy = c.layer_copies[ci]
+        if known.base_idx.to_u64() == fn_idx && known.pick_count.to_u64() == picks.len() {
+            let k: u64 = 0u64
+            while k < picks.len() && c.copy_picks[known.pick_start.to_u64() + k].layer_idx == picks[k].layer_idx { k = k + 1u64 }
+            if k == picks.len() { return known.fn_idx.to_u64() }
+        }
+        ci = ci + 1u64
+    }
+    let di: u64 = 0u64
+    while di < c.ast_decls.len() && (c.ast_decls[di].kind == DK_TEST || c.ast_decls[di].fn_idx.to_u64() != fn_idx) { di = di + 1u64 }
+    if di == c.ast_decls.len() { return fn_idx }
+    if c.layer_copies.len() >= 4096u64 || picks.len() > 64u64 {
+        record_err_tok(mut c, "too many combinations of layers", tok)
+        return fn_idx
+    }
+    let copy_idx: u32 = c.fns.len().to_u32()
+    let copy: FnInfo = fi
+    copy.idx_id = copy_idx
+    copy.is_pub = false
+    copy.next_hash = 0u32
+    c.fns.push(copy)
+    let pick_start: u32 = c.copy_picks.len().to_u32()
+    let pi: u64 = 0u64
+    while pi < picks.len() { c.copy_picks.push(picks[pi]); pi = pi + 1u64 }
+    c.layer_copies.push(LayerCopy { base_idx: fn_idx.to_u32(), fn_idx: copy_idx, pick_start: pick_start, pick_count: picks.len().to_u32() })
+    let decl: AstDecl = c.ast_decls[di]
+    decl.fn_idx = copy_idx
+    c.ast_decls.push(decl)
+    copy_idx.to_u64()
+}
+
 @noinline
 pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p: PlaceRef) -> Val {
-    let fi: FnInfo = c.fns[fn_idx]
     let ctok: LexTok = peek_tok(mut c)
     check_fn_needs(mut c, fn_idx, ctok)
+    let target: u64 = layer_call_target(mut c, fn_idx, ctok)
+    let fi: FnInfo = c.fns[target]
     let _ = eat_kind(mut c, TK_LPAREN)
     let arg_regs: Vec<u32> = Vec.new()
     let arg_is_ptr: Vec<u8> = Vec.new()
@@ -2475,8 +2556,9 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
     }
     let mfi: i64 = instantiate_generic_fn(mut c, tmpl_idx, inf, call_tok)
     if mfi < 0i64 { return emit_int_const(mut c, 0u64, TY_U64) }
-    let fi: FnInfo = c.fns[mfi.to_u64()]
     check_fn_needs(mut c, mfi.to_u64(), call_tok)
+    let target: u64 = layer_call_target(mut c, mfi.to_u64(), call_tok)
+    let fi: FnInfo = c.fns[target]
     if pi != fi.param_count.to_u64() { record_err_tok(mut c, "argument count mismatch", call_tok) }
 
     let j0: u64 = 0u64
@@ -2950,7 +3032,8 @@ pub fn emit_ptr_builtin(mut c: Compiler) -> Val {
         let fi_i: i64 = find_fn_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, ft.start, ft.end)
         let r: u32 = fresh_reg(mut c)
         if fi_i >= 0i64 {
-            let fi: FnInfo = c.fns[fi_i.to_u64()]
+            let target: u64 = layer_call_target(mut c, fi_i.to_u64(), ft)
+            let fi: FnInfo = c.fns[target]
             emit_v_eq(mut c, r.to_u64(), "getelementptr i8, ptr @")
             push_fn_sym(mut c.fn_body, mut c, fi, true)
             c.fn_body.push(", i64 0\n")
@@ -3387,8 +3470,8 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                     while fci < c.fns.len() {
                         let cfi: FnInfo = c.fns[fci]
                         if cfi.owner_ty == ev.ty && cfi.param_count == 1u32 && cfi.ret_ty == ev.ty && !c.params[cfi.param_start.to_u64()].is_mut && src_eq_lit(c.src, cfi.name_s, cfi.name_e, "clone") {
-                            clone_fi = fci.to_i64()
                             check_fn_needs(mut c, fci, ct)
+                            clone_fi = layer_call_target(mut c, fci, ct).to_i64()
                             break
                         }
                         fci = fci + 1u64
@@ -5308,6 +5391,22 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
     last_v
 }
 
+// A copy starts with the layers that it was compiled for. Other functions and tests start with none.
+pub fn load_layer_picks(mut c: Compiler, decl: AstDecl) {
+    c.cur_picks.clear()
+    if decl.kind == DK_TEST { return () }
+    let i: u64 = 0u64
+    while i < c.layer_copies.len() {
+        let known: LayerCopy = c.layer_copies[i]
+        if known.fn_idx == decl.fn_idx {
+            let k: u64 = 0u64
+            while k < known.pick_count.to_u64() { c.cur_picks.push(c.copy_picks[known.pick_start.to_u64() + k]); k = k + 1u64 }
+            return ()
+        }
+        i = i + 1u64
+    }
+}
+
 pub fn emit_all_fns(mut c: Compiler) {
     let di: u64 = 0u64
     while di < c.ast_decls.len() {
@@ -5323,6 +5422,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.loops.clear()
             c.defers.clear()
             c.active_services.clear()
+            load_layer_picks(mut c, decl)
             c.cur_targs.clear()
             c.cur_self_ty = TY_VOID
             c.cur_self_elem = TY_VOID
@@ -5358,6 +5458,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.loops.clear()
             c.defers.clear()
             c.active_services.clear()
+            load_layer_picks(mut c, decl)
             c.cur_targs.clear()
             let tbi: u64 = 0u64
             while tbi < fi.mono_bind_count.to_u64() {
@@ -5417,7 +5518,8 @@ pub fn emit_all_fns(mut c: Compiler) {
             }
 
             let rts: str = llvm_ty_str(mut c, fi.ret_ty)
-            let is_ext: bool = fi.is_main || ((c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s)
+            let is_base: bool = fn_needs_choice(mut c, fi, 0u32) && c.cur_picks.len() == 0u64
+            let is_ext: bool = fi.is_main || (!is_base && (c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s)
             let fn_hdr: str = "define "
             if !is_ext { fn_hdr.push("internal ") }
             fn_hdr.push(rts)

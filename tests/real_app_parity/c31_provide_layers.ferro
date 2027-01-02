@@ -1,0 +1,134 @@
+// `provide` must run the layer that it names, whatever the order of declaration.
+namespace c31;
+
+pub service Tick { fn now() -> u64 }
+pub service Name { fn get() -> str }
+
+pub layer TickOne: Tick { fn now() -> u64 { 1u64 } }
+pub layer TickTwo: Tick { fn now() -> u64 { 2u64 } }
+pub layer TickAt(at: u64): Tick { fn now() -> u64 { at } }
+// A layer may use another layer of its own service: the one provided outside it.
+pub layer TickPlusTen: Tick { fn now() -> u64 needs { Tick } { Tick.now() + 10u64 } }
+pub layer TickThree: Tick { fn now() -> u64 { 3u64 } }
+
+pub layer NameA: Name { fn get() -> str { "a" } }
+pub layer NameB: Name { fn get() -> str needs { Tick } { "b${Tick.now()}" } }
+
+priv fn read() -> u64 needs { Tick } { Tick.now() }
+priv fn read_deep(n: u64) -> u64 needs { Tick } { if n == 0u64 { read() } else { read_deep(n - 1u64) } }
+priv fn name_only() -> str needs { Name } { Name.get() }
+priv fn both() -> str needs { Name, Tick } { "${Name.get()}:${Tick.now()}" }
+priv fn inner_override() -> u64 needs { Tick } {
+    let outside: u64 = Tick.now()
+    let inside: u64 = provide { TickTwo } { read() }
+    outside * 100u64 + inside * 10u64 + read()
+}
+priv fn read_with<T>(x: T) -> T needs { Tick } { if Tick.now() == 1u64 { x } else { x + x } }
+
+pub struct Gauge { pub base: u64 }
+impl Gauge { pub fn reading(self) -> u64 needs { Tick } { self.base + Tick.now() } }
+
+test "each_provide_runs_the_layer_that_it_names" {
+    assert (provide { TickOne } { Tick.now() }) == 1u64
+    assert (provide { TickTwo } { Tick.now() }) == 2u64
+    assert (provide { TickThree } { Tick.now() }) == 3u64
+    assert (provide { TickAt(40u64) } { Tick.now() }) == 40u64
+}
+
+test "functions_methods_and_generics_use_the_provided_layer" {
+    assert (provide { TickOne } { read() }) == 1u64
+    assert (provide { TickTwo } { read() }) == 2u64
+    assert (provide { TickOne } { read_deep(3u64) }) == 1u64
+    assert (provide { TickAt(41u64) } { read_deep(3u64) }) == 41u64
+    assert (provide { TickOne } { read_with(21u64) }) == 21u64
+    assert (provide { TickTwo } { read_with(21u64) }) == 42u64
+    let g: Gauge = Gauge { base: 100u64 }
+    assert (provide { TickOne } { g.reading() }) == 101u64
+    assert (provide { TickTwo } { g.reading() }) == 102u64
+}
+
+test "nested_provide_wins_inside_and_ends_with_its_block" {
+    assert (provide { TickOne } { inner_override() }) == 121u64
+    assert (provide { TickThree } { inner_override() }) == 323u64
+    let sum: u64 = provide { TickOne } {
+        let a: u64 = provide { TickAt(5u64) } { provide { TickAt(6u64) } { read() } * 10u64 + read() }
+        a * 10u64 + read()
+    }
+    assert sum == 651u64
+}
+
+test "layers_can_use_other_layers" {
+    assert (provide { TickOne } { provide { TickPlusTen } { read() } }) == 11u64
+    assert (provide { TickTwo, TickPlusTen } { read() }) == 12u64
+    assert (provide { TickTwo, TickPlusTen, TickPlusTen } { read() }) == 22u64
+    assert (provide { TickTwo, TickPlusTen } { provide { TickAt(5u64) } { read() } * 100u64 + read() }) == 512u64
+    // The caller names only the service that it uses, not what the layer needs.
+    assert (provide { NameA } { name_only() }) == "a"
+    assert (provide { TickOne, NameB } { name_only() }) == "b1"
+    assert (provide { TickThree, NameB } { name_only() }) == "b3"
+    assert (provide { NameA, TickOne } { both() }) == "a:1"
+    assert (provide { NameB, TickTwo } { both() }) == "b2:2"
+    assert (provide { TickThree, NameB } { both() }) == "b3:3"
+}
+
+test "a_layer_value_is_read_before_its_layer_starts" {
+    assert (provide { TickOne } { provide { TickAt(Tick.now() + 6u64) } { read() } }) == 7u64
+}
+
+test "background_tasks_keep_the_provided_layer" {
+    provide { std.tasks.PoolTasks, TickAt(8u64) } {
+        let sum: u64 = scope {
+            let a = fork { read() }
+            let b = fork { provide { TickTwo } { read() } }
+            a.join_ok() * 100u64 + b.join_ok() * 10u64 + read()
+        }
+        assert sum == 828u64
+    }
+}
+
+priv fn c31_refused(body: str, reason: str) -> bool {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "target/release/ferro" }
+    let path: str = "/tmp/c31_refused.ferro"
+    if !std.sys.Fs.write_str(path, body) { return false }
+    let found: str = std.sys.Process.capture_sh("'${bin}' check '${path}' 2>&1 | grep -cF '${reason}'")
+    let _ = std.sys.Fs.remove(path)
+    found.len() > 0u64 && found.byte(0u64) != 48u8
+}
+
+test "ambiguous_or_missing_layers_are_refused" {
+    let base: str = "namespace r;\nservice S { fn f() -> u64 }\nlayer A: S { fn f() -> u64 { 1u64 } }\nlayer B: S { fn f() -> u64 { 2u64 } }\n"
+    assert c31_refused("${base}pub fn main() -> u8 { S.f().to_u8() }\n", "missing capability")
+    assert c31_refused("${base}pub fn main() -> u8 needs { S } { S.f().to_u8() }\n", "missing capability")
+    // A layer that calls its own service with nothing provided outside it would never return.
+    assert c31_refused("${base}layer L: S { fn f() -> u64 needs { S } { S.f() } }\npub fn main() -> u8 { provide { L } { S.f().to_u8() } }\n", "missing capability")
+    assert c31_refused("namespace r;\nservice S { fn f() -> u64 fn g() -> u64 }\nlayer A: S { fn f() -> u64 { 1u64 } }\nlayer B: S { fn f() -> u64 { 2u64 } fn g() -> u64 { 3u64 } }\npub fn main() -> u8 { provide { A } { S.g().to_u8() } }\n", "the provided layer does not define this operation")
+    assert c31_refused("${base}service N { fn g() -> u64 }\nlayer M: N { fn g() -> u64 needs { S } { S.f() } }\npub fn main() -> u8 { provide { M } { N.g().to_u8() } }\n", "missing capability")
+    // Each call would need one more combination of layers, without end.
+    assert c31_refused("${base}layer L: S { fn f() -> u64 needs { S } { S.f() } }\nfn grow() -> u64 needs { S } { provide { L } { grow() } }\npub fn main() -> u8 { provide { A } { grow().to_u8() } }\n", "too many combinations of layers")
+    let many: str = "namespace r;\nservice S { fn f() -> u64 }\n"
+    for i in 0..17u64 { many.push("layer L${i}(v: u64): S { fn f() -> u64 { v } }\n") }
+    assert c31_refused("${many}pub fn main() -> u8 { 0u8 }\n", "too many layer values")
+}
+
+// Layers and namespaces: the same layer name in two packages must not be mixed up.
+priv fn c31_two_packages(pick: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "target/release/ferro" }
+    let dir: str = "/tmp/c31_two"
+    let _ = std.sys.Process.exec_sh("mkdir -p ${dir}")
+    let svc: str = "namespace app.svc;\npub service S { fn f() -> u64 }\n"
+    let one: str = "namespace app.one;\npub layer Live: S { fn f() -> u64 { 1u64 } }\n"
+    let two: str = "namespace app.two;\npub layer Live: S { fn f() -> u64 { 2u64 } }\n"
+    let main: str = "namespace app;\npub fn main() -> u8 { provide { ${pick} } { S.f().to_u8() } }\n"
+    assert std.sys.Fs.write_str("${dir}/a_svc.ferro", svc) && std.sys.Fs.write_str("${dir}/b_one.ferro", one)
+    assert std.sys.Fs.write_str("${dir}/c_two.ferro", two) && std.sys.Fs.write_str("${dir}/main.ferro", main)
+    std.sys.Process.capture_sh("rm -f ${dir}/x; '${bin}' build ${dir} -o ${dir}/x >${dir}/log 2>&1 && { ${dir}/x; echo $?; } || tail -1 ${dir}/log")
+}
+
+test "a_layer_name_is_found_in_the_namespace_that_is_written" {
+    assert c31_two_packages("app.one.Live") == "1\n"
+    assert c31_two_packages("app.two.Live") == "2\n"
+    let unclear: str = c31_two_packages("Live")
+    assert !(unclear == "1\n") && !(unclear == "2\n")
+}
