@@ -5,6 +5,14 @@ pub fn blake3_bytes(data: [u8]) -> [u8; 32] {
     std.hash.blake3(data)
 }
 
+pub fn blake3_keyed_bytes(key: [u8; 32], data: [u8]) -> [u8; 32] {
+    std.hash.blake3_keyed(key, data)
+}
+
+pub fn blake3_derive_key_bytes(context: str, material: [u8]) -> [u8; 32] {
+    std.hash.blake3_derive_key(context, material)
+}
+
 pub fn sha256_bytes(data: [u8]) -> [u8; 32] {
     std.hash.sha256(data)
 }

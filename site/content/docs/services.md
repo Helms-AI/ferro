@@ -29,6 +29,8 @@ test "a clock that stands still" {
 
 The compiler connects the layer when it builds, so a call costs the same as a plain function.
 
+A service can have many layers. Each `provide` block uses the layer that it names, and an inner block wins over an outer one.
+
 ## Forget to say so
 
 ```ferro-error
