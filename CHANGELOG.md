@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A program can now declare its own type with the name of a library type, such as `Token`, `Channel` or `Task`. Before, the compiler could use the built-in type instead and return wrong values without an error. Write `std.` and the full name for the library type.
+- Declaring a type with the name of a language type, such as `u64`, `Vec` or `Option`, is now an error.
+- An unprefixed `Ordering`, `Atomic`, `Shared`, `Channel`, `Task`, `CancelToken` or `Box` is now an error when only another namespace declares that name. Write the namespace, or `std.` for the library type.
+- `Option.Some(x)`, `Option.None`, `Result.Ok(x)` and `Result.Err(e)` now work as values, and an unknown variant is an error. Before, they crashed the compiler.
 - `caps` and `allow_ffi` on a direct `Dep` now also cover the same package, from the same source, when another dependency needs it. `ferro pkg lock` no longer suggests a `Grant` that it then refuses (#33).
 - `ferro build --target android-arm64 --emit staticlib` on macOS now puts the object file in the library. It reported success but wrote an empty library.
 

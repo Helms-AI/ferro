@@ -1,0 +1,101 @@
+// A program's own type must never be silently replaced by a built-in type with the same name.
+namespace c32;
+
+// The language types cannot be declared. For the others, the program's own type is used.
+priv fn language_types() -> Vec<str> { c32_words("u64 i64 u32 i32 u16 i16 u8 i8 bool f64 str Bytes Ptr Vec Option Result") }
+priv fn library_types() -> Vec<str> { c32_words("Ordering Atomic Shared Channel Task CancelToken Box Fd Poller IoError IoKind PollEvent Token TcpConnectStart TimerHeap SocketAddr Interest") }
+
+priv fn c32_words(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let word: str = ""
+    for i in 0..s.len() {
+        if s.byte(i) == 32u8 { out.push(word); word = "" } else { word.push_byte(s.byte(i)) }
+    }
+    out.push(word)
+    out
+}
+
+// Each program exits with 0 only if it reads back what it wrote. `N` stands for the type name.
+priv fn c32_programs(n: str) -> Vec<str> {
+    let two: str = "pub struct ${n} { pub pad: u64, pub kind: u64 }\n"
+    let out: Vec<str> = Vec.new()
+    out.push("${two}pub fn main() -> u8 { let t: ${n} = ${n} { pad: 9u64, kind: 4u64 }\n if t.kind == 4u64 { 0u8 } else { 1u8 } }\n")
+    out.push("@derive(Copy)\n${two}fn mk() -> Vec<${n}> { let o: Vec<${n}> = Vec.new()\n o.push(${n} { pad: 9u64, kind: 3u64 })\n o.push(${n} { pad: 8u64, kind: 4u64 })\n o }\npub fn main() -> u8 { let t: Vec<${n}> = mk()\n if t[1u64].kind == 4u64 { 0u8 } else { 1u8 } }\n")
+    out.push("${two}impl ${n} { pub fn twice(self) -> u64 { self.kind * 2u64 } }\nfn k(t: ${n}) -> u64 { t.twice() }\npub fn main() -> u8 { if k(${n} { pad: 9u64, kind: 4u64 }) == 8u64 { 0u8 } else { 1u8 } }\n")
+    out.push("${two}pub struct Holder { pub a: u64, pub t: ${n} }\npub fn main() -> u8 { let h: Holder = Holder { a: 1u64, t: ${n} { pad: 9u64, kind: 4u64 } }\n if h.t.kind == 4u64 && h.a == 1u64 { 0u8 } else { 1u8 } }\n")
+    out.push("pub struct ${n}<T> { pub pad: u64, pub v: T }\npub fn main() -> u8 { let t: ${n}<u64> = ${n}<u64> { pad: 1u64, v: 4u64 }\n if t.v == 4u64 { 0u8 } else { 1u8 } }\n")
+    out.push("pub enum ${n} { Less, Mid(u64), Big }\nfn v(x: ${n}) -> u64 { match x { ${n}.Less => 1u64, ${n}.Mid(n) => n, ${n}.Big => 3u64 } }\npub fn main() -> u8 { if v(${n}.Mid(40u64)) + v(${n}.Big) + v(${n}.Less) == 44u64 { 0u8 } else { 1u8 } }\n")
+    out
+}
+
+priv fn c32_bin() -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "target/release/ferro" }
+    bin
+}
+
+test "no_built_in_type_name_is_used_silently" {
+    let dir: str = "/tmp/c32_names"
+    let _ = std.sys.Process.exec_sh("rm -rf ${dir} && mkdir -p ${dir}")
+    let lang: Vec<str> = language_types()
+    for i in 0..lang.len() {
+        let ps: Vec<str> = c32_programs(lang[i])
+        for k in 0..ps.len() { assert std.sys.Fs.write_str("${dir}/lang_${lang[i]}_${k}.ferro", "namespace z;\n${ps[k]}") }
+    }
+    let lib: Vec<str> = library_types()
+    for i in 0..lib.len() {
+        let ps: Vec<str> = c32_programs(lib[i])
+        for k in 0..ps.len() { assert std.sys.Fs.write_str("${dir}/lib_${lib[i]}_${k}.ferro", "namespace z;\n${ps[k]}") }
+    }
+    let refused: str = "'${c32_bin()}' check {} 2>&1 | grep -q 'this name is a built-in type' || echo {}"
+    let works: str = "'${c32_bin()}' build {} -o {}.x >/dev/null 2>&1 && ./{}.x || echo {}"
+    assert std.sys.Fs.write_str("${dir}/refused.sh", refused) && std.sys.Fs.write_str("${dir}/works.sh", works)
+    let bad: str = std.sys.Process.capture_sh("cd ${dir}; ls lang_*.ferro | xargs -P 8 -I@ sh -c 'sed s/{}/@/g refused.sh | sh'; ls lib_*.ferro | xargs -P 8 -I@ sh -c 'sed s/{}/@/g works.sh | sh'")
+    assert bad.len() == 0u64
+}
+
+priv fn c32_run(one: str, two: str) -> str {
+    let dir: str = "/tmp/c32_two"
+    let _ = std.sys.Process.exec_sh("mkdir -p ${dir}")
+    assert std.sys.Fs.write_str("${dir}/a.ferro", one) && std.sys.Fs.write_str("${dir}/main.ferro", two)
+    std.sys.Process.capture_sh("cd ${dir}; '${c32_bin()}' build . -o x >log 2>&1 && { ./x; echo $?; } || cat log")
+}
+
+test "a_type_from_another_namespace_is_found" {
+    let lex: str = "namespace app.lex;\npub struct Token { pub pad: u64, pub kind: u64 }\npub fn mk() -> Token { Token { pad: 9u64, kind: 4u64 } }\n"
+    assert c32_run(lex, "namespace app;\nfn k(t: Token) -> u8 { t.kind.to_u8() }\npub fn main() -> u8 { k(app.lex.mk()) }\n") == "4\n"
+    assert c32_run(lex, "namespace app;\nfn k(t: app.lex.Token) -> u8 { t.kind.to_u8() }\npub fn main() -> u8 { k(app.lex.mk()) }\n") == "4\n"
+}
+
+test "a_common_library_name_in_another_namespace_must_be_written_in_full" {
+    let own: str = "namespace app.cmp;\npub enum Ordering { Up, Down }\n"
+    assert c32_run(own, "namespace app;\nfn f(o: Ordering) -> u8 { 0u8 }\npub fn main() -> u8 { 0u8 }\n").contains("write its namespace")
+    assert c32_run(own, "namespace app;\nfn f(o: std.Ordering) -> u8 { if o == std.Ordering.Less { 5u8 } else { 6u8 } }\npub fn main() -> u8 { f(std.Ordering.Less) }\n") == "5\n"
+}
+
+pub struct Token { pub pad: u64, pub kind: u64 }
+
+test "the_library_type_stays_available_with_its_full_name" {
+    let mine: Token = Token { pad: 1u64, kind: 2u64 }
+    let theirs: std.sys.Token = std.sys.Token { raw: 3u64 }
+    assert mine.kind == 2u64
+    let same: std.sys.Token = std.sys.Token { raw: 3u64 }
+    assert theirs == same
+}
+
+test "option_and_result_variants_can_have_a_prefix" {
+    let a: Option<u64> = Option.Some(5u64)
+    let b: Option<u64> = Option.None
+    let r: Result<u64, u64> = Result.Ok(7u64)
+    let e: Result<u64, u64> = Result.Err(8u64)
+    assert (match a { .Some(n) => n, .None => 0u64 }) == 5u64
+    assert (match b { .Some(n) => n, .None => 9u64 }) == 9u64
+    assert (match r { .Ok(n) => n, .Err(_) => 0u64 }) == 7u64
+    assert (match e { .Ok(_) => 0u64, .Err(n) => n }) == 8u64
+}
+
+test "an_unknown_option_or_result_variant_is_an_error" {
+    let none: str = "namespace app.none;\n"
+    assert c32_run(none, "namespace app;\nfn v(x: Option<u64>) -> u8 { 1u8 }\npub fn main() -> u8 { v(Option.Big) + v(Option.Big) }\n").contains("after `Option`")
+    assert c32_run(none, "namespace app;\nfn v(x: Result<u64, u64>) -> u8 { 1u8 }\npub fn main() -> u8 { v(Result.Big) + v(Result.Big) }\n").contains("after `Result`")
+}
