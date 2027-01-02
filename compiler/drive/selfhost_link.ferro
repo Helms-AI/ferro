@@ -1,0 +1,198 @@
+// Ferro Self-Hosted Compiler — Per-Target Native Link Inputs from `package.ferro`.
+//   ffi: Ffi { macos: Link { frameworks: ["AppKit"] }, linux: Link { libs: ["gtk-3"] } }
+// Packages name libraries and frameworks only; raw linker flags never reach the command line.
+// `compiler/pkg/manifest.ferro` applies the same rules when it locks a package.
+namespace compiler.selfhost;
+
+pub struct LinkInput {
+    pub os: str,
+    pub is_framework: bool,
+    pub name: str,
+}
+
+/// Inputs in dependency order: every package comes after the packages it depends on.
+pub struct LinkPlan {
+    pub collect: bool,
+    pub inputs: Vec<LinkInput>,
+}
+
+pub fn link_plan_new(collect: bool) -> LinkPlan {
+    LinkPlan { collect: collect, inputs: Vec.new() }
+}
+
+@noinline
+pub fn is_link_os(w: str) -> bool {
+    w == "common" || w == "macos" || w == "linux" || w == "windows" || w == "android"
+}
+
+@noinline
+pub fn link_os_for_target(target_id: u8) -> str {
+    if target_id == TGT_MACOS_ARM64 { return "macos" }
+    if target_id == TGT_LINUX_X64 || target_id == TGT_LINUX_ARM64 { return "linux" }
+    if target_id == TGT_WIN_X64 { return "windows" }
+    if target_id == TGT_ANDROID_ARM64 { return "android" }
+    ""
+}
+
+@noinline
+pub fn is_safe_link_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || n > 128u64 { return false }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = name.byte(i)
+        let word: bool = sh_is_alpha(b) || sh_is_digit(b)
+        if !word && (i == 0u64 || !(b == 43u8 || b == 45u8 || b == 46u8)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+// Next manifest token: a word, one punctuation byte, or a string with its opening quote. "" at the end.
+@noinline
+priv fn link_tok(txt: str, mut p: u64) -> str {
+    let n: u64 = txt.len()
+    while p < n {
+        let b: u8 = txt.byte(p)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 44u8 { p = p + 1u64; continue }
+        if b == 47u8 && p + 1u64 < n && txt.byte(p + 1u64) == 47u8 {
+            while p < n && txt.byte(p) != 10u8 { p = p + 1u64 }
+            continue
+        }
+        break
+    }
+    if p >= n { return "" }
+    let s: u64 = p
+    if txt.byte(p) == 34u8 {
+        p = p + 1u64
+        while p < n && txt.byte(p) != 34u8 {
+            if txt.byte(p) == 92u8 && p + 1u64 < n { p = p + 2u64 } else { p = p + 1u64 }
+        }
+        let e: u64 = p
+        if p < n { p = p + 1u64 }
+        return str_slice(txt, s, e)
+    }
+    while p < n && (sh_is_alpha(txt.byte(p)) || sh_is_digit(txt.byte(p))) { p = p + 1u64 }
+    if p == s { p = p + 1u64 }
+    str_slice(txt, s, p)
+}
+
+priv fn read_link_block(txt: str, mut p: u64, os: str, mut out: Vec<LinkInput>, mut err: str) {
+    if !(link_tok(txt, mut p) == "Link") || !(link_tok(txt, mut p) == "{") { err = "expected Link { .. } for '${os}' in Ffi"; return }
+    let seen_fw: bool = false
+    let seen_libs: bool = false
+    while true {
+        let k: str = link_tok(txt, mut p)
+        if k == "}" { return }
+        let fw: bool = k == "frameworks"
+        if !fw && !(k == "libs") { err = "unsupported field '${k}' in Link; use frameworks or libs"; return }
+        if fw && !(os == "macos") { err = "only macos can declare frameworks, not '${os}'"; return }
+        if (fw && seen_fw) || (!fw && seen_libs) { err = "duplicate field '${k}' in Link"; return }
+        if fw { seen_fw = true } else { seen_libs = true }
+        if !(link_tok(txt, mut p) == ":") || !(link_tok(txt, mut p) == "[") { err = "expected a list for '${k}' in Link"; return }
+        while true {
+            let v: str = link_tok(txt, mut p)
+            if v == "]" { break }
+            if !str_starts_with(v, "\"") { err = "expected a name in '${k}'"; return }
+            let name: str = str_slice(v, 1u64, v.len())
+            if !is_safe_link_name(name) { err = "invalid name '${name}' in Link ${k}; give a plain library or framework name"; return }
+            out.push(LinkInput { os: os, is_framework: fw, name: name })
+        }
+    }
+}
+
+priv fn skip_bracketed(txt: str, mut p: u64) {
+    let depth: u64 = 0u64
+    while true {
+        let t: str = link_tok(txt, mut p)
+        if t == "[" || t == "{" { depth = depth + 1u64 }
+        else if t == "]" || t == "}" { if depth > 0u64 { depth = depth - 1u64 } }
+        if t.len() == 0u64 || depth == 0u64 { return }
+    }
+}
+
+priv fn read_ffi_block(txt: str, mut p: u64, mut out: Vec<LinkInput>, mut err: str) {
+    if !(link_tok(txt, mut p) == "Ffi") || !(link_tok(txt, mut p) == "{") { err = "expected Ffi { .. }"; return }
+    let seen: Vec<str> = Vec.new()
+    while err.len() == 0u64 {
+        let k: str = link_tok(txt, mut p)
+        if k == "}" { return }
+        let i: u64 = 0u64
+        while i < seen.len() {
+            if seen[i] == k { err = "duplicate field '${k}' in Ffi"; return }
+            i = i + 1u64
+        }
+        seen.push(k)
+        if k == "archives" {
+            if !(link_tok(txt, mut p) == ":") { err = "expected ':' after 'archives'"; return }
+            skip_bracketed(txt, mut p)
+        } else if is_link_os(k) {
+            if !(link_tok(txt, mut p) == ":") { err = "expected ':' after '${k}'"; return }
+            read_link_block(txt, mut p, k, mut out, mut err)
+        } else {
+            err = "unsupported field '${k}' in Ffi; declare native code per target, such as macos: Link { frameworks: [..], libs: [..] }"
+        }
+    }
+}
+
+/// Reads the top-level `ffi` field of one manifest. A mistake for any target is an error on every target.
+@noinline
+pub fn read_link_inputs(txt: str, pkg_name: str, mut err: str) -> Vec<LinkInput> {
+    let out: Vec<LinkInput> = Vec.new()
+    if !str_contains(txt, "ffi") { return out }
+    let p: u64 = 0u64
+    let depth: u64 = 0u64
+    let found: bool = false
+    while true {
+        let t: str = link_tok(txt, mut p)
+        if t.len() == 0u64 { return out }
+        if t == "{" || t == "[" { depth = depth + 1u64 }
+        else if t == "}" || t == "]" { if depth > 0u64 { depth = depth - 1u64 } }
+        else if depth == 1u64 && t == "ffi" {
+            let q: u64 = p
+            if !(link_tok(txt, mut q) == ":") { continue }
+            p = q
+            let why: str = if found { "duplicate field 'ffi'" } else { "" }
+            if !found { read_ffi_block(txt, mut p, mut out, mut why) }
+            if why.len() > 0u64 { err = "package '${pkg_name}': ${why}"; return out }
+            found = true
+        }
+    }
+    out
+}
+
+pub fn link_plan_add(mut plan: LinkPlan, inputs: Vec<LinkInput>) {
+    // Reversed here and again in `link_plan_flags`, so each package keeps its declared order.
+    let i: u64 = inputs.len()
+    while i > 0u64 {
+        i = i - 1u64
+        plan.inputs.push(inputs[i])
+    }
+}
+
+/// Linker arguments for one target: no duplicates, and each package before the packages it needs.
+@noinline
+pub fn link_plan_flags(plan: LinkPlan, target_id: u8) -> Vec<str> {
+    let os: str = link_os_for_target(target_id)
+    let uniq: Vec<LinkInput> = Vec.new()
+    let i: u64 = 0u64
+    while i < plan.inputs.len() {
+        let li: LinkInput = plan.inputs[i]
+        let take: bool = li.os == os || li.os == "common"
+        let j: u64 = 0u64
+        while take && j < uniq.len() {
+            if uniq[j].name == li.name && uniq[j].is_framework == li.is_framework { take = false }
+            j = j + 1u64
+        }
+        if take { uniq.push(li) }
+        i = i + 1u64
+    }
+    let out: Vec<str> = Vec.new()
+    let k: u64 = uniq.len()
+    while k > 0u64 {
+        k = k - 1u64
+        if uniq[k].is_framework { out.push("-framework"); out.push(uniq[k].name) }
+        else { out.push("-l${uniq[k].name}") }
+    }
+    out
+}

@@ -5517,8 +5517,9 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
     let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let plan: LinkPlan = link_plan_new(true)
     let pkg_err: str = ""
-    let files: u64 = load_blood_project_mapped_caps(mut src, mut sfiles, mut cap_scopes, target, true, mut pkg_err)
+    let files: u64 = load_blood_project_mapped_caps(mut src, mut sfiles, mut cap_scopes, target, true, mut plan, mut pkg_err)
     if pkg_err.len() > 0u64 {
         std.sys.Stdio.write_err("ferro check: ${pkg_err}\n")
         return 1u8
@@ -5562,7 +5563,7 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
     0u8
 }
 
-fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<PkgCapScope>, files: u64, target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8, t0: u64) -> u8 {
+fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<PkgCapScope>, plan: LinkPlan, files: u64, target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8, t0: u64) -> u8 {
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -5585,7 +5586,7 @@ fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<P
         std.sys.Stdio.write_err("ferro build: --emit exe requires matching host target (cross target ${tri} supports --emit obj or --emit staticlib)\n")
         return 1u8
     }
-    let link_flags: Vec<str> = Vec.new()
+    let link_flags: Vec<str> = link_plan_flags(plan, target_id)
     if plugger_path.len() > 0u64 {
         if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
     }
@@ -5650,13 +5651,14 @@ pub fn cmd_build_ex(target: str, out_path: str, emit_ll_path: str, test_mode: bo
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
     let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let plan: LinkPlan = link_plan_new(true)
     let pkg_err: str = ""
-    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, test_mode, pkg_scope, mut pkg_err)
+    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, test_mode, pkg_scope, mut plan, mut pkg_err)
     if pkg_err.len() > 0u64 {
         std.sys.Stdio.write_err("ferro build: ${pkg_err}\n")
         return 1u8
     }
-    cmd_build_loaded(mut src, mut sfiles, cap_scopes, files, target, out_path, emit_ll_path, test_mode, filter, target_id, json_mode, plugger_path, emit_mode, t0)
+    cmd_build_loaded(mut src, mut sfiles, cap_scopes, plan, files, target, out_path, emit_ll_path, test_mode, filter, target_id, json_mode, plugger_path, emit_mode, t0)
 }
 
 pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str) -> u8 {
@@ -5678,8 +5680,9 @@ pub fn cmd_test_scoped(target: str, filter: str, json_mode: bool, pkg_scope: str
     let src: str = ""
     let sfiles: Vec<SourceFile> = Vec.new()
     let cap_scopes: Vec<PkgCapScope> = Vec.new()
+    let plan: LinkPlan = link_plan_new(true)
     let pkg_err: str = ""
-    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, true, pkg_scope, mut pkg_err)
+    let files: u64 = load_blood_project_mapped_caps_scoped(mut src, mut sfiles, mut cap_scopes, target, true, pkg_scope, mut plan, mut pkg_err)
     if pkg_err.len() > 0u64 {
         std.sys.Stdio.write_err("ferro test: ${pkg_err}\n")
         return 1u8
@@ -5705,7 +5708,7 @@ pub fn cmd_test_scoped(target: str, filter: str, json_mode: bool, pkg_scope: str
         sfi = sfi + 1u64
     }
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build_loaded(mut src, mut sfiles, cap_scopes, files, target, bin, "", true, filter, detect_host_target(), json_mode, "", 0u8, t0)
+    let rc_b: u8 = cmd_build_loaded(mut src, mut sfiles, cap_scopes, plan, files, target, bin, "", true, filter, detect_host_target(), json_mode, "", 0u8, t0)
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)
