@@ -160,7 +160,8 @@ test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
     assert w1 && w2 && rc == 0i32 && obj_rc == 0i32 && ft_rc == 0i32 && hft_rc == 0i32 && ar_rc == 0i32 && nm_rc == 0i32
     assert exe_cross_rc != 0i32 && dang_rc != 0i32
     assert c25_has(ft, "ar archive")
-    assert c25_has(hft, "relocatable")
+    // ELF objects read "relocatable"; Apple's `file` says "Mach-O 64-bit object". Executables match neither.
+    assert c25_has(hft, "relocatable") || c25_has(hft, "Mach-O 64-bit object")
     assert c25_has(art, ".o")
     assert c25_has(syms, "T ferro_add")
     assert c25_has(and_ir, "declare ptr @__errno()")
