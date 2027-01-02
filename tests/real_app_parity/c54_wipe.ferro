@@ -136,3 +136,16 @@ test "shrink_to_fit_leaves_no_copy_of_a_shared_marked_list" {
     a.wipe()
     assert c54_all(other, 64u64, 0u8)
 }
+// clang 17 to 19 took the whole wipe of an array away: they saw that only memory was cleared that nobody reads again.
+// An assembly line that may look at the memory forbids that. It is checked here because a newer clang keeps the wipe anyway.
+test "no_clang_can_take_a_wipe_away" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let targets: Vec<str> = ["macos-arm64", "linux-x86_64", "linux-aarch64", "windows-x86_64", "wasm32"]
+    for i in 0..targets.len() {
+        let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+        assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\npub fn main() -> u8 {\n    let a: [u8; 32] = [1u8; 32]\n    a.wipe()\n    0u8\n}\n")
+        let out: str = std.sys.Process.capture_sh("cd '${dir}' && '${bin}' build p.ferro --target ${targets[i]} --emit obj -o p.o --emit-llvm p.ll > log 2>&1 || cat log; sed -nE '/^define .*@sh_zero[(]/,/^}/p' p.ll | grep -A1 'llvm.memset' | grep -c 'asm sideeffect .*memory'; rm -f p.ferro p.o p.ll log; rmdir '${dir}'")
+        assert out.trim() == "1"
+    }
+}
