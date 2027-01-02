@@ -326,6 +326,8 @@ pub struct Compiler {
     pub in_fork_depth: u32,
     pub terminated: bool,
     pub in_try: bool,
+    // True when every type declaration has been read
+    pub types_known: bool,
     // True while deferred code is emitted. `defer_loops` is the number of loops outside that code.
     pub in_defer: bool,
     pub defer_loops: u64,
@@ -589,6 +591,7 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         in_fork_depth: 0u32,
         terminated: false,
         in_try: false,
+        types_known: false,
         in_defer: false,
         defer_loops: 0u64,
         try_catch_lbl: 0u32,
@@ -1176,6 +1179,82 @@ pub fn find_layer_pick(mut c: Compiler, svc_s: u32, svc_e: u32, limit: u64) -> i
         if src_spans_eq(c.src, p.svc_s, p.svc_e, svc_s, svc_e) { return i.to_i64() }
     }
     -1i64
+}
+
+// The size and the alignment of a value in memory, in bytes
+@derive(Copy)
+pub struct Layout { pub size: u64, pub align: u64 }
+
+pub fn layout_add(l: Layout, f: Layout) -> Layout {
+    let at: u64 = ((l.size + f.align - 1u64) / f.align) * f.align
+    Layout { size: at + f.size, align: if f.align > l.align { f.align } else { l.align } }
+}
+
+// `inside` holds the types around this one, so that a type that contains itself is found.
+@noinline
+pub fn ty_layout(mut c: Compiler, ty: u32, mut inside: Vec<u32>) -> Layout {
+    if ty == TY_STR || ty == TY_BYTES || ty == TY_VEC { return Layout { size: 24u64, align: 8u64 } }
+    if ty == TY_SLICE || ty == TY_POLLEV || is_fn_ty(ty) { return Layout { size: 16u64, align: 8u64 } }
+    if ty == TY_U8 || ty == TY_I8 || ty == TY_BOOL || ty == TY_VOID { return Layout { size: 1u64, align: 1u64 } }
+    if ty == TY_U16 || ty == TY_I16 { return Layout { size: 2u64, align: 2u64 } }
+    if ty == TY_U32 || ty == TY_I32 || ty == TY_ORDERING { return Layout { size: 4u64, align: 4u64 } }
+    if ty < TY_STRUCT_BASE { return Layout { size: 8u64, align: 8u64 } }
+    for i in 0..inside.len() {
+        if inside[i] == ty {
+            let at: LexTok = if is_struct_ty(ty) { let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]; LexTok { kind: TK_IDENT, start: st.name_s, end: st.name_e } }
+                else if is_enum_ty(ty) { let en: EnumInfo = c.enums[(ty - TY_ENUM_BASE).to_u64()]; LexTok { kind: TK_IDENT, start: en.name_s, end: en.name_e } }
+                else { peek_tok(mut c) }
+            if c.errors == 0u64 { record_err_tok(mut c, "a type cannot contain itself; put the inner value in a Vec", at) }
+            return Layout { size: 8u64, align: 8u64 }
+        }
+    }
+    inside.push(ty)
+    let l: Layout = Layout { size: 0u64, align: 1u64 }
+    if is_struct_ty(ty) {
+        let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+        for i in 0..st.field_count.to_u64() { l = layout_add(l, ty_layout(mut c, c.fields[st.field_start.to_u64() + i].ty, mut inside)) }
+    } else if is_array_ty(ty) {
+        let ai: ArrayInfo = c.arrays[(ty - TY_ARRAY_BASE).to_u64()]
+        let el: Layout = ty_layout(mut c, ai.elem, mut inside)
+        l = Layout { size: el.size * ai.count.to_u64(), align: el.align }
+    } else if is_option_ty(ty) {
+        l = layout_add(Layout { size: 1u64, align: 1u64 }, ty_layout(mut c, c.options[(ty - TY_OPTION_BASE).to_u64()].inner, mut inside))
+    } else if is_result_ty(ty) {
+        let ri: ResultInfo = c.results[(ty - TY_RESULT_BASE).to_u64()]
+        l = layout_add(Layout { size: 1u64, align: 1u64 }, ty_layout(mut c, ri.ok_ty, mut inside))
+        l = layout_add(l, ty_layout(mut c, ri.err_ty, mut inside))
+    } else if is_tuple_ty(ty) {
+        let ti: TupleInfo = c.tuples[(ty - TY_TUPLE_BASE).to_u64()]
+        for i in 0..ti.count.to_u64() { l = layout_add(l, ty_layout(mut c, c.tuple_elems[ti.start.to_u64() + i].ty, mut inside)) }
+    } else if is_enum_ty(ty) {
+        l = Layout { size: 4u64 + enum_payload_bytes(mut c, (ty - TY_ENUM_BASE).to_u64(), mut inside), align: 4u64 }
+    }
+    let _ = inside.pop()
+    Layout { size: ((l.size + l.align - 1u64) / l.align) * l.align, align: l.align }
+}
+
+// The room that the largest variant of an enum needs
+@noinline
+pub fn enum_payload_bytes(mut c: Compiler, ei: u64, mut inside: Vec<u32>) -> u64 {
+    let en: EnumInfo = c.enums[ei]
+    let most: u64 = en.payload_bytes.to_u64()
+    for v in 0..en.var_count.to_u64() {
+        let ev: EnumVarInfo = c.enum_vars[en.var_start.to_u64() + v]
+        let l: Layout = Layout { size: 0u64, align: 1u64 }
+        for i in 0..ev.field_count.to_u64() { l = layout_add(l, ty_layout(mut c, c.enum_fields[ev.field_start.to_u64() + i].ty, mut inside)) }
+        if l.size > most { most = ((l.size + 7u64) / 8u64) * 8u64 }
+    }
+    most
+}
+
+// Gives an enum the room that its variants need. This waits until every type is known.
+@noinline
+pub fn finish_enum_size(mut c: Compiler, ei: u64) {
+    if c.enums[ei].tparam_count > 0u32 { return () }
+    let inside: Vec<u32> = [TY_ENUM_BASE + ei.to_u32()]
+    let en: EnumInfo = c.enums[ei]
+    en.payload_bytes = enum_payload_bytes(mut c, ei, mut inside).to_u32()
+    c.enums[ei] = en
 }
 
 pub fn approx_ty_bytes(mut c: Compiler, ty: u32, depth: u32) -> u32 {
@@ -2079,6 +2158,7 @@ pub fn parse_enum_variants_at(mut c: Compiler, ei: u64, body_pos: u64) {
         mono_bind_start: old.mono_bind_start, mono_bind_count: old.mono_bind_count,
         next_hash: old.next_hash,
     }
+    if c.types_known { finish_enum_size(mut c, ei) }
     c.pos = sv_p
 }
 
@@ -3216,6 +3296,8 @@ pub fn collect_all_decls(mut c: Compiler) {
     }
     finalize_struct_ownership(mut c)
     check_trait_sig_types(mut c)
+    c.types_known = true
+    for ei in 0..c.enums.len() { finish_enum_size(mut c, ei) }
 }
 
 @noinline
