@@ -284,7 +284,7 @@ pub fn srv_start_reply(slot: u64, resp: Response, mut conns: Vec<SrvConn>, mut f
 }
 
 pub fn srv_start_pipe(slot: u64, upstream: ClientRequest, mut conns: Vec<SrvConn>, mut free_slots: Vec<u64>, mut poller: std.sys.Poller) {
-    let u: Url = parse_url(upstream.url) catch {
+    let u: Url = parse_plain_url(upstream.url) catch {
         _ => {
             srv_start_reply(slot, Response.status(502u16), mut conns, mut free_slots, mut poller)
             return

@@ -4,6 +4,10 @@ What version 0.5.2 does not do yet. Read this before you depend on it.
 
 Ferro is young. Each point below was tested with the released compiler for macOS.
 
+## It has no TLS
+
+Ferro cannot open an encrypted connection yet. `pkg/http` refuses `https://` addresses, and the connection functions in `pkg/tls` refuse to run. Version 0.5.2 did not refuse: it sent `https://` requests unencrypted, so do not use it for them.
+
 ## It does not check an index
 
 Reading past the end of a list does not stop the program. It returns whatever is there. Compare the index with `len()` yourself.

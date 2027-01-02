@@ -62,7 +62,7 @@ cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 
 ## Highlights (`v0.5.2`)
 
-- **100.0% Blood upstream functional parity (`38/38` across Waves 0–5):** Ownership/safety & `Ffi.archives` SHA-256 verification, `std` math/bits/SIMD/test/compress + IEEE-754 fixes, LLVM bulk init/`-Oz`/`--pkg`/WASM trap retire/`android-arm64`, hardened `bsqlite`/`parquet`/`grpc`/`regex`/`xz`, and crypto/TLS/Argon2id/X25519/Ed25519/OTel/MCP/SigV4/font/BibTeX/EPUB.
+- **100.0% Blood upstream functional parity (`38/38` across Waves 0–5):** Ownership/safety & `Ffi.archives` SHA-256 verification, `std` math/bits/SIMD/test/compress + IEEE-754 fixes, LLVM bulk init/`-Oz`/`--pkg`/WASM trap retire/`android-arm64`, hardened `bsqlite`/`parquet`/`grpc`/`regex`/`xz`, and crypto/TLS checks (no TLS connections yet)/Argon2id/OTel/MCP/SigV4/font/BibTeX/EPUB.
 - **Zero-registry GitHub package system & compile-time capabilities:** Pure-Ferro `ferro-pkg` helper (`compiler/pkg/`, `202 KB`) supporting `package.ferro`, `workspace.ferro`, `package.lock` (`schema_version: 1`), dotted package names, BLAKE3 tree hashes, shell-free HTTPS-only POSIX Git transport, MVS/monorepo sibling resolution, closed 10-capability bitmask + `allow_ffi` + root `Grant` gating, and offline `--offline`/`--frozen` compiler verification.
 - **Per-target native libraries:** A package names what it links with `ffi: Ffi { macos: Link { frameworks: ["AppKit"] }, linux: Link { libs: ["gtk-3"] } }`. Targets are `macos`, `linux`, `windows`, `android` and `common`. Every dependent needs `allow_ffi: true` on its `Dep`, or a root `Grant` for a fetched transitive package. Raw linker flags are refused.
 - **Full zero-vtable monomorphized generics & O(1) compiler overhaul:** Generic structs, enums, traits, `impl` blocks, and methods with `where` clauses, turbofish, and unified `MonoEntry` table; intrusive FNV-1a lookup buckets, CoW LLVM type helpers, and `check_only` IR skip (`check_drive` `-72.3%` wall / `-92.7%` insns; `self_build` `-33.3%` wall / `-92.1%` insns).
@@ -80,7 +80,7 @@ cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 |---|---|
 | [`compiler/`](compiler/) | Pure-Ferro self-hosted compiler driver, frontend, static verifier & multi-target LLVM IR backend |
 | [`std/`](std/) | Pure-Ferro standard library (`math`, `mime`, `cli`, `core`, `bytes`, `text`, `sys`, `sync`, `tasks`, …) |
-| [`pkg/`](pkg/) | Pure-Ferro core packages (`http`, `tls`, …) |
+| [`pkg/`](pkg/) | Pure-Ferro core packages (`http`, `sql`, …) |
 | [`tests/`](tests/) | Compiler, runtime, cross-target & real-app parity suites (`tests/real_app_parity/`) |
 | [`bench/`](bench/) | Conformance/performance kernels, receipts & evolution ledger |
 | [`examples/`](examples/) | Showcase Ferro programs (`helios_raytracer.ferro`, `helios_showcase.ferro`, `helios_visualizer.ferro`) |
