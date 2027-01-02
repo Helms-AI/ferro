@@ -1,0 +1,156 @@
+// `v[i] = x` takes the address of the item after `x` has run, because `x` can move or empty the list.
+// The index still runs before `x`, and keeps the number that it had.
+namespace c57;
+
+struct C57Item { n: u64, tags: Vec<u64>, pair: [u64; 2] }
+impl C57Item { fn add(mut self, n: u64) { self.n = self.n + n } }
+enum C57Err { Full }
+struct C57Box { items: Vec<C57Item> }
+
+fn c57_list(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.new()
+    for i in 0..n { v.push(5u64) }
+    v
+}
+fn c57_bytes(n: u64) -> Bytes {
+    let b: Bytes = Bytes.new()
+    for i in 0..n { b.push_byte(5u8) }
+    b
+}
+fn c57_item(n: u64) -> C57Item { C57Item { n: n, tags: c57_list(2u64), pair: [n; 2] } }
+fn c57_items() -> Vec<C57Item> {
+    let v: Vec<C57Item> = Vec.new()
+    for i in 0..3 { v.push(c57_item(i)) }
+    v
+}
+fn c57_note(mut log: str, what: str, n: u64) -> u64 { log.push(what); n }
+fn c57_grow(mut v: Vec<u64>, n: u64) -> u64 {
+    for i in 0..500 { v.push(7u64) }
+    n
+}
+fn c57_set(mut a: u64, n: u64) { a = n }
+fn c57_set_first(n: u64, mut a: u64, m: u64, mut b: u64) { a = n; b = m }
+fn c57_set_any<T>(mut a: T, b: T) { a = b }
+fn c57_fail(mut v: Vec<u64>) -> u64 fails { C57Err } {
+    for i in 0..500 { v.push(7u64) }
+    fail C57Err.Full
+}
+
+test "the_new_value_is_kept_when_the_list_moves" {
+    let v: Vec<u64> = c57_list(3u64)
+    v[0] = { for i in 0..500 { v.push(7u64) }
+        9u64 }
+    assert v.len() == 503u64 && v[0] == 9u64 && v[1] == 5u64
+    let w: Vec<u64> = c57_list(3u64)
+    w[1] = c57_grow(mut w, 9u64)
+    assert w.len() == 503u64 && w[1] == 9u64 && w[0] == 5u64
+}
+test "the_new_value_goes_into_the_list_after_it_was_emptied" {
+    let v: Vec<u64> = c57_list(5000u64)
+    v[0] = { v.clear(); v.push(1u64); 9u64 }
+    assert v.len() == 1u64 && v[0] == 9u64
+    let w: Vec<u64> = c57_list(5000u64)
+    w[0] = { let _ = w.pop(); w.shrink_to_fit(); 9u64 }
+    assert w.len() == 4999u64 && w[0] == 9u64
+    let x: Vec<u64> = c57_list(3u64)
+    let old: Vec<u64> = x
+    x[0] = { x = c57_list(4u64); 9u64 }
+    assert x.len() == 4u64 && x[0] == 9u64 && old[0] == 5u64
+}
+test "the_index_runs_first_and_keeps_its_number" {
+    let log: str = ""
+    let v: Vec<u64> = c57_list(3u64)
+    v[c57_note(mut log, "a", 1u64)] = c57_note(mut log, "b", 9u64)
+    assert log == "ab" && v[1] == 9u64
+    let i: u64 = 0u64
+    v[i] = { i = 2u64; for k in 0..500 { v.push(7u64) }
+        8u64 }
+    assert i == 2u64 && v[0] == 8u64 && v[2] == 5u64
+    log.clear()
+    v[c57_note(mut log, "a", 2u64)] += { v.push(1u64); c57_note(mut log, "b", 9u64) }
+    assert log == "ab" && v[2] == 14u64
+}
+test "adding_to_an_item_uses_the_list_after_the_right_side" {
+    let v: Vec<u64> = c57_list(3u64)
+    v[0] += c57_grow(mut v, 9u64)
+    v[1] -= { v.push(7u64); 2u64 }
+    assert v[0] == 14u64 && v[1] == 3u64
+    v[2] += { for i in 0..5000 { v.push(7u64) }
+        v[2] = 20u64
+        1u64 }
+    assert v[2] == 21u64
+}
+test "a_field_of_an_item_gets_the_new_value" {
+    let v: Vec<C57Item> = c57_items()
+    v[1].n = { for i in 0..500 { v.push(c57_item(i)) }
+        9u64 }
+    assert v[1].n == 9u64 && v[0].n == 0u64
+    v[1].pair[1] = { for i in 0..5000 { v.push(c57_item(i)) }
+        8u64 }
+    assert v[1].pair[1] == 8u64 && v[1].pair[0] == 1u64
+    let b: C57Box = C57Box { items: c57_items() }
+    b.items[2].n += { for i in 0..500 { b.items.push(c57_item(i)) }
+        7u64 }
+    assert b.items[2].n == 9u64
+}
+test "a_list_in_a_list_gets_the_new_value" {
+    let v: Vec<Bytes> = [c57_bytes(2u64), c57_bytes(2u64)]
+    v[1][0] = { for i in 0..500 { v[1].push_byte(7u8) }
+        9u8 }
+    assert v[1].len() == 502u64 && v[1][0] == 9u8
+    v[1][1] = { for i in 0..500 { v.push(c57_bytes(1u64)) }
+        8u8 }
+    assert v[1][1] == 8u8
+    v[0][1] = { v[0] = c57_bytes(3u64); 6u8 }
+    assert v[0].len() == 3u64 && v[0][1] == 6u8
+    let t: Vec<C57Item> = c57_items()
+    t[1].tags[0] = { for i in 0..500 { t[1].tags.push(7u64); t.push(c57_item(i)) }
+        9u64 }
+    assert t[1].tags.len() == 502u64 && t[1].tags[0] == 9u64
+}
+test "a_mut_argument_changes_the_item_after_the_list_moved" {
+    let v: Vec<u64> = c57_list(3u64)
+    c57_set(mut v[0], c57_grow(mut v, 9u64))
+    assert v[0] == 9u64
+    let w: Vec<u64> = c57_list(3u64)
+    c57_set_first({ w.push(1u64); 8u64 }, mut w[1], c57_grow(mut w, 9u64), mut w[2])
+    assert w[1] == 8u64 && w[2] == 9u64
+    let x: Vec<u64> = c57_list(3u64)
+    c57_set_any(mut x[2], c57_grow(mut x, 9u64))
+    c57_set_any<u64>(mut x[1], { for i in 0..5000 { x.push(7u64) }
+        8u64 })
+    assert x[2] == 9u64 && x[1] == 8u64
+}
+test "a_method_changes_the_item_after_the_list_moved" {
+    let v: Vec<C57Item> = c57_items()
+    v[1].add({ for i in 0..500 { v.push(c57_item(i)) }
+        9u64 })
+    assert v[1].n == 10u64
+    let w: Vec<Bytes> = [c57_bytes(2u64)]
+    w[0].push_byte({ for i in 0..500 { w.push(c57_bytes(1u64)) }
+        9u8 })
+    assert w[0].len() == 3u64 && w[0][2] == 9u8
+    let s: Vec<str> = ["a", "b"]
+    s[1].push("${c57_strs(mut s)}")
+    assert s[1] == "b502" && s.len() == 502u64
+}
+fn c57_strs(mut s: Vec<str>) -> u64 { for i in 0..500 { s.push("c") }
+    s.len() }
+test "replace_uses_the_list_after_the_new_value" {
+    let v: Vec<u64> = c57_list(3u64)
+    let old: u64 = std.mem.replace(mut v[0], c57_grow(mut v, 9u64))
+    assert old == 5u64 && v[0] == 9u64 && v.len() == 503u64
+}
+test "a_right_side_that_fails_leaves_the_item_alone" {
+    let v: Vec<u64> = c57_list(3u64)
+    v[0] = (c57_fail(mut v) catch { _ => 9u64 })
+    assert v[0] == 9u64 && v.len() == 503u64
+    v[1] = if v.len() > 9u64 { c57_grow(mut v, 8u64) } else { 1u64 }
+    assert v[1] == 8u64 && v.len() == 1003u64
+}
+test "a_closure_in_the_right_side_has_its_own_numbers" {
+    let v: Vec<u64> = c57_list(3u64)
+    v[2] = c57_apply(3u64) { x => let a: Vec<u64> = c57_list(3u64); a[1] = c57_grow(mut a, x); a[1] + 1u64 }
+    assert v[2] == 4u64
+}
+fn c57_apply(n: u64, f: fn(u64) -> u64) -> u64 { f(n) }
