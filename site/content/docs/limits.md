@@ -20,7 +20,8 @@ To keep memory use flat, make one list before a loop, and empty it with `clear()
 
 - `push` is safe. Each name sees only what it added itself.
 - `a[0] = 7u64` also changes `b[0]`.
-- `pop()` or `clear()` and then `push` can also change the items of `b`.
+- `clear()` can change the first item of `b`.
+- `pop()` or `clear()`, and then `push`, can change more items of `b`.
 
 So this gives the last line three times, not three lines:
 
