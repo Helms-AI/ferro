@@ -555,7 +555,26 @@ pub fn pkg_cache_root(mut err: str) -> str {
 }
 
 pub fn pkg_git_cache_dir(cache: str) -> str { p_path_join(cache, "git") }
-pub fn pkg_git_mirror_key(url: str) -> str { blake3_derive_hex("ferro.pkg.git-mirror.v1", url) }
+// Every stored package hash depends on these exact bytes: path length, path, a zero tag, file length, file.
+priv fn push_u64_le(mut out: Bytes, v: u64) {
+    for i in 0..8u64 { out.push_byte(((v >> (i * 8u64)) & 255u64).to_u8()) }
+}
+
+priv fn push_tree_file(mut tree: Bytes, rel: str, data: [u8]) {
+    push_u64_le(mut tree, rel.len())
+    for i in 0..rel.len() { tree.push_byte(rel.byte(i)) }
+    tree.push_byte(0u8)
+    push_u64_le(mut tree, data.len())
+    for i in 0..data.len() { tree.push_byte(data[i]) }
+}
+
+priv fn pkg_derive_hex(context: str, data: [u8]) -> str {
+    std.enc.hex_str(std.hash.blake3_derive_key(context, data))
+}
+
+priv fn pkg_tree_pin(tree: [u8]) -> str { "blake3:${pkg_derive_hex("ferro.pkg.tree.v1", tree)}" }
+
+pub fn pkg_git_mirror_key(url: str) -> str { pkg_derive_hex("ferro.pkg.git-mirror.v1", std.bytes.from_str(url).view_of()) }
 pub fn pkg_git_mirror_dir(cache: str, url: str) -> str { p_path_join(pkg_git_cache_dir(cache), "${pkg_git_mirror_key(url)}.git") }
 pub fn pkg_git_mirror_lock(cache: str, url: str) -> str { p_path_join(pkg_git_cache_dir(cache), "${pkg_git_mirror_key(url)}.lock") }
 
@@ -1054,7 +1073,7 @@ priv fn pkg_export_blobs_batched(mirror: str, entries: Vec<TreeFileEntry>, dest:
     let raw: Bytes = res.stdout_bytes
     let pos: u64 = 0u64
     let total_bytes: u64 = 0u64
-    let hasher: Blake3Hasher = blake3_derive_key_new("ferro.pkg.tree.v1")
+    let tree: Bytes = Bytes.new()
     let ei: u64 = 0u64
     while ei < sorted.len() {
         let ent: TreeFileEntry = sorted[ei]
@@ -1087,11 +1106,7 @@ priv fn pkg_export_blobs_batched(mirror: str, entries: Vec<TreeFileEntry>, dest:
         let bi: u64 = data_start
         while bi < data_end { blob.push_byte(raw.byte(bi)); bi = bi + 1u64 }
         // Feed canonical tree framing (regular-file tag 0u8, mode bits excluded).
-        blake3_update_u64_le(mut hasher, ent.rel.len())
-        blake3_update_str(mut hasher, ent.rel)
-        blake3_update_byte(mut hasher, 0u8)
-        blake3_update_u64_le(mut hasher, blen)
-        blake3_update_bytes(mut hasher, blob.view_of())
+        push_tree_file(mut tree, ent.rel, blob.view_of())
         if dest.len() > 0u64 {
             let dst: str = p_path_join(dest, ent.rel)
             let dpar: str = p_path_parent(dst)
@@ -1108,7 +1123,7 @@ priv fn pkg_export_blobs_batched(mirror: str, entries: Vec<TreeFileEntry>, dest:
         pos = data_end + 1u64
         ei = ei + 1u64
     }
-    "blake3:${blake3_finish_hex(hasher)}"
+    pkg_tree_pin(tree.view_of())
 }
 
 pub fn pkg_git_export_tree(mirror: str, commit: str, subpath: str, dest: str, offline: bool, read_only: bool, allow_local: bool, mut err: str) -> str {
@@ -1161,20 +1176,16 @@ pub fn pkg_hash_cached_dir(dir: str, mut err: str) -> str {
     collect_dir_rels(dir, "", mut rels, mut err)
     if err.len() > 0u64 { return "" }
     let sorted: Vec<str> = p_sort_dedup_strs(rels)
-    let hasher: Blake3Hasher = blake3_derive_key_new("ferro.pkg.tree.v1")
+    let tree: Bytes = Bytes.new()
     let i: u64 = 0u64
     while i < sorted.len() {
         let rel: str = sorted[i]
         let full: str = p_path_join(dir, rel)
         let bs: Bytes = sys_read_file_bytes(full, PKG_TREE_MAX_BYTES)
-        blake3_update_u64_le(mut hasher, rel.len())
-        blake3_update_str(mut hasher, rel)
-        blake3_update_byte(mut hasher, 0u8)
-        blake3_update_u64_le(mut hasher, bs.len())
-        blake3_update_bytes(mut hasher, bs.view_of())
+        push_tree_file(mut tree, rel, bs.view_of())
         i = i + 1u64
     }
-    "blake3:${blake3_finish_hex(hasher)}"
+    pkg_tree_pin(tree.view_of())
 }
 
 priv fn collect_dir_rels(root: str, prefix: str, mut out: Vec<str>, mut err: str) {
@@ -1206,19 +1217,19 @@ priv fn collect_dir_rels(root: str, prefix: str, mut out: Vec<str>, mut err: str
 // ── Provenance & Immutable Monorepo Workspace Receipts ───────────────────────────────────────
 pub fn pkg_git_receipt_path_and_id(cache: str, d: LockedDep) -> (str, str) {
     let raw: str = "${pkg_fetch_url(d.url)}\0${d.git_ref}\0${d.rev}\0${d.path}\0${d.hash}"
-    let id: str = blake3_derive_hex("ferro.pkg.git-receipt.v1", raw)
+    let id: str = pkg_derive_hex("ferro.pkg.git-receipt.v1", std.bytes.from_str(raw).view_of())
     (p_path_join(cache, ".git-${id}"), id)
 }
 
 pub fn pkg_ws_member_receipt_path_and_id(cache: str, url: str, commit: str, dep_name: str) -> (str, str) {
     let raw: str = "${pkg_fetch_url(url)}\0${commit}\0${dep_name}"
-    let id: str = blake3_derive_hex("ferro.pkg.ws-member.v2", raw)
+    let id: str = pkg_derive_hex("ferro.pkg.ws-member.v2", std.bytes.from_str(raw).view_of())
     (p_path_join(cache, ".ws-${id}"), id)
 }
 
 pub fn pkg_ws_absent_receipt_path_and_id(cache: str, url: str, commit: str) -> (str, str) {
     let raw: str = "${pkg_fetch_url(url)}\0${commit}"
-    let id: str = blake3_derive_hex("ferro.pkg.ws-absent.v2", raw)
+    let id: str = pkg_derive_hex("ferro.pkg.ws-absent.v2", std.bytes.from_str(raw).view_of())
     (p_path_join(cache, ".ws-none-${id}"), id)
 }
 

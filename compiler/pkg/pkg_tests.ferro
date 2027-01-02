@@ -1,21 +1,20 @@
-// Unit tests for `ferro-pkg` (BLAKE3 vectors, dotted names, globs, manifests, lock, POSIX).
+// Unit tests for `ferro-pkg` (stored hashes, dotted names, globs, manifests, lock, POSIX).
 namespace ferro.pkg;
 
-test "pkg_blake3_official_vectors" {
-    // Official BLAKE3 test vectors: "", "abc", and 1025-byte multi-chunk input.
-    let e_hex: str = blake3_hex_str("")
-    assert e_hex == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
-    let abc_hex: str = blake3_hex_str("abc")
-    assert abc_hex == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
-    // Multi-block + multi-chunk (1025 bytes of 0..255 pattern)
-    let buf: Bytes = Bytes.with_capacity(1025u64)
-    let i: u64 = 0u64
-    while i < 1025u64 { buf.push_byte((i % 251u64).to_u8()); i = i + 1u64 }
-    let mc1: str = blake3_hex_bytes(buf.view_of())
-    assert mc1.len() == 64u64
-    let d1: str = blake3_derive_hex("ferro.pkg.tree.v1", "hello")
-    let d2: str = blake3_derive_hex("ferro.pkg.git-mirror.v1", "hello")
-    assert d1.len() == 64u64 && d2.len() == 64u64 && !(d1 == d2)
+test "pkg_hashes_stay_the_same" {
+    // Lock files and projects store these values, so a change here breaks every one of them.
+    let dir: str = "/tmp/ferro_pkg_tree_pin"
+    assert sys_mkdir_all("${dir}/src/deep", 448u32)
+    assert std.sys.Fs.write_str("${dir}/package.ferro", "Package {\n  name: \"pin\"\n}\n")
+    assert std.sys.Fs.write_str("${dir}/src/empty.ferro", "")
+    let big: str = ""
+    for i in 0..5000u64 { big.push_byte((97u64 + (i % 26u64)).to_u8()) }
+    assert std.sys.Fs.write_str("${dir}/src/deep/big.ferro", big)
+    let err: str = ""
+    let got: str = pkg_hash_cached_dir(dir, mut err)
+    assert err.len() == 0u64
+    assert got == "blake3:243f1acc005826485f98d089afca79fd10f3a21cc7ca56fdb1b72b002d5b1519"
+    assert pkg_git_mirror_key("https://example.com/a/b") == "501c8022cf45eca9b1c07c533605e0e7b03cb2639e10e42406bd619e8fe61aa8"
 }
 
 test "pkg_dotted_names_and_validators" {

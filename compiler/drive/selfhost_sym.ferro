@@ -94,6 +94,14 @@ pub struct LayerCapInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub ele
 @derive(Copy)
 pub struct LayerOpInfo { pub svc_s: u32, pub svc_e: u32, pub op_s: u32, pub op_e: u32, pub fn_idx: u32 }
 
+// The layer that `provide` chose for a service.
+@derive(Copy)
+pub struct LayerPick { pub svc_s: u32, pub svc_e: u32, pub layer_idx: u32 }
+
+// A copy of a function that is compiled for one set of chosen layers.
+@derive(Copy)
+pub struct LayerCopy { pub base_idx: u32, pub fn_idx: u32, pub pick_start: u32, pub pick_count: u32 }
+
 @derive(Copy)
 pub struct ServiceOpDefault { pub svc_s: u32, pub svc_e: u32, pub op_s: u32, pub op_e: u32, pub param_idx: u32, pub def_s: u32, pub def_e: u32 }
 
@@ -276,6 +284,10 @@ pub struct Compiler {
     pub fn_needs: Vec<NameSpan>,
     pub user_services: Vec<NameSpan>,
     pub active_services: Vec<NameSpan>,
+    pub declared_services: Vec<NameSpan>,
+    pub cur_picks: Vec<LayerPick>,
+    pub copy_picks: Vec<LayerPick>,
+    pub layer_copies: Vec<LayerCopy>,
     pub str_pool: Bytes,
     pub str_entries: Vec<StrInternEntry>,
     pub str_buckets: Vec<u32>,
@@ -526,6 +538,10 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         fn_needs: Vec.new(),
         user_services: Vec.new(),
         active_services: Vec.new(),
+        declared_services: Vec.new(),
+        cur_picks: Vec.new(),
+        copy_picks: Vec.new(),
+        layer_copies: Vec.new(),
         str_pool: Bytes.with_capacity(65536u64),
         str_entries: Vec.new(),
         str_buckets: buckets,
@@ -1032,25 +1048,114 @@ pub fn find_enum_var(mut c: Compiler, enum_idx: u32, vs: u32, ve: u32) -> i64 {
     -1i64
 }
 
+// The runtime table @__sh_layer_ctx holds this many values.
+pub const MAX_LAYER_VALUES: u32 = 16u32
+
 @noinline
 pub fn find_layer_by_name(mut c: Compiler, s: u32, e: u32) -> i64 {
+    let here: i64 = find_layer_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, s, e)
+    if here >= 0i64 { return here }
+    // `a.b.Layer` names Layer in a.b. A layer name can hold dots too, so try each split.
+    let d: u32 = e
+    while d > s {
+        d = d - 1u32
+        if c.src.byte(d.to_u64()) == 46u8 {
+            let there: i64 = find_layer_in_ns(mut c, s, d, d + 1u32, e)
+            if there >= 0i64 { return there }
+        }
+    }
+    let any: i64 = find_layer_anywhere(mut c, s, e)
+    if any >= 0i64 { return any }
+    // Strip a leading namespace prefix, such as `http.WorkerLane.FromPool`.
+    while d < e && c.src.byte(d.to_u64()) != 46u8 { d = d + 1u32 }
+    if d + 1u32 < e { find_layer_anywhere(mut c, d + 1u32, e) } else { -1i64 }
+}
+
+pub fn find_layer_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
     let i: u64 = 0u64
     while i < c.layers.len() {
         let ly: LayerInfo = c.layers[i]
-        if src_spans_eq(c.src, ly.name_s, ly.name_e, s, e) { return i.to_i64() }
+        if src_spans_eq(c.src, ly.name_s, ly.name_e, s, e) && src_spans_eq(c.src, ly.ns_s, ly.ns_e, ns_s, ns_e) { return i.to_i64() }
         i = i + 1u64
     }
-    // Strip leading namespace prefix (e.g. `http.WorkerLane.FromPool` -> `WorkerLane.FromPool`)
-    let d: u32 = s
-    while d < e && c.src.byte(d.to_u64()) != 46u8 { d = d + 1u32 }
-    if d + 1u32 < e {
-        let s2: u32 = d + 1u32
-        let j: u64 = 0u64
-        while j < c.layers.len() {
-            let ly: LayerInfo = c.layers[j]
-            if src_spans_eq(c.src, ly.name_s, ly.name_e, s2, e) { return j.to_i64() }
-            j = j + 1u64
+    -1i64
+}
+
+pub fn find_layer_anywhere(mut c: Compiler, s: u32, e: u32) -> i64 {
+    let found: i64 = -1i64
+    let i: u64 = 0u64
+    while i < c.layers.len() {
+        let ly: LayerInfo = c.layers[i]
+        if src_spans_eq(c.src, ly.name_s, ly.name_e, s, e) {
+            if found >= 0i64 {
+                record_err_tok(mut c, "more than one namespace has this layer; write its namespace", LexTok { kind: TK_IDENT, start: s, end: e })
+                return found
+            }
+            found = i.to_i64()
         }
+        i = i + 1u64
+    }
+    found
+}
+
+// True if calls to a service can reach different code: it has two layers, or one of its layers needs such a service.
+pub fn has_layer_choice(mut c: Compiler, svc_s: u32, svc_e: u32, depth: u32) -> bool {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < c.layers.len() {
+        let ly: LayerInfo = c.layers[i]
+        if src_spans_eq(c.src, ly.svc_s, ly.svc_e, svc_s, svc_e) { n = n + 1u64 }
+        i = i + 1u64
+    }
+    if n != 1u64 || depth >= 8u32 { return n > 1u64 }
+    let oi: u64 = 0u64
+    while oi < c.layer_ops.len() {
+        let lo: LayerOpInfo = c.layer_ops[oi]
+        if src_spans_eq(c.src, lo.svc_s, lo.svc_e, svc_s, svc_e) && fn_needs_choice(mut c, c.fns[lo.fn_idx.to_u64()], depth + 1u32) { return true }
+        oi = oi + 1u64
+    }
+    false
+}
+
+pub fn fn_needs_choice(mut c: Compiler, fi: FnInfo, depth: u32) -> bool {
+    let i: u64 = 0u64
+    while i < fi.needs_count.to_u64() {
+        let n: NameSpan = c.fn_needs[fi.needs_start.to_u64() + i]
+        if has_layer_choice(mut c, n.s, n.e, depth) { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+// Mark the innermost layer for a service, and every layer that it needs in turn.
+pub fn mark_layer_picks(mut c: Compiler, mut used: Vec<bool>, svc_s: u32, svc_e: u32, limit: u64) {
+    let at: i64 = find_layer_pick(mut c, svc_s, svc_e, limit)
+    if at < 0i64 || used[at.to_u64()] { return () }
+    used[at.to_u64()] = true
+    let oi: u64 = 0u64
+    while oi < c.layer_ops.len() {
+        let op: FnInfo = c.fns[c.layer_ops[oi].fn_idx.to_u64()]
+        if op.layer_idx == c.cur_picks[at.to_u64()].layer_idx.to_i32() {
+            let k: u64 = 0u64
+            while k < op.needs_count.to_u64() {
+                let n: NameSpan = c.fn_needs[op.needs_start.to_u64() + k]
+                // A layer that needs its own service gets the layer provided outside it.
+                let below: u64 = if src_spans_eq(c.src, n.s, n.e, svc_s, svc_e) { at.to_u64() } else { c.cur_picks.len() }
+                mark_layer_picks(mut c, mut used, n.s, n.e, below)
+                k = k + 1u64
+            }
+        }
+        oi = oi + 1u64
+    }
+}
+
+// The index in cur_picks of the innermost choice for a service, looking below `limit`.
+pub fn find_layer_pick(mut c: Compiler, svc_s: u32, svc_e: u32, limit: u64) -> i64 {
+    let i: u64 = limit
+    while i > 0u64 {
+        i = i - 1u64
+        let p: LayerPick = c.cur_picks[i]
+        if src_spans_eq(c.src, p.svc_s, p.svc_e, svc_s, svc_e) { return i.to_i64() }
     }
     -1i64
 }
@@ -1082,15 +1187,20 @@ pub fn approx_ty_bytes(mut c: Compiler, ty: u32, depth: u32) -> u32 {
 }
 
 pub fn find_layer_op_fn(mut c: Compiler, svc_s: u32, svc_e: u32, op_s: u32, op_e: u32) -> i64 {
+    let pick_i: i64 = find_layer_pick(mut c, svc_s, svc_e, c.cur_picks.len())
+    let want: i32 = if pick_i >= 0i64 { c.cur_picks[pick_i.to_u64()].layer_idx.to_i32() } else { -1i32 }
+    let other: i64 = -1i64
     let i: u64 = c.layer_ops.len()
     while i > 0u64 {
         i = i - 1u64
         let lo: LayerOpInfo = c.layer_ops[i]
         if src_spans_eq(c.src, lo.svc_s, lo.svc_e, svc_s, svc_e) && src_spans_eq(c.src, lo.op_s, lo.op_e, op_s, op_e) {
-            return lo.fn_idx.to_i64()
+            if want < 0i32 || c.fns[lo.fn_idx.to_u64()].layer_idx == want { return lo.fn_idx.to_i64() }
+            if other < 0i64 { other = lo.fn_idx.to_i64() }
         }
     }
-    -1i64
+    if other >= 0i64 { record_err_tok(mut c, "the provided layer does not define this operation", LexTok { kind: TK_IDENT, start: op_s, end: op_e }) }
+    other
 }
 
 pub fn find_enum_var_tag(mut c: Compiler, vs: u32, ve: u32) -> u32 {
@@ -1227,6 +1337,106 @@ pub fn skip_fn_type_effects(mut c: Compiler) {
     }
 }
 
+// Types that are part of the language. A program cannot declare a type with one of these names.
+pub fn is_language_type_name(src: str, s: u32, e: u32) -> bool {
+    src_eq_lit(src, s, e, "u64") || src_eq_lit(src, s, e, "i64") || src_eq_lit(src, s, e, "u32") || src_eq_lit(src, s, e, "i32")
+        || src_eq_lit(src, s, e, "u16") || src_eq_lit(src, s, e, "i16") || src_eq_lit(src, s, e, "u8") || src_eq_lit(src, s, e, "i8")
+        || src_eq_lit(src, s, e, "bool") || src_eq_lit(src, s, e, "f64") || src_eq_lit(src, s, e, "str") || src_eq_lit(src, s, e, "Bytes")
+        || src_eq_lit(src, s, e, "Ptr") || src_eq_lit(src, s, e, "Vec") || src_eq_lit(src, s, e, "Option") || src_eq_lit(src, s, e, "Result")
+}
+
+// Library types that programs use without a prefix.
+pub fn is_common_library_type_name(src: str, s: u32, e: u32) -> bool {
+    src_eq_lit(src, s, e, "Ordering") || src_eq_lit(src, s, e, "Atomic") || src_eq_lit(src, s, e, "Shared")
+        || src_eq_lit(src, s, e, "Channel") || src_eq_lit(src, s, e, "Task") || src_eq_lit(src, s, e, "CancelToken") || src_eq_lit(src, s, e, "Box")
+}
+
+// Library types that the compiler provides. A type that the program declares with the same name comes first.
+pub fn is_library_type_name(src: str, s: u32, e: u32) -> bool {
+    is_common_library_type_name(src, s, e)
+        || src_eq_lit(src, s, e, "Fd") || src_eq_lit(src, s, e, "Poller") || src_eq_lit(src, s, e, "IoError") || src_eq_lit(src, s, e, "IoKind")
+        || src_eq_lit(src, s, e, "PollEvent") || src_eq_lit(src, s, e, "Token") || src_eq_lit(src, s, e, "TcpConnectStart")
+        || src_eq_lit(src, s, e, "TimerHeap") || src_eq_lit(src, s, e, "SocketAddr") || src_eq_lit(src, s, e, "Interest")
+}
+
+// True if a name means a type that the program declares, not the library type with that name.
+@noinline
+pub fn uses_own_type(mut c: Compiler, pref_s: u32, pref_e: u32, name: LexTok) -> bool {
+    let has_pref: bool = pref_e > pref_s
+    if has_pref && (src_eq_lit(c.src, pref_s, pref_e, "std") || (pref_e - pref_s > 4u32 && src_eq_lit(c.src, pref_s, pref_s + 4u32, "std."))) { return false }
+    let ns_s: u32 = if has_pref { pref_s } else { c.cur_ns_s }
+    let ns_e: u32 = if has_pref { pref_e } else { c.cur_ns_e }
+    if find_struct_exact_ns(mut c, ns_s, ns_e, name.start, name.end) >= 0i64 || find_enum_exact_ns(mut c, ns_s, ns_e, name.start, name.end) >= 0i64 { return true }
+    if find_struct_idx(mut c, name.start, name.end) < 0i64 && find_enum_idx(mut c, name.start, name.end) < 0i64 { return false }
+    if !has_pref && is_common_library_type_name(c.src, name.start, name.end) {
+        record_err_tok(mut c, "another namespace declares a type with this library name; write its namespace, or `std.` for the library type", name)
+    }
+    true
+}
+
+pub fn check_type_decl_name(mut c: Compiler, name: LexTok) {
+    if is_language_type_name(c.src, name.start, name.end) { record_err_tok(mut c, "this name is a built-in type; choose another name", name) }
+}
+
+@noinline
+pub fn parse_library_type(mut c: Compiler, s: u32, e: u32) -> TypeSpec {
+    if src_eq_lit(c.src, s, e, "Ordering") { return TypeSpec { ty: TY_ORDERING, elem: TY_VOID } }
+    if src_eq_lit(c.src, s, e, "Fd") || src_eq_lit(c.src, s, e, "Poller") || src_eq_lit(c.src, s, e, "IoError") || src_eq_lit(c.src, s, e, "IoKind") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "PollEvent") {
+        return TypeSpec { ty: TY_POLLEV, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Token") {
+        return TypeSpec { ty: TY_TOKEN, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "TcpConnectStart") {
+        return TypeSpec { ty: TY_CONNECT_START, elem: TY_I32 }
+    }
+    if src_eq_lit(c.src, s, e, "TimerHeap") {
+        return TypeSpec { ty: TY_PTR, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "SocketAddr") {
+        return TypeSpec { ty: TY_U64, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Interest") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_ATOMIC, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Channel") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_CHAN, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Task") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_TASK, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "CancelToken") {
+        return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
+    }
+    TypeSpec { ty: TY_U64, elem: TY_VOID }
+}
+
 @noinline
 pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if eat_kind(mut c, TK_LPAREN) {
@@ -1339,7 +1549,6 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "str") { return TypeSpec { ty: TY_STR, elem: TY_U8 } }
     if src_eq_lit(c.src, s, e, "Bytes") { return TypeSpec { ty: TY_BYTES, elem: TY_U8 } }
     if src_eq_lit(c.src, s, e, "Ptr") { return TypeSpec { ty: TY_PTR, elem: TY_VOID } }
-    if src_eq_lit(c.src, s, e, "Ordering") { return TypeSpec { ty: TY_ORDERING, elem: TY_VOID } }
     if src_eq_lit(c.src, s, e, "Vec") {
         let el: u32 = TY_U64
         if eat_kind(mut c, TK_LT) {
@@ -1369,63 +1578,8 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
         let rty: u32 = intern_result_ty(mut c, okt.ty, okt.elem, errt.ty, errt.elem)
         return TypeSpec { ty: rty, elem: okt.ty }
     }
-    if src_eq_lit(c.src, s, e, "Fd") || src_eq_lit(c.src, s, e, "Poller") || src_eq_lit(c.src, s, e, "IoError") || src_eq_lit(c.src, s, e, "IoKind") {
-        return TypeSpec { ty: TY_I32, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "PollEvent") {
-        return TypeSpec { ty: TY_POLLEV, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Token") {
-        return TypeSpec { ty: TY_TOKEN, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "TcpConnectStart") {
-        return TypeSpec { ty: TY_CONNECT_START, elem: TY_I32 }
-    }
-    if src_eq_lit(c.src, s, e, "TimerHeap") {
-        return TypeSpec { ty: TY_PTR, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "SocketAddr") {
-        return TypeSpec { ty: TY_U64, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Interest") {
-        return TypeSpec { ty: TY_I32, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_ATOMIC, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "Channel") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_CHAN, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "Task") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_TASK, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "CancelToken") {
-        return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
-    }
     if src_eq_lit(c.src, s, e, "Box") {
-        let is_std_box: bool = has_pref && (src_eq_lit(c.src, pref_s, pref_e, "std") || src_eq_lit(c.src, pref_s, pref_e, "std.mem"))
-        let user_box: bool = !has_pref && find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, s, e) >= 0i64
-        if is_std_box || (!has_pref && !user_box) {
+        if !uses_own_type(mut c, pref_s, pref_e, name_t) {
             let inner_el: u32 = TY_U64
             if eat_kind(mut c, TK_LT) {
                 let it: TypeSpec = parse_type_spec(mut c)
@@ -1434,6 +1588,9 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
             }
             return TypeSpec { ty: TY_BOX, elem: inner_el }
         }
+    }
+    if !src_eq_lit(c.src, s, e, "Box") && is_library_type_name(c.src, s, e) && !uses_own_type(mut c, pref_s, pref_e, name_t) {
+        return parse_library_type(mut c, s, e)
     }
     // Optional generic args on user types (instantiate lazily for generic struct/enum templates)
     let targs: Vec<TypeSpec> = Vec.new()
@@ -2499,6 +2656,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_STRUCT {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
+            check_type_decl_name(mut c, nm)
             let tp_s: u32 = c.type_params.len().to_u32()
             let tp_c: u32 = parse_generic_param_list(mut c)
             parse_where_bounds(mut c, tp_s, tp_c)
@@ -2522,6 +2680,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_ENUM {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
+            check_type_decl_name(mut c, nm)
             let tp_s: u32 = c.type_params.len().to_u32()
             let tp_c: u32 = parse_generic_param_list(mut c)
             parse_where_bounds(mut c, tp_s, tp_c)
@@ -2778,6 +2937,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                     let cts: TypeSpec = parse_type_spec(mut c)
                     let cslot: u32 = c.next_ctx_slot
                     c.next_ctx_slot = c.next_ctx_slot + 1u32
+                    if cslot >= MAX_LAYER_VALUES { record_err_tok(mut c, "too many layer values: one program can declare 16", cnm) }
                     c.layer_caps.push(LayerCapInfo { name_s: cnm.start, name_e: cnm.end, ty: cts.ty, elem: cts.elem, ctx_slot: cslot })
                     cap_cnt = cap_cnt + 1u32
                     let _ = eat_kind(mut c, TK_COMMA)
@@ -2912,6 +3072,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                 let snm: LexTok = bump_tok(mut c)
                 svc_s = snm.start
                 svc_e = snm.end
+                c.declared_services.push(NameSpan { s: snm.start, e: snm.end })
                 c.user_services.push(NameSpan { s: snm.start, e: snm.end })
             }
             while peek_kind(mut c) != TK_LBRACE && peek_kind(mut c) != TK_EOF { let _ = bump_tok(mut c) }

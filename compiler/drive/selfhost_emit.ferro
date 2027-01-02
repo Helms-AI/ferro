@@ -344,6 +344,40 @@ pub fn emit_val_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     slot
 }
 
+// The address and length registers of a value that holds bytes.
+@derive(Copy)
+pub struct ByteSpan { pub ptr: u32, pub len: u32 }
+
+// Accept [u8], Bytes, str, Vec<u8> and [u8; N]. Refuse every other type.
+@noinline
+pub fn emit_byte_span(mut c: Compiler, v: Val, tok: LexTok) -> ByteSpan {
+    let ptr: u32 = fresh_reg(mut c)
+    let len: u32 = fresh_reg(mut c)
+    let span: ByteSpan = ByteSpan { ptr: ptr, len: len }
+    if is_array_ty(v.ty) {
+        let info: ArrayInfo = c.arrays[(v.ty - TY_ARRAY_BASE).to_u64()]
+        if info.elem != TY_U8 { record_err_tok(mut c, "expected bytes", tok); return span }
+        let slot: u32 = emit_val_tmp_ptr(mut c, v)
+        emit_v_eq(mut c, ptr.to_u64(), "getelementptr i8, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", i64 0\n")
+        emit_v_eq(mut c, len.to_u64(), "add i64 0, "); c.fn_body.push_u64(info.count.to_u64()); c.fn_body.push("\n")
+        return span
+    }
+    let is_text: bool = v.ty == TY_STR || v.ty == TY_BYTES
+    if !is_text && !((v.ty == TY_SLICE || v.ty == TY_VEC) && v.elem == TY_U8) { record_err_tok(mut c, "expected bytes", tok); return span }
+    let kind: str = if v.ty == TY_SLICE { "%Slice" } else { "%Buf" }
+    emit_v_eq(mut c, ptr.to_u64(), "extractvalue "); c.fn_body.push(kind); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+    emit_v_eq(mut c, len.to_u64(), "extractvalue "); c.fn_body.push(kind); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+    span
+}
+
+// `callee` holds the function name, its opening bracket and any arguments before the data.
+pub fn emit_digest_call(mut c: Compiler, callee: str, data: ByteSpan) -> Val {
+    let r: u32 = fresh_reg(mut c)
+    emit_v_eq(mut c, r.to_u64(), "call [32 x i8] "); c.fn_body.push(callee)
+    c.fn_body.push("ptr %v"); c.fn_body.push_u64(data.ptr.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(data.len.to_u64()); c.fn_body.push(")\n")
+    Val { reg: r, ty: intern_array_ty(mut c, TY_U8, 32u32), elem: TY_U8 }
+}
+
 // Decode raw Blood string bytes into deterministic interned LLVM global @.sN (O(1) FNV-1a table)
 @overflow(wrap)
 pub fn add_str_global_bytes(mut c: Compiler, raw: Bytes) -> u32 {
@@ -919,7 +953,9 @@ pub fn check_fn_needs(mut c: Compiler, fn_idx: u64, tok: LexTok) {
     let j: u64 = 0u64
     while j < fi.needs_count.to_u64() {
         let n: NameSpan = c.fn_needs[fi.needs_start.to_u64() + j]
-        check_svc_cap(mut c, n.s, n.e, tok)
+        // `provide` already gave a layer what it needs, so its callers do not declare that.
+        let given: bool = fi.layer_idx >= 0i32 && (find_layer_pick(mut c, n.s, n.e, c.cur_picks.len()) >= 0i64 || is_layer_base(mut c))
+        if !given { check_svc_cap(mut c, n.s, n.e, tok) }
         j = j + 1u64
     }
 }
@@ -1106,14 +1142,18 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "crypto") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256_into") {
         let _ = eat_kind(mut c, TK_LPAREN)
-        let src_v: Val = emit_expr(mut c, 0u8)
+        let src: ByteSpan = emit_byte_span(mut c, emit_expr(mut c, 0u8), fn_tok)
         let _ = eat_kind(mut c, TK_COMMA)
         let _ = eat_kind(mut c, TK_MUT)
         let dst_p: PlaceRef = emit_place_ptr(mut c)
         let _ = eat_kind(mut c, TK_RPAREN)
-        let stmp: u32 = emit_val_tmp_ptr(mut c, src_v)
-        c.fn_body.push("  call void @sh_sha256_into(ptr %loc_"); c.fn_body.push_u64(stmp.to_u64())
-        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p); c.fn_body.push(")\n")
+        if dst_p.ty != intern_array_ty(mut c, TY_U8, 32u32) {
+            record_err_tok(mut c, "the digest must go into a [u8; 32]", fn_tok)
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
+        let digest: Val = emit_digest_call(mut c, "@sh_sha256(", src)
+        c.fn_body.push("  store [32 x i8] %v"); c.fn_body.push_u64(digest.reg.to_u64())
+        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p); c.fn_body.push(", align 1\n")
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     // Special mut-place std calls (mutate caller's place in-place)
@@ -1704,26 +1744,43 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
         }
     }
-    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "hash") && (src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3") || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256")) {
-        let hfn: str = if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256") { "@sh_sha256" } else { "@sh_blake3" }
-        let p_r: u32 = fresh_reg(mut c)
-        let l_r: u32 = fresh_reg(mut c)
-        let r: u32 = fresh_reg(mut c)
-        emit_v_eq(mut c, p_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 0\n")
-        emit_v_eq(mut c, l_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 1\n")
-        emit_v_eq(mut c, r.to_u64(), "call [32 x i8] "); c.fn_body.push(hfn); c.fn_body.push("(ptr %v"); c.fn_body.push_u64(p_r.to_u64())
-        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l_r.to_u64()); c.fn_body.push(")\n")
-        let aty: u32 = intern_array_ty(mut c, TY_U8, 32u32)
-        return Val { reg: r, ty: aty, elem: TY_U8 }
+    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "hash") {
+        let is_keyed: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3_keyed")
+        let is_derive: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3_derive_key")
+        let is_sha256: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256")
+        if is_keyed || is_derive || is_sha256 || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3") {
+            let want: u64 = if is_keyed || is_derive { 2u64 } else { 1u64 }
+            let digest_ty: u32 = intern_array_ty(mut c, TY_U8, 32u32)
+            if args.len() != want {
+                record_err_tok(mut c, "wrong number of arguments", fn_tok)
+                return Val { reg: 0u32, ty: digest_ty, elem: TY_U8 }
+            }
+            let data: ByteSpan = emit_byte_span(mut c, args[want - 1u64], fn_tok)
+            if is_sha256 { return emit_digest_call(mut c, "@sh_sha256(", data) }
+            if is_derive {
+                let context: ByteSpan = emit_byte_span(mut c, args[0u64], fn_tok)
+                return emit_digest_call(mut c, "@sh_blake3_derive_key(ptr %v${context.ptr.to_u64()}, i64 %v${context.len.to_u64()}, ", data)
+            }
+            if is_keyed {
+                if args[0u64].ty != digest_ty {
+                    record_err_tok(mut c, "the key must be a [u8; 32]", fn_tok)
+                    return Val { reg: 0u32, ty: digest_ty, elem: TY_U8 }
+                }
+                let key: u32 = emit_val_tmp_ptr(mut c, args[0u64])
+                return emit_digest_call(mut c, "@sh_blake3_keyed(ptr %loc_${key.to_u64()}, ", data)
+            }
+            return emit_digest_call(mut c, "@sh_blake3(", data)
+        }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "enc") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "hex_str") {
-        let p_r: u32 = fresh_reg(mut c)
-        let l_r: u32 = fresh_reg(mut c)
+        if args.len() != 1u64 {
+            record_err_tok(mut c, "wrong number of arguments", fn_tok)
+            return Val { reg: 0u32, ty: TY_STR, elem: TY_U8 }
+        }
+        let data: ByteSpan = emit_byte_span(mut c, args[0u64], fn_tok)
         let r: u32 = fresh_reg(mut c)
-        emit_v_eq(mut c, p_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 0\n")
-        emit_v_eq(mut c, l_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 1\n")
-        emit_v_eq(mut c, r.to_u64(), "call %Buf @sh_hex_str(ptr %v"); c.fn_body.push_u64(p_r.to_u64())
-        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l_r.to_u64()); c.fn_body.push(")\n")
+        emit_v_eq(mut c, r.to_u64(), "call %Buf @sh_hex_str(ptr %v"); c.fn_body.push_u64(data.ptr.to_u64())
+        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(data.len.to_u64()); c.fn_body.push(")\n")
         return Val { reg: r, ty: TY_STR, elem: TY_U8 }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "perf") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "now_ns") {
@@ -1862,11 +1919,90 @@ pub fn push_fn_sym(mut out: str, mut c: Compiler, fi: FnInfo, allow_main: bool) 
     }
 }
 
+// True in the original of a function that needs a choice of layers. Every call uses a copy of it.
+pub fn is_layer_base(mut c: Compiler) -> bool {
+    if c.cur_fn_idx < 0i32 { return false }
+    let fi: FnInfo = c.fns[c.cur_fn_idx.to_u64()]
+    if fi.is_main { return false }
+    let i: u64 = 0u64
+    while i < c.layer_copies.len() {
+        if c.layer_copies[i].fn_idx.to_i32() == c.cur_fn_idx { return false }
+        i = i + 1u64
+    }
+    fn_needs_choice(mut c, fi, 0u32)
+}
+
+// Return the copy of a function that is compiled for the layers provided here.
+@noinline
+pub fn layer_call_target(mut c: Compiler, fn_idx: u64, tok: LexTok) -> u64 {
+    let fi: FnInfo = c.fns[fn_idx]
+    let depth: u64 = c.cur_picks.len()
+    let own: i64 = if fi.layer_idx >= 0i32 { find_layer_pick(mut c, fi.owner_s, fi.owner_e, depth) } else { -1i64 }
+    if fi.layer_idx >= 0i32 && own < 0i64 && has_layer_choice(mut c, fi.owner_s, fi.owner_e, 0u32) {
+        if !is_layer_base(mut c) { record_err_tok(mut c, "missing capability", tok) }
+        return fn_idx
+    }
+    if !fn_needs_choice(mut c, fi, 0u32) { return fn_idx }
+    let used: Vec<bool> = Vec.new()
+    while used.len() < depth { used.push(false) }
+    let ni: u64 = 0u64
+    while ni < fi.needs_count.to_u64() {
+        let n: NameSpan = c.fn_needs[fi.needs_start.to_u64() + ni]
+        let is_own: bool = own >= 0i64 && src_spans_eq(c.src, n.s, n.e, fi.owner_s, fi.owner_e)
+        let limit: u64 = if is_own { own.to_u64() } else { depth }
+        if has_layer_choice(mut c, n.s, n.e, 0u32) && find_layer_pick(mut c, n.s, n.e, limit) < 0i64 {
+            if !is_layer_base(mut c) { record_err_tok(mut c, "missing capability", tok) }
+            return fn_idx
+        }
+        mark_layer_picks(mut c, mut used, n.s, n.e, limit)
+        ni = ni + 1u64
+    }
+    let picks: Vec<LayerPick> = Vec.new()
+    let ui: u64 = 0u64
+    while ui < depth {
+        if used[ui] { picks.push(c.cur_picks[ui]) }
+        ui = ui + 1u64
+    }
+    if picks.len() == 0u64 { return fn_idx }
+    let ci: u64 = 0u64
+    while ci < c.layer_copies.len() {
+        let known: LayerCopy = c.layer_copies[ci]
+        if known.base_idx.to_u64() == fn_idx && known.pick_count.to_u64() == picks.len() {
+            let k: u64 = 0u64
+            while k < picks.len() && c.copy_picks[known.pick_start.to_u64() + k].layer_idx == picks[k].layer_idx { k = k + 1u64 }
+            if k == picks.len() { return known.fn_idx.to_u64() }
+        }
+        ci = ci + 1u64
+    }
+    let di: u64 = 0u64
+    while di < c.ast_decls.len() && (c.ast_decls[di].kind == DK_TEST || c.ast_decls[di].fn_idx.to_u64() != fn_idx) { di = di + 1u64 }
+    if di == c.ast_decls.len() { return fn_idx }
+    if c.layer_copies.len() >= 4096u64 || picks.len() > 64u64 {
+        record_err_tok(mut c, "too many combinations of layers", tok)
+        return fn_idx
+    }
+    let copy_idx: u32 = c.fns.len().to_u32()
+    let copy: FnInfo = fi
+    copy.idx_id = copy_idx
+    copy.is_pub = false
+    copy.next_hash = 0u32
+    c.fns.push(copy)
+    let pick_start: u32 = c.copy_picks.len().to_u32()
+    let pi: u64 = 0u64
+    while pi < picks.len() { c.copy_picks.push(picks[pi]); pi = pi + 1u64 }
+    c.layer_copies.push(LayerCopy { base_idx: fn_idx.to_u32(), fn_idx: copy_idx, pick_start: pick_start, pick_count: picks.len().to_u32() })
+    let decl: AstDecl = c.ast_decls[di]
+    decl.fn_idx = copy_idx
+    c.ast_decls.push(decl)
+    copy_idx.to_u64()
+}
+
 @noinline
 pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p: PlaceRef) -> Val {
-    let fi: FnInfo = c.fns[fn_idx]
     let ctok: LexTok = peek_tok(mut c)
     check_fn_needs(mut c, fn_idx, ctok)
+    let target: u64 = layer_call_target(mut c, fn_idx, ctok)
+    let fi: FnInfo = c.fns[target]
     let _ = eat_kind(mut c, TK_LPAREN)
     let arg_regs: Vec<u32> = Vec.new()
     let arg_is_ptr: Vec<u8> = Vec.new()
@@ -2420,8 +2556,9 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
     }
     let mfi: i64 = instantiate_generic_fn(mut c, tmpl_idx, inf, call_tok)
     if mfi < 0i64 { return emit_int_const(mut c, 0u64, TY_U64) }
-    let fi: FnInfo = c.fns[mfi.to_u64()]
     check_fn_needs(mut c, mfi.to_u64(), call_tok)
+    let target: u64 = layer_call_target(mut c, mfi.to_u64(), call_tok)
+    let fi: FnInfo = c.fns[target]
     if pi != fi.param_count.to_u64() { record_err_tok(mut c, "argument count mismatch", call_tok) }
 
     let j0: u64 = 0u64
@@ -2895,7 +3032,8 @@ pub fn emit_ptr_builtin(mut c: Compiler) -> Val {
         let fi_i: i64 = find_fn_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, ft.start, ft.end)
         let r: u32 = fresh_reg(mut c)
         if fi_i >= 0i64 {
-            let fi: FnInfo = c.fns[fi_i.to_u64()]
+            let target: u64 = layer_call_target(mut c, fi_i.to_u64(), ft)
+            let fi: FnInfo = c.fns[target]
             emit_v_eq(mut c, r.to_u64(), "getelementptr i8, ptr @")
             push_fn_sym(mut c.fn_body, mut c, fi, true)
             c.fn_body.push(", i64 0\n")
@@ -3332,8 +3470,8 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                     while fci < c.fns.len() {
                         let cfi: FnInfo = c.fns[fci]
                         if cfi.owner_ty == ev.ty && cfi.param_count == 1u32 && cfi.ret_ty == ev.ty && !c.params[cfi.param_start.to_u64()].is_mut && src_eq_lit(c.src, cfi.name_s, cfi.name_e, "clone") {
-                            clone_fi = fci.to_i64()
                             check_fn_needs(mut c, fci, ct)
+                            clone_fi = layer_call_target(mut c, fci, ct).to_i64()
                             break
                         }
                         fci = fci + 1u64
@@ -3821,7 +3959,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         }
         // Box.new<T>(v) / Box.new(v) / Box<T>.new(v) (only when unshadowed by a user struct Box)
         if src_eq_lit(c.src, t.start, t.end, "Box") && (peek_kind_at(mut c, 1u64) == TK_DOT || peek_kind_at(mut c, 1u64) == TK_LT) {
-            if find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, t.start, t.end) < 0i64 {
+            if !uses_own_type(mut c, 0u32, 0u32, t) {
                 let sv_bp: u64 = c.pos
                 let has_bty: bool = false
                 let b_el: u32 = TY_U64
@@ -3875,12 +4013,29 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 c.pos = sv_bp
             }
         }
+        // Option.Some(x), Option.None, Result.Ok(x) and Result.Err(e) mean the same as .Some(x), .None, .Ok(x) and .Err(e)
+        let is_opt: bool = src_eq_lit(c.src, t.start, t.end, "Option")
+        if (is_opt || src_eq_lit(c.src, t.start, t.end, "Result")) && peek_kind_at(mut c, 1u64) == TK_DOT {
+            let _ = bump_tok(mut c)
+            let vt: LexTok = c.toks[c.pos + 1u64]
+            let has_value: bool = peek_kind_at(mut c, 2u64) == TK_LPAREN
+            let known: bool = if is_opt { src_eq_lit(c.src, vt.start, vt.end, "None") || (has_value && src_eq_lit(c.src, vt.start, vt.end, "Some")) }
+                else { has_value && (src_eq_lit(c.src, vt.start, vt.end, "Ok") || src_eq_lit(c.src, vt.start, vt.end, "Err")) }
+            if known { return emit_primary(mut c) }
+            record_err_tok(mut c, if is_opt { "expected `Some(value)` or `None` after `Option`" } else { "expected `Ok(value)` or `Err(error)` after `Result`" }, vt)
+            let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+            return emit_int_const(mut c, 0u64, TY_U64)
+        }
         // Option<T>.Some(x) / Option<T>.None / Result<T, E>.Ok(x) / Result<T, E>.Err(e)
-        if src_eq_lit(c.src, t.start, t.end, "Option") && (peek_kind_at(mut c, 1u64) == TK_LT || peek_kind_at(mut c, 1u64) == TK_DOT) {
+        if src_eq_lit(c.src, t.start, t.end, "Option") && peek_kind_at(mut c, 1u64) == TK_LT {
             let ts: TypeSpec = parse_type_spec(mut c)
             let _ = eat_kind(mut c, TK_DOT)
             let vt: LexTok = bump_tok(mut c)
             if src_eq_lit(c.src, vt.start, vt.end, "None") {
+                return emit_option_none(mut c, ts.ty)
+            }
+            if !src_eq_lit(c.src, vt.start, vt.end, "Some") || peek_kind(mut c) != TK_LPAREN {
+                record_err_tok(mut c, "expected `Some(value)` or `None` after `Option`", vt)
                 return emit_option_none(mut c, ts.ty)
             }
             let _ = eat_kind(mut c, TK_LPAREN)
@@ -3888,11 +4043,15 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             let _ = eat_kind(mut c, TK_RPAREN)
             return emit_option_some(mut c, iv, ts.ty)
         }
-        if src_eq_lit(c.src, t.start, t.end, "Result") && (peek_kind_at(mut c, 1u64) == TK_LT || peek_kind_at(mut c, 1u64) == TK_DOT) {
+        if src_eq_lit(c.src, t.start, t.end, "Result") && peek_kind_at(mut c, 1u64) == TK_LT {
             let ts: TypeSpec = parse_type_spec(mut c)
             let _ = eat_kind(mut c, TK_DOT)
             let vt: LexTok = bump_tok(mut c)
             let is_err: bool = src_eq_lit(c.src, vt.start, vt.end, "Err")
+            if !(is_err || src_eq_lit(c.src, vt.start, vt.end, "Ok")) || peek_kind(mut c) != TK_LPAREN {
+                record_err_tok(mut c, "expected `Ok(value)` or `Err(error)` after `Result`", vt)
+                return emit_result_ctor(mut c, true, emit_int_const(mut c, 0u64, TY_U8), ts.ty)
+            }
             let _ = eat_kind(mut c, TK_LPAREN)
             let iv: Val = emit_expr(mut c, 0u8)
             let _ = eat_kind(mut c, TK_RPAREN)
@@ -3900,7 +4059,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             return emit_result_ctor(mut c, is_err, pv, ts.ty)
         }
         // Shared.new_atomic<T>(v) / Shared.release_atomic(move s) / Shared.with<Atomic<T>, R>(s, { at => body })
-        if src_eq_lit(c.src, t.start, t.end, "Shared") && peek_kind_at(mut c, 1u64) == TK_DOT {
+        if src_eq_lit(c.src, t.start, t.end, "Shared") && peek_kind_at(mut c, 1u64) == TK_DOT && !uses_own_type(mut c, 0u32, 0u32, t) {
             let _ = bump_tok(mut c); let _ = bump_tok(mut c)
             let mnm: LexTok = bump_tok(mut c)
             let s_el: u32 = TY_U64
@@ -4001,7 +4160,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 }
             }
             // Ordering.{Less,Equal,Greater} / T.method(...)
-            if src_eq_lit(c.src, t.start, t.end, "Ordering") {
+            if src_eq_lit(c.src, t.start, t.end, "Ordering") && !uses_own_type(mut c, 0u32, 0u32, t) {
                 c.pos = c.pos + 3u64
                 let ov: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Less") { 0u64 }
                     else if src_eq_lit(c.src, vt.start, vt.end, "Equal") { 1u64 }
@@ -5253,6 +5412,22 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
     last_v
 }
 
+// A copy starts with the layers that it was compiled for. Other functions and tests start with none.
+pub fn load_layer_picks(mut c: Compiler, decl: AstDecl) {
+    c.cur_picks.clear()
+    if decl.kind == DK_TEST { return () }
+    let i: u64 = 0u64
+    while i < c.layer_copies.len() {
+        let known: LayerCopy = c.layer_copies[i]
+        if known.fn_idx == decl.fn_idx {
+            let k: u64 = 0u64
+            while k < known.pick_count.to_u64() { c.cur_picks.push(c.copy_picks[known.pick_start.to_u64() + k]); k = k + 1u64 }
+            return ()
+        }
+        i = i + 1u64
+    }
+}
+
 pub fn emit_all_fns(mut c: Compiler) {
     let di: u64 = 0u64
     while di < c.ast_decls.len() {
@@ -5268,6 +5443,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.loops.clear()
             c.defers.clear()
             c.active_services.clear()
+            load_layer_picks(mut c, decl)
             c.cur_targs.clear()
             c.cur_self_ty = TY_VOID
             c.cur_self_elem = TY_VOID
@@ -5303,6 +5479,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.loops.clear()
             c.defers.clear()
             c.active_services.clear()
+            load_layer_picks(mut c, decl)
             c.cur_targs.clear()
             let tbi: u64 = 0u64
             while tbi < fi.mono_bind_count.to_u64() {
@@ -5362,7 +5539,8 @@ pub fn emit_all_fns(mut c: Compiler) {
             }
 
             let rts: str = llvm_ty_str(mut c, fi.ret_ty)
-            let is_ext: bool = fi.is_main || ((c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s)
+            let is_base: bool = fn_needs_choice(mut c, fi, 0u32) && c.cur_picks.len() == 0u64
+            let is_ext: bool = fi.is_main || (!is_base && (c.target_id == TGT_WASM32 || c.target_id == TGT_ANDROID_ARM64) && fi.is_pub && fi.owner_e == fi.owner_s)
             let fn_hdr: str = "define "
             if !is_ext { fn_hdr.push("internal ") }
             fn_hdr.push(rts)

@@ -65,7 +65,7 @@ Use one by its full name, such as `std.hash.sha256(data)`. There is nothing to i
 
 | Module | What it is for |
 | --- | --- |
-| `std.hash` | BLAKE3, SHA-256 and SipHash |
+| `std.hash` | BLAKE3, with its keyed and derive-key modes, SHA-256 and SipHash |
 | `std.hash_fast` | Quick hashes for tables, not for security |
 | `std.crypto` | HMAC, ChaCha20 and comparisons that take constant time |
 
