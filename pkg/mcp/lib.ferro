@@ -1,5 +1,11 @@
 // Ferro pkg.mcp: Model Context Protocol (MCP) Content-Length stdio framing, method dispatch,
 // session header validation, RFC 9728 OAuth protected-resource metadata & Bearer redaction.
+//
+// WARNING: this package is not a complete MCP client or server.
+// - `frame_stdio_message` writes a Content-Length header. MCP over stdio uses one JSON message per line instead,
+//   so other MCP programs cannot read it. Write the JSON and a line break yourself.
+// - `redact_bearer_secret` hides only the text after "Bearer", up to a space, quote, comma or semicolon.
+//   It shows the secret in `Bearer "secret"` and in JSON fields such as "access_token". Do not log secrets at all.
 namespace pkg.mcp;
 
 pub struct Malformed {}

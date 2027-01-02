@@ -1,5 +1,9 @@
 // Ferro pkg.xz: XZ container stream header/block/index/footer framing, canonical VLI,
 // IEEE CRC32, ECMA-182 CRC64 (slicing-by-8 + GF(2) CLMUL folding fast path), Delta & x86 BCJ filters.
+//
+// WARNING: this package cannot decompress xz files, and it writes them without compression.
+// `xz_verify_stream` checks the header, index and footer, but not the data. It returns true for a file with changed data.
+// To check or open a file, use `xz -t` or `xz -d`.
 namespace pkg.xz;
 
 pub struct Malformed {}
