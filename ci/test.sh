@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-found=$(git ls-files '*.blood')
+found=$(find . \( -name .git -o -name target \) -prune -o -name '*.blood' -print)
 [ -z "$found" ] || { echo "This repository holds only Ferro files, but found: $found" >&2; exit 1; }
 ferro=${1:-}
 if [ -z "$ferro" ]; then
