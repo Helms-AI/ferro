@@ -27,7 +27,7 @@ if [ -z "$ferro" ]; then
     ferro=$work/ferro
     # These suites start the compiler themselves, so they must find this one and not a released one.
     suites="compiler/pkg"
-    for name in c18_blood_v027_parity c20_dot_ferro_ratchet_and_v030 c22_pkg_system c25_wave3_codegen_targets c27_wave5_crypto_cloud_pkgs c28_package_link_inputs c29_fetched_path_packages c30_std_hash_vectors c31_provide_layers c32_own_type_names c33_unknown_type_names c35_container_elements; do suites="$suites tests/real_app_parity/$name.ferro"; done
+    for name in c18_blood_v027_parity c20_dot_ferro_ratchet_and_v030 c22_pkg_system c25_wave3_codegen_targets c27_wave5_crypto_cloud_pkgs c28_package_link_inputs c29_fetched_path_packages c30_std_hash_vectors c31_provide_layers c32_own_type_names c33_unknown_type_names c35_container_elements c36_array_views; do suites="$suites tests/real_app_parity/$name.ferro"; done
     for suite in $suites; do
         log=$work/$(basename "$suite")
         { FERRO_BIN=$ferro "$ferro" test "$suite" > "$log.log" 2>&1 || touch "$log.failed"; } &

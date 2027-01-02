@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
 - `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.
 - `std.sync.Channel.into_vec(ch)` and `std.slice.new(n, x)` now use the element type of the channel and of the declared slice.
+- `view_of()` on a fixed array now gives a view of that array, and `len()` and `is_empty()` work on it. Before, they read the elements as an address and a length, so a program crashed or read other memory. `push`, `pop`, `clear` and `byte` on a fixed array are now errors. This affects every release up to 0.5.2.
+- A function cannot return a view of its own fixed array, because the array ends with the function. Give an array a name before you take a view of it.
 - `provide` now runs the layer that it names. When a service had two or more layers, every call ran the last one declared, so a test could run the real layer instead of its mock. This affects every release up to 0.5.2.
 - A layer can need its own service, and gets the layer provided outside it. Callers no longer have to declare what a layer needs.
 - These are now errors: a layer name that two namespaces share and the code does not tell apart, a layer for a service name that is declared twice, and an operation that the provided layer does not define. Before, the program could run the wrong code.

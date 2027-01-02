@@ -878,6 +878,10 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let sv_mv_clo: u64 = c.moved_mask
     let sv_lin_clo: u64 = c.linear_mask
     let sv_al_clo: u64 = c.aliased_mask
+    let sv_sv_clo: u64 = c.stack_view_mask
+    let sv_saw_clo: bool = c.saw_stack_view
+    c.stack_view_mask = 0u64
+    c.saw_stack_view = false
     c.linear_mask = 0u64
     c.moved_mask = c.moved_mask | (sv_lin_clo & (18446744073709551615u64 ^ sv_mv_clo))
     let clo_tok: LexTok = peek_tok(mut c)
@@ -921,6 +925,9 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     c.moved_mask = sv_mv_clo
     c.linear_mask = sv_lin_clo
     c.aliased_mask = sv_al_clo
+    if !c.terminated && last_v.ty != TY_VOID { check_view_escape(mut c, last_v.ty, clo_tok) }
+    c.stack_view_mask = sv_sv_clo
+    c.saw_stack_view = sv_saw_clo
     let _ = eat_kind(mut c, TK_RBRACE)
     if !c.terminated {
         if fti.ret_ty == TY_VOID {
