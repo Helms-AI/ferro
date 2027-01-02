@@ -5603,7 +5603,11 @@ fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<P
     let obj_tmp: str = ""
     if emit_mode == 3u8 {
         obj_tmp = "/tmp/ferro_sh_obj_${t0}.o"
-        cmd = "clang --target=${tri} -O3 -fPIC -c -Wno-override-module '${ll_path}' -o '${obj_tmp}' && rm -f '${out_path}' && ar rcs '${out_path}' '${obj_tmp}'"
+        // Apple `ar s` drops members that are not Mach-O and still exits 0, so index ELF and COFF with llvm-ar.
+        let ar: str = if host_tgt == TGT_MACOS_ARM64 && target_id != TGT_MACOS_ARM64 {
+            "if command -v llvm-ar >/dev/null 2>&1; then llvm-ar rcs '${out_path}' '${obj_tmp}'; else ar rcS '${out_path}' '${obj_tmp}'; fi"
+        } else { "ar rcs '${out_path}' '${obj_tmp}'" }
+        cmd = "clang --target=${tri} -O3 -fPIC -c -Wno-override-module '${ll_path}' -o '${obj_tmp}' && rm -f '${out_path}' && ${ar}"
     } else if emit_mode == 2u8 {
         cmd = "clang --target=${tri} -O3 -c -Wno-override-module '${ll_path}' -o '${out_path}'"
     } else if target_id == host_tgt {
