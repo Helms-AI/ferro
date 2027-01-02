@@ -497,6 +497,50 @@ priv fn via_list_str(via: Vec<str>) -> str {
     out
 }
 
+/// Authority the root declared on a direct `Dep`, bound to the source that Dep resolved to.
+pub struct DirectAuthority {
+    pub name: str,
+    pub url: str,
+    pub path: str,
+    pub caps_mask: u32,
+    pub allow_ffi: bool,
+    pub allow_callbacks: Vec<str>,
+    pub test_only: bool,
+}
+
+priv fn find_direct_authority(directs: Vec<DirectAuthority>, d: LockedDep) -> i64 {
+    let i: u64 = 0u64
+    while i < directs.len() {
+        if directs[i].name == d.name && directs[i].url == d.url && directs[i].path == d.path { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+priv fn authority_fields_str(caps: u32, ffi: bool) -> str {
+    let parts: Vec<str> = Vec.new<str>()
+    if caps != 0u32 { parts.push("caps: ${cap_mask_to_bracket(caps)}") }
+    if ffi { parts.push("allow_ffi: true") }
+    p_join(parts, ", ")
+}
+
+priv fn source_conflict_str(name: str) -> str {
+    "conflicting dependency sources for '${name}'"
+}
+
+// Checked before authority, so a package that can never be locked is not reported as missing a Grant.
+priv fn locked_conflict(ex: LockedDep, next: LockedDep) -> str {
+    if !(ex.url == next.url) || !(ex.path == next.path) { return source_conflict_str(next.name) }
+    if !(ex.version == next.version) {
+        let va: Semver = lock_semver(ex.version)
+        let vb: Semver = lock_semver(next.version)
+        if !va.ok || !vb.ok || !lock_semver_compat(va, vb) {
+            return "incompatible versions '${ex.version}' and '${next.version}' for '${next.name}'"
+        }
+    }
+    ""
+}
+
 pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: ResolveCtx) -> ResolveResult {
     let empty_lk: PackageLock = lock_empty()
     let empty_hints: Vec<str> = Vec.new<str>()
@@ -512,7 +556,7 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
         }
         let target: str = g.via[g.via.len() - 1u64]
         if find_dep_spec(root.deps, target) >= 0i64 || find_dep_spec(root.test_deps, target) >= 0i64 {
-            return ResolveResult { ok: false, exit_code: 1u8, err: "direct dependency '${target}' cannot have a Grant; declare caps/allow_ffi on its Dep entry", lock: empty_lk, hints: empty_hints }
+            return ResolveResult { ok: false, exit_code: 1u8, err: "direct dependency '${target}' cannot have a Grant; remove the Grant and declare caps/allow_ffi on its Dep entry", lock: empty_lk, hints: empty_hints }
         }
         let first_in_deps: bool = find_dep_spec(root.deps, g.via[0u64]) >= 0i64 || find_dep_spec(root.test_deps, g.via[0u64]) >= 0i64
         if !first_in_deps {
@@ -559,6 +603,8 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
     let locked: Vec<LockedDep> = Vec.new<LockedDep>()
     let hints: Vec<str> = Vec.new<str>()
     let via_map: Vec<Vec<str>> = Vec.new<Vec<str>>()
+    // Filled before any transitive edge is checked: the queue is breadth-first from the root deps.
+    let directs: Vec<DirectAuthority> = Vec.new<DirectAuthority>()
     let qi: u64 = 0u64
     while qi < queue.len() {
         let it: QueueItem = queue[qi]
@@ -704,7 +750,15 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
         }
         resolved.deps = p_sort_dedup_strs(child_names)
 
-        // Authority check (direct Dep vs root Grant; bounded by root.caps when specified).
+        let ex_idx: i64 = find_locked_idx(locked, resolved.name)
+        if ex_idx >= 0i64 {
+            let conflict: str = locked_conflict(locked[ex_idx.to_u64()], resolved)
+            if conflict.len() > 0u64 {
+                return ResolveResult { ok: false, exit_code: 1u8, err: conflict, lock: empty_lk, hints: empty_hints }
+            }
+        }
+
+        // Authority check (root Dep entry, else root Grant; bounded by root.caps when specified).
         let need_caps: u32 = resolved.caps_mask
         let need_ffi: bool = resolved.allow_ffi
         if it.depth == 0u64 {
@@ -727,32 +781,66 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
             resolved.caps_mask = need_caps
             resolved.allow_ffi = need_ffi
             resolved.allow_callbacks = edge.allow_callbacks
-        } else {
-            let matched_idx: i64 = -1i64
-            let k: u64 = 0u64
-            while k < grants.len() {
-                if grant_matches_locked(grants[k], resolved) { matched_idx = k.to_i64(); break }
-                k = k + 1u64
+            directs.push(DirectAuthority {
+                name: resolved.name, url: resolved.url, path: resolved.path,
+                caps_mask: edge.caps_mask, allow_ffi: edge.allow_ffi,
+                allow_callbacks: edge.allow_callbacks, test_only: it.test_only,
+            })
+        } else if need_caps != 0u32 || need_ffi {
+            let who: str = "'${resolved.name}' (via ${p_join(it.via, " -> ")})"
+            let miss_own: u32 = need_caps & (root_own ^ 0xffffffffu32)
+            if miss_own != 0u32 {
+                return ResolveResult {
+                    ok: false, exit_code: 3u8,
+                    err: "transitive dep ${who} requires ${cap_mask_to_bracket(miss_own)} exceeding root caps ceiling",
+                    lock: empty_lk, hints: hints,
+                }
             }
-            if need_caps != 0u32 || need_ffi {
+            let is_direct: bool = find_dep_spec(root.deps, resolved.name) >= 0i64 || find_dep_spec(root.test_deps, resolved.name) >= 0i64
+            if is_direct {
+                // A Grant cannot name a direct dependency, so its Dep entry is the only authority here.
+                let a_idx: i64 = find_direct_authority(directs, resolved)
+                if a_idx < 0i64 {
+                    return ResolveResult { ok: false, exit_code: 1u8, err: source_conflict_str(resolved.name), lock: empty_lk, hints: empty_hints }
+                }
+                let a: DirectAuthority = directs[a_idx.to_u64()]
+                let want_f: str = authority_fields_str(need_caps | a.caps_mask, need_ffi || a.allow_ffi)
+                if a.test_only && !it.test_only {
+                    return ResolveResult {
+                        ok: false, exit_code: 3u8,
+                        err: "test dependency ${who} is also needed outside tests; move its Dep entry to deps with ${want_f}",
+                        lock: empty_lk, hints: hints,
+                    }
+                }
+                if (need_caps & (a.caps_mask ^ 0xffffffffu32)) != 0u32 || (need_ffi && !a.allow_ffi) {
+                    hints.push("Dep { name: ${lock_quote(resolved.name)}, source: ..., ${want_f} }")
+                    return ResolveResult {
+                        ok: false, exit_code: 3u8,
+                        err: "direct dependency ${who} requires more than its Dep entry allows; declare ${want_f} on that Dep entry",
+                        lock: empty_lk, hints: hints,
+                    }
+                }
+                resolved.allow_callbacks = a.allow_callbacks
+            } else {
+                let matched_idx: i64 = -1i64
+                let k: u64 = 0u64
+                while k < grants.len() {
+                    if grant_matches_locked(grants[k], resolved) { matched_idx = k.to_i64(); break }
+                    k = k + 1u64
+                }
                 if matched_idx < 0i64 {
-                    let gparts: Vec<str> = Vec.new<str>()
-                    if need_caps != 0u32 { gparts.push("caps: ${cap_mask_to_bracket(need_caps)}") }
-                    if need_ffi { gparts.push("allow_ffi: true") }
-                    let ghint: str = "Grant { via: ${via_list_str(it.via)}, source: ${grant_source_str_for(resolved)}, ${p_join(gparts, ", ")} }"
+                    let need_f: str = authority_fields_str(need_caps, need_ffi)
+                    let ghint: str = "Grant { via: ${via_list_str(it.via)}, source: ${grant_source_str_for(resolved)}, ${need_f} }"
                     hints.push(ghint)
                     return ResolveResult {
                         ok: false, exit_code: 3u8,
-                        err: "transitive dep '${resolved.name}' (via ${p_join(it.via, " -> ")}) requires ${p_join(gparts, ", ")} unless a root Grant approves it (${resolved.hash}); add to grants: ${ghint}",
+                        err: "transitive dep ${who} requires ${need_f} unless a root Grant approves it (${resolved.hash}); add to grants: ${ghint}",
                         lock: empty_lk, hints: hints,
                     }
                 }
                 let g: Grant = grants[matched_idx.to_u64()]
-                let miss_g: u32 = need_caps & (g.caps_mask ^ 0xffffffffu32)
-                let miss_own: u32 = need_caps & (root_own ^ 0xffffffffu32)
-                if miss_g != 0u32 || miss_own != 0u32 || (need_ffi && !g.allow_ffi) {
-                    let total_c: u32 = need_caps | g.caps_mask
-                    let ghint: str = "Grant { via: ${via_list_str(it.via)}, source: ${grant_source_str_for(resolved)}, caps: ${cap_mask_to_bracket(total_c)}${if need_ffi || g.allow_ffi { ", allow_ffi: true" } else { "" }} }"
+                if (need_caps & (g.caps_mask ^ 0xffffffffu32)) != 0u32 || (need_ffi && !g.allow_ffi) {
+                    let ghint: str = "Grant { via: ${via_list_str(it.via)}, source: ${grant_source_str_for(resolved)}, ${authority_fields_str(need_caps | g.caps_mask, need_ffi || g.allow_ffi)} }"
                     hints.push(ghint)
                     return ResolveResult {
                         ok: false, exit_code: 3u8,
@@ -764,21 +852,14 @@ pub fn pkg_resolve_and_validate(root: PackageManifest, ws_root: str, ctx: Resolv
             }
         }
 
-        let ex_idx: i64 = find_locked_idx(locked, resolved.name)
         if ex_idx < 0i64 {
             locked.push(resolved)
             via_map.push(it.via)
         } else {
             let ex: LockedDep = locked[ex_idx.to_u64()]
-            if !(ex.url == resolved.url) || !(ex.path == resolved.path) {
-                return ResolveResult { ok: false, exit_code: 1u8, err: "conflicting dependency sources for '${resolved.name}'", lock: empty_lk, hints: empty_hints }
-            }
             if !(ex.version == resolved.version) {
                 let va: Semver = lock_semver(ex.version)
                 let vb: Semver = lock_semver(resolved.version)
-                if !va.ok || !vb.ok || !lock_semver_compat(va, vb) {
-                    return ResolveResult { ok: false, exit_code: 1u8, err: "incompatible versions '${ex.version}' and '${resolved.version}' for '${resolved.name}'", lock: empty_lk, hints: empty_hints }
-                }
                 if lock_later(vb, va) {
                     ex.version = resolved.version
                     ex.hash = resolved.hash
