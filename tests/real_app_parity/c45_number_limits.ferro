@@ -1,0 +1,23 @@
+// A number that does not fit its type must fail, and never wrap.
+namespace c45;
+
+fn c45_u64(s: str) -> str { try { let x: u64 = std.num.parse_u64(s)?; "${x}" } catch { _ => "fails" } }
+
+test "parse_u64_fails_outside_its_type" {
+    assert c45_u64("18446744073709551615") == "18446744073709551615"
+    assert c45_u64("18446744073709551616") == "fails"
+    assert c45_u64("18446744073709551619") == "fails"
+    assert c45_u64("18446744073709551620") == "fails"
+    assert c45_u64("99999999999999999999") == "fails"
+    assert c45_u64("184467440737095516150") == "fails"
+    assert c45_u64("000000000000000000000000000005") == "5"
+    assert c45_u64("") == "fails"
+}
+
+// `std/parse.ferro` cannot be tested on its own, because the prelude declares its error type.
+test "the_tests_of_std_parse_pass" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let out: str = std.sys.Process.capture_sh("d=\$(mktemp -d) && { cat std/parse.ferro; echo 'struct Malformed {}'; } > \"\$d/p.ferro\" && '${bin}' test \"\$d/p.ferro\" 2>&1; rm -f \"\$d/p.ferro\"; rmdir \"\$d\"")
+    assert out.contains("test result: ok. 2 passed")
+}

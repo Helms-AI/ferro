@@ -28,12 +28,13 @@ pub fn parse_i64(s: str) -> i64 fails { Malformed } {
     let neg: bool = s.byte(0u64) == 45u8
     let start: u64 = if neg || s.byte(0u64) == 43u8 { 1u64 } else { 0u64 }
     if start >= n { fail Malformed {} }
+    let limit: u64 = if neg { 9223372036854775808u64 } else { 9223372036854775807u64 }
     let acc: u64 = 0u64
     for i in start..n {
         let ch: u8 = s.byte(i)
         if ch < 48u8 || ch > 57u8 { fail Malformed {} }
         let d: u64 = (ch - 48u8).to_u64()
-        if acc > 922337203685477580u64 { fail Malformed {} }
+        if acc > (limit - d) / 10u64 { fail Malformed {} }
         acc = acc * 10u64 + d
     }
     if neg { 0i64 - acc.to_i64() } else { acc.to_i64() }
@@ -58,13 +59,16 @@ pub fn parse_f64_simple(s: str) -> f64 fails { Malformed } {
     if i < n && s.byte(i) == 46u8 {
         i = i + 1u64
         while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
-            frac = frac * 10.0 + (s.byte(i) - 48u8).to_u64().to_f64()
-            scale = scale * 10.0
+            // Later digits are too small to change the value, and `scale` would become infinite
+            if digits < 300u64 {
+                frac = frac * 10.0 + (s.byte(i) - 48u8).to_u64().to_f64()
+                scale = scale * 10.0
+            }
             i = i + 1u64
             digits = digits + 1u64
         }
     }
-    if i != n || digits == 0u64 { fail Malformed {} }
+    if i != n || digits == 0u64 || whole - whole != 0.0 { fail Malformed {} }
     let val: f64 = whole + frac / scale
     if neg { 0.0 - val } else { val }
 }
@@ -91,4 +95,22 @@ test "parse_radix_signed_float_and_bool" {
     assert (try { parse_bool("true")? } catch { _ => false })
     assert !(try { parse_bool("false")? } catch { _ => true })
     assert skip_ws("  \t\nabc", 0u64) == 4u64
+}
+
+test "a_number_outside_its_type_is_malformed" {
+    assert (try { parse_i64("9223372036854775807")? } catch { _ => 1i64 }) == 9223372036854775807i64
+    assert (try { parse_i64("9223372036854775808")? } catch { _ => 1i64 }) == 1i64
+    assert (try { parse_i64("9223372036854775809")? } catch { _ => 1i64 }) == 1i64
+    assert (try { parse_i64("-9223372036854775808")? } catch { _ => 1i64 }) == 0i64 - 9223372036854775807i64 - 1i64
+    assert (try { parse_i64("-9223372036854775809")? } catch { _ => 1i64 }) == 1i64
+    assert (try { std.num.parse_u64("18446744073709551615")? } catch { _ => 1u64 }) == 18446744073709551615u64
+    assert (try { std.num.parse_u64("18446744073709551616")? } catch { _ => 1u64 }) == 1u64
+    assert (try { std.num.parse_u64("18446744073709551620")? } catch { _ => 1u64 }) == 1u64
+    assert (try { std.num.parse_u64("99999999999999999999")? } catch { _ => 1u64 }) == 1u64
+    assert (try { std.num.parse_u64("000000000000000000000000000005")? } catch { _ => 1u64 }) == 5u64
+    let ones: str = ""
+    for i in 0..400u64 { ones.push("1") }
+    assert (try { parse_f64_simple(ones)? } catch { _ => -1.0 }) == -1.0
+    let small: f64 = try { parse_f64_simple("0.${ones}")? } catch { _ => -1.0 }
+    assert small > 0.11 && small < 0.12
 }
