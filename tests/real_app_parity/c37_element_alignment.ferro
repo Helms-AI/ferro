@@ -1,0 +1,50 @@
+// A load or store may not claim more alignment than its type has: LLVM trusts the claim and may read past the end.
+namespace c37;
+
+priv fn c37_program() -> str { "namespace z;\npub struct P { pub a: u8, pub b: bool }\npub struct W { pub a: u8, pub b: u32 }\npub enum E { A(u8), B(u16, u8), N }\n@noinline\nfn rd<T>(v: [T], i: u64) -> T { v[i] }\n@noinline\nfn wr(mut v: Vec<u8>, mut h: Vec<u16>, mut w: Vec<u32>, mut b: Vec<bool>, mut p: Vec<P>, mut q: Vec<W>) {\n    v[1u64] = 2u8\n    h[1u64] = 2u16\n    w[1u64] = 2u32\n    b[1u64] = true\n    p[1u64] = P { a: 1u8, b: true }\n    p[1u64].a = 4u8\n    q[1u64].b = 4u32\n}\nfn run<T>(f: T -> u64, x: T) -> u64 { f(x) }\npub fn main() -> u8 {\n    let v: Vec<u8> = [1, 2, 3, 4, 5]\n    let h: Vec<u16> = [1, 2, 3]\n    let w: Vec<u32> = [1, 2, 3]\n    let b: Vec<bool> = [true, false]\n    let p: Vec<P> = [P { a: 1u8, b: false }, P { a: 2u8, b: false }]\n    let q: Vec<W> = [W { a: 1u8, b: 1u32 }, W { a: 2u8, b: 2u32 }]\n    wr(mut v, mut h, mut w, mut b, mut p, mut q)\n    let a: [u8; 7] = [3u8; 7]\n    a[5] = 9u8\n    let z: [u16; 3] = [3u16; 3]\n    let s: [u8] = std.slice.new<u8>(9u64, 3u8)\n    let e: E = E.B(3u16, 4u8)\n    let k: u64 = match e { E.A(x) => x.to_u64(), E.B(x, y) => x.to_u64() + y.to_u64(), E.N => 0u64 }\n    let by: Bytes = std.bytes.from_str(\"hello\")\n    let c: u8 = 3u8\n    let m: u64 = run<u64>({ x => x + c.to_u64() }, 2u64)\n    let t: u64 = rd(v.view_of(), 1u64).to_u64() + rd(h.view_of(), 1u64).to_u64() + rd(w.view_of(), 1u64).to_u64() + a[5].to_u64() + z[1].to_u64() + s[8u64].to_u64() + k + by[1u64].to_u64() + m + p[1u64].a.to_u64() + q[1u64].b.to_u64()\n    if t == 2u64 + 2u64 + 2u64 + 9u64 + 3u64 + 3u64 + 7u64 + 101u64 + 5u64 + 4u64 + 4u64 { 0u8 } else { 1u8 }\n}\n" }
+
+// Counts the lines of LLVM IR that match, for one target
+priv fn c37_count(target: str, pattern: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", c37_program())
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && '${bin}' build p.ferro --target ${target} --emit obj -o p.o --emit-llvm p.ll > log 2>&1 || cat log; grep -cE '${pattern}' p.ll; rm -f p.ferro p.o p.ll log; rmdir '${dir}'")
+    out.trim()
+}
+// An address in a register (%v) has only the alignment of its type. A local slot (%loc_) has 8.
+priv fn c37_wrong(ty: str) -> str { "(load|store) ${ty}( [^ ,]+)?, ptr %v[0-9]+, align (2|4|8|16)" }
+
+test "no_element_access_claims_too_much" {
+    let targets: Vec<str> = ["macos-arm64", "linux-x86_64", "linux-aarch64", "windows-x86_64", "wasm32"]
+    for i in 0..targets.len() {
+        let target: str = targets[i]
+        assert c37_count(target, c37_wrong("i8")) == "0"
+        assert c37_count(target, c37_wrong("i1")) == "0"
+        assert c37_count(target, "(load|store) i16( [^ ,]+)?, ptr %v[0-9]+, align (4|8|16)") == "0"
+        assert c37_count(target, "(load|store) i32( [^ ,]+)?, ptr %v[0-9]+, align (8|16)") == "0"
+        assert c37_count(target, "(load|store) ([[]|[{]|%[SE]_).*, ptr %v[0-9]+, align 8") == "0"
+    }
+}
+
+test "the_program_reads_and_writes_every_element_size" {
+    let tys: Vec<str> = ["i1", "i8", "i16", "i32"]
+    for i in 0..tys.len() {
+        let ty: str = tys[i]
+        assert c37_count("linux-x86_64", "store ${ty} [^ ,]+, ptr %v[0-9]+") != "0"
+    }
+    let read: Vec<str> = ["i8", "i16", "i32"]
+    for i in 0..read.len() {
+        let ty: str = read[i]
+        assert c37_count("linux-x86_64", "load ${ty}, ptr %v[0-9]+") != "0"
+    }
+}
+
+test "the_program_gives_the_right_answer" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", c37_program())
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && '${bin}' run p.ferro > log 2>&1; echo exit $?; rm -f p.ferro log; rmdir '${dir}'")
+    assert out.trim() == "exit 0"
+}

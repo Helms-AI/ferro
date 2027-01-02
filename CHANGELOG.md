@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking:** `derive_key` in `pkg/crypto` is now the standard BLAKE3 derive-key mode, so the keys it returns change.
 - **Breaking:** a fetched package can no longer load a path outside its own folder, or a bundled package that `package.lock` does not list.
 - **Breaking:** an unknown type name is now an error. Before, the compiler read it as `u64`, so a misspelled type could give wrong values without an error.
+- **Breaking:** the elements of a container must have the declared type. A `Vec<u64>` given where a `Vec<Point>` is expected, or a value of another type in `push` or `send`, is now an error. Before, the program read memory with the wrong size.
+- **Breaking:** `Vec.with_capacity(n)` is an error when nothing says what the elements are. Write `Vec.with_capacity<T>(n)`.
+- **Breaking:** the compiler does not know the inner type of `rows[0]` when `rows` is a `Vec<Vec<T>>`, so `rows[0].clone()`, `rows[0].push(x)` and `rows[0][1]` are now errors. Before, they could read or write outside the row. Write `let row: Vec<T> = rows[0]` first.
 - **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
 - Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
 - The Linux downloads are static programs, so they run on any Linux distribution. `ferro build` still needs `clang` to link programs.
@@ -37,11 +40,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
 - Ferro has no TLS yet, and now says so. The `tls_bio_*` functions in `pkg/tls` looked like TLS 1.3, but anyone who recorded the traffic could read it. They now refuse to run.
 - `pkg/http` sent `https://` requests as plain text. The client, the reactor and the server's proxy now refuse them before they connect.
+- `let v: Vec<T> = Vec.with_capacity(n)` reserved 8 bytes for each element, whatever the size of `T`, so a program with larger elements wrote past the end of its memory. It now reserves the size of `T`. `Vec.with_capacity<T>(n)` was always right. This affects every release up to 0.5.2.
 - A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
 
 ### Fixed
 
 - `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
+- When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
+- `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.
+- `std.sync.Channel.into_vec(ch)` and `std.slice.new(n, x)` now use the element type of the channel and of the declared slice.
+- `view_of()` on a fixed array now gives a view of that array, and `len()` and `is_empty()` work on it. Before, they read the elements as an address and a length, so a program crashed or read other memory. `push`, `pop`, `clear` and `byte` on a fixed array are now errors. This affects every release up to 0.5.2.
+- A function cannot return a view of its own fixed array, because the array ends with the function. Give an array a name before you take a view of it.
+- Reading or writing an element no longer claims an alignment of 8 bytes for smaller types. On x86-64 the program could read up to 3 bytes past the end of a buffer. This affects every release up to 0.5.2.
 - `provide` now runs the layer that it names. When a service had two or more layers, every call ran the last one declared, so a test could run the real layer instead of its mock. This affects every release up to 0.5.2.
 - A layer can need its own service, and gets the layer provided outside it. Callers no longer have to declare what a layer needs.
 - These are now errors: a layer name that two namespaces share and the code does not tell apart, a layer for a service name that is declared twice, and an operation that the provided layer does not define. Before, the program could run the wrong code.
