@@ -14,11 +14,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Breaking:** a fetched package can no longer load a path outside its own folder, or a bundled package that `package.lock` does not list.
 - **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
 - Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
 - The Linux downloads are static programs, so they run on any Linux distribution. `ferro build` still needs `clang` to link programs.
 - Pull requests also run the package manager, package link and release parity suites.
 - `ferro --version` and `ferro-pkg --version` show the full version of a preview.
+
+### Security
+
+- A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
 
 ### Fixed
 
