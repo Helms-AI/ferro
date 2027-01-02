@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Ferro now has a license: MIT. `THIRD_PARTY_NOTICES.md` credits Blood, the language that Ferro began from. Both files are in the release downloads.
 - A package can name the system libraries and macOS frameworks it links, per target, with `ffi: Ffi { macos: Link { … } }` in `package.ferro`. `ferro build` passes them to the linker. A dependency that links native code needs `allow_ffi: true` (#34).
 - `std.crypto.hmac_sha256(key, message)`: standard HMAC-SHA256. `pkg/jwt`, `pkg/crypto` and `pkg/s3` now share it.
 - `std.hash.blake3_keyed(key, data)` and `std.hash.blake3_derive_key(context, material)`: the two other standard BLAKE3 modes.
