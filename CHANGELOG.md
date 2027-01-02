@@ -51,6 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deferred code now uses the variables that it could see where it was written, not later ones with the same name. Code deferred inside deferred code now runs.
 - A program with `defer` now builds for `wasm32`.
 - Deferred code that leaves by itself, with `?`, `fail`, `return`, or a `break` or `continue` of a loop around it, is now an error. Before, the compiler stopped with an internal error or the program ignored it.
+- An enum now has room for everything its variants hold. Before, a variant with an `Option`, a `Result`, a tuple, an array or a type declared later in the program could get too little room, so the program read wrong values or wrote over other memory. This affects every release up to 0.5.2.
+- **Breaking:** an error, a `fork` result or a `race_ok` result of more than 128 bytes is now refused, with its size in the message. Before, the program wrote past the memory it had for it. Put large data in a `Vec`.
+- A type that contains itself, and `race_ok` arms that give different types, are now errors. Before, the program used the wrong memory.
 - `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
 - When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
 - `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.

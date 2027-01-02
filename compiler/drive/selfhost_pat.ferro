@@ -1074,6 +1074,17 @@ pub fn emit_closure_call(mut c: Compiler, clo_v: Val) -> Val {
 
 // ---- Thread-Local Fails/Catch & Parameterized Provide ----
 
+// The room that the runtime has for the data of an error, and for the result of a task
+pub const ERR_MAX_BYTES: u64 = 128u64
+
+@noinline
+pub fn check_runtime_room(mut c: Compiler, ty: u32, what: str, tok: LexTok) {
+    if ty == TY_VOID { return () }
+    let inside: Vec<u32> = []
+    let bytes: u64 = ty_layout(mut c, ty, mut inside).size
+    if bytes > ERR_MAX_BYTES { record_err_tok(mut c, "this ${what} has ${bytes} bytes and the limit is ${ERR_MAX_BYTES}; put its data in a Vec", tok) }
+}
+
 pub fn emit_fail_expr(mut c: Compiler) -> Val {
     let ftok: LexTok = bump_tok(mut c)
     if !c.in_try && !c.cur_has_fails {
@@ -1081,6 +1092,7 @@ pub fn emit_fail_expr(mut c: Compiler) -> Val {
     }
     let t0: LexTok = peek_tok(mut c)
     let ev: Val = emit_expr(mut c, 0u8)
+    check_runtime_room(mut c, ev.ty, "error", ftok)
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
     if is_enum_ty(ev.ty) {
         let ei: u32 = ev.ty - TY_ENUM_BASE
@@ -1669,7 +1681,9 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     c.moved_mask = c.moved_mask | (sv_lin_fk & (18446744073709551615u64 ^ sv_mv_fk))
     let sv_fork_d: u32 = c.in_fork_depth
     c.in_fork_depth = sv_fork_d + 1u32
+    let ftok: LexTok = peek_tok(mut c)
     let body_v: Val = emit_block(mut c, true)
+    check_runtime_room(mut c, body_v.ty, "task result", ftok)
     c.in_fork_depth = sv_fork_d
     c.moved_mask = sv_mv_fk
     c.linear_mask = sv_lin_fk
@@ -1864,7 +1878,15 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
 
         let sv_fork_ra: u32 = c.in_fork_depth
         c.in_fork_depth = sv_fork_ra + 1u32
+        let atok: LexTok = peek_tok(mut c)
         let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        if is_race && !c.terminated {
+            check_runtime_room(mut c, av.ty, "task result", atok)
+            if arm_ret_ty != TY_VOID && av.ty != TY_VOID {
+                av = emit_coerce(mut c, av, arm_ret_ty)
+                if av.ty != arm_ret_ty { record_err_tok(mut c, "every arm of `race_ok` must give the same type", atok) }
+            }
+        }
         c.in_fork_depth = sv_fork_ra
         c.in_try = sv_in_try
         c.try_catch_lbl = sv_tcl
@@ -2163,6 +2185,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let _ = eat_kind(mut c, TK_RPAREN)
     let _ = eat_kind(mut c, TK_LBRACE)
     let idx_nm: LexTok = bump_tok(mut c)
+    if is_all { check_runtime_room(mut c, err_ty, "error", idx_nm) }
     let _ = eat_kind(mut c, TK_FATARROW)
 
     // State struct: { i64 count, i64 next_idx, i32 failed, i32 pad, [128 x i8] err_buf } (160 bytes)

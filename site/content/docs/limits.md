@@ -12,6 +12,10 @@ Ferro cannot open an encrypted connection yet. `pkg/http` refuses `https://` add
 
 Reading past the end of a list does not stop the program. It returns whatever is there. Compare the index with `len()` yourself.
 
+## An error or a task result has room for 128 bytes
+
+The data of an error, and the value that a `fork` or a `race_ok` arm gives back, may have at most 128 bytes. The compiler refuses a larger one and tells you its size. Put large data in a `Vec`: a list, a `str` and a `Bytes` count as 24 bytes each, whatever they hold.
+
 ## Whole numbers wrap
 
 `100u8 + 200u8` gives `44`, with no error. Use `std.num` for checked and saturating arithmetic.

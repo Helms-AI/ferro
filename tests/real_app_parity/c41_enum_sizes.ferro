@@ -1,0 +1,161 @@
+// An enum has room for its largest variant, whatever the variant holds.
+namespace c41;
+
+struct C41S { a: [u64; 4], b: u8 }
+enum C41Arr { X { a: [u64; 40], n: u64 }, Y }
+enum C41Tup { X([u8; 100], u64), Y }
+enum C41Opt { S { o: Option<str>, n: u64 }, U { u: Option<u64>, n: u64 }, B { b: Option<C41S>, n: u64 }, N }
+enum C41Res { X { r: Result<C41S, str>, n: u64 }, Y }
+enum C41Gen<T> { Two { v: T, w: T }, No }
+// The types of this enum come after it
+enum C41Early { X { s: C41Late, n: u64 }, Y }
+struct C41Late { a: [u64; 9], z: C41Later }
+struct C41Later { b: [u64; 9] }
+// A list may hold its own type
+enum C41Tree { Node { kids: Vec<C41Tree>, n: u64 }, Leaf }
+
+@noinline
+fn c41_s(n: u64) -> C41S {
+    let a: [u64; 4] = [n; 4]
+    C41S { a: a, b: 9u8 }
+}
+
+test "a_variant_with_an_array_keeps_all_of_it" {
+    let before: u64 = 11u64
+    let e: C41Arr = C41Arr.X { a: [7u64; 40], n: 5u64 }
+    let t: C41Tup = C41Tup.X([6u8; 100], 4u64)
+    let after: u64 = 12u64
+    let r: u64 = match e { C41Arr.X { a, n } => a[39] * 10u64 + n, C41Arr.Y => 0u64 }
+    let q: u64 = match t { C41Tup.X(a, n) => a[99].to_u64() * 10u64 + n, C41Tup.Y => 0u64 }
+    assert r == 75u64
+    assert q == 64u64
+    assert before == 11u64 && after == 12u64
+}
+
+fn c41_opt(e: C41Opt) -> u64 {
+    match e {
+        C41Opt.S { o, n } => match o { .Some(s) => s.len() * 10u64 + n, .None => 1u64 },
+        C41Opt.U { u, n } => match u { .Some(x) => x * 10u64 + n, .None => 1u64 },
+        C41Opt.B { b, n } => match b { .Some(s) => s.a[3] * 10u64 + n, .None => 1u64 },
+        C41Opt.N => 0u64
+    }
+}
+
+test "a_variant_with_an_option_or_a_result_keeps_it" {
+    assert c41_opt(C41Opt.S { o: .Some("hello"), n: 5u64 }) == 55u64
+    assert c41_opt(C41Opt.U { u: .Some(7u64), n: 5u64 }) == 75u64
+    assert c41_opt(C41Opt.B { b: .Some(c41_s(6u64)), n: 5u64 }) == 65u64
+    assert c41_opt(C41Opt.S { o: .None, n: 5u64 }) == 1u64
+    let e: C41Res = C41Res.X { r: .Ok(c41_s(8u64)), n: 5u64 }
+    let r: u64 = match e { C41Res.X { r, n } => match r { .Ok(s) => s.a[3] * 10u64 + n, .Err(x) => 1u64 }, C41Res.Y => 0u64 }
+    assert r == 85u64
+}
+
+test "a_variant_with_a_type_declared_later_keeps_it" {
+    let e: C41Early = C41Early.X { s: C41Late { a: [7u64; 9], z: C41Later { b: [6u64; 9] } }, n: 5u64 }
+    let r: u64 = match e { C41Early.X { s, n } => s.a[8] * 100u64 + s.z.b[8] * 10u64 + n, C41Early.Y => 0u64 }
+    assert r == 765u64
+}
+
+test "a_generic_enum_has_room_for_its_type" {
+    let e: C41Gen<C41S> = .Two { v: c41_s(7u64), w: c41_s(6u64) }
+    let r: u64 = match e { .Two { v, w } => v.a[3] * 10u64 + w.a[3], .No => 0u64 }
+    assert r == 76u64
+}
+
+test "a_list_of_large_enums_keeps_every_one" {
+    let v: Vec<C41Arr> = [C41Arr.X { a: [1u64; 40], n: 1u64 }, C41Arr.X { a: [7u64; 40], n: 5u64 }]
+    let sum: u64 = 0u64
+    for i in 0..v.len() {
+        let e: C41Arr = v[i]
+        sum = sum * 100u64 + match e { C41Arr.X { a, n } => a[39] * 10u64 + n, C41Arr.Y => 0u64 }
+    }
+    assert sum == 1175u64
+    let t: C41Tree = C41Tree.Node { kids: [C41Tree.Leaf, C41Tree.Leaf], n: 3u64 }
+    let k: u64 = match t { C41Tree.Node { kids, n } => kids.len() * 10u64 + n, C41Tree.Leaf => 0u64 }
+    assert k == 23u64
+}
+
+// An error of exactly 128 bytes, the most that there is room for
+struct C41Full { a: [u8; 128] }
+fn c41_full() -> u64 fails { C41Full } {
+    let a: [u8; 128] = [7u8; 128]
+    a[127] = 8u8
+    fail C41Full { a: a }
+}
+
+test "an_error_may_have_128_bytes" {
+    let r: u64 = c41_full() catch { C41Full { a } => a[127].to_u64() * 10u64 + a[0].to_u64() }
+    assert r == 87u64
+}
+
+priv fn c41_check(src: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\n${src}\n")
+    std.sys.Process.capture_sh("cd '${dir}' && '${bin}' check p.ferro 2>&1; rm -f p.ferro; rmdir '${dir}'")
+}
+
+test "what_has_no_room_is_refused" {
+    let fail_big: str = "fn f() -> u64 fails { Big } { let a: [u8; 129] = [7u8; 129]\n fail Big { a: a } }\npub fn main() -> u8 { let r: u64 = f() catch { _ => 0u64 }\n 0u8 }"
+    assert c41_check("struct Big { a: [u8; 129] }\n${fail_big}").contains("this error has 129 bytes and the limit is 128")
+    assert c41_check("enum E { X { e: E }, Y }\npub fn main() -> u8 { 0u8 }").contains("a type cannot contain itself")
+    assert c41_check("enum E { X { e: T }, Y }\nstruct T { e: Option<E> }\npub fn main() -> u8 { 0u8 }").contains("a type cannot contain itself")
+    let task: str = "struct Big { a: [u64; 17] }\nfn mk() -> Big { let a: [u64; 17] = [7u64; 17]\n Big { a: a } }\npub fn main() -> u8 { provide { std.tasks.PoolTasks } {"
+    assert c41_check("${task} let r: u64 = scope { let t = fork { mk() }\n let b: Big = t.join_ok()\n b.a[16] } }\n 0u8 }").contains("this task result has 136 bytes and the limit is 128")
+    assert c41_check("${task} let b: Big = race_ok { mk(), mk() } }\n 0u8 }").contains("this task result has 136 bytes and the limit is 128")
+    assert c41_check("${task} let b: u64 = race_ok { 1u64, \"text\" } }\n 0u8 }").contains("every arm of `race_ok` must give the same type")
+}
+
+struct C41Words { a: [u64; 16] }
+@noinline
+fn c41_words(n: u64) -> C41Words {
+    let a: [u64; 16] = [n; 16]
+    C41Words { a: a }
+}
+
+test "a_result_or_an_error_of_128_bytes_crosses_threads" {
+    provide { std.tasks.PoolTasks } {
+        let r: u64 = scope {
+            let t = fork { c41_words(7u64) }
+            let w: C41Words = t.join_ok()
+            w.a[0] * 10u64 + w.a[15]
+        }
+        assert r == 77u64
+        let w: C41Words = race_ok { c41_words(5u64), c41_words(5u64) }
+        assert w.a[15] == 5u64
+        let e: u64 = try { race_ok { c41_full(), c41_full() }? } catch { C41Full { a } => a[127].to_u64() * 10u64 + a[0].to_u64() }
+        assert e == 87u64
+    }
+}
+
+// Every place that holds an enum has room for the whole enum
+struct C41Holder { before: u64, e: C41Opt, after: u64 }
+enum C41Outer { In { e: C41Opt, n: u64 }, Two((C41Opt, u64)), No }
+
+test "an_enum_inside_another_type_keeps_its_value" {
+    let big: C41Opt = C41Opt.B { b: .Some(c41_s(6u64)), n: 5u64 }
+    let h: C41Holder = C41Holder { before: 1u64, e: big, after: 2u64 }
+    assert c41_opt(h.e) == 65u64 && h.before == 1u64 && h.after == 2u64
+    let o: C41Outer = C41Outer.In { e: big, n: 3u64 }
+    assert (match o { C41Outer.In { e, n } => c41_opt(e) * 10u64 + n, _ => 0u64 }) == 653u64
+    let t: (C41Opt, u64) = (big, 4u64)
+    let (te, tn) = t
+    assert c41_opt(te) == 65u64 && tn == 4u64
+    let p: C41Outer = C41Outer.Two(t)
+    let q: u64 = match p { C41Outer.Two(x) => { let (e, n) = x; c41_opt(e) * 10u64 + n }, _ => 0u64 }
+    assert q == 654u64
+    let s: Option<C41Opt> = .Some(big)
+    assert (match s { .Some(e) => c41_opt(e), .None => 0u64 }) == 65u64
+    let k: Result<C41Opt, str> = .Ok(big)
+    assert (match k { .Ok(e) => c41_opt(e), .Err(x) => 0u64 }) == 65u64
+    let v: Vec<C41Opt> = [C41Opt.N, big, C41Opt.U { u: .Some(7u64), n: 5u64 }]
+    v.push(big)
+    let first: C41Opt = v[1]
+    let next: C41Opt = v[2]
+    let last: C41Opt = v[3]
+    assert c41_opt(first) == 65u64 && c41_opt(next) == 75u64 && c41_opt(last) == 65u64
+    let g: C41Gen<C41Opt> = .Two { v: big, w: C41Opt.S { o: .Some("ab"), n: 1u64 } }
+    assert (match g { .Two { v, w } => c41_opt(v) * 100u64 + c41_opt(w), .No => 0u64 }) == 6521u64
+}
