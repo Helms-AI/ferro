@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.5.2 does not do yet. Read this before you depend on it.
+What version 0.6.0 does not do yet. Read this before you depend on it.
 
 Ferro is young. Each point below was tested with the released compiler for macOS.
 
