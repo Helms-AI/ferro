@@ -2768,7 +2768,8 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     let args: Vec<Val> = Vec.new()
     let adds: bool = src_eq_lit(c.src, mtok.start, mtok.end, "push") || src_eq_lit(c.src, mtok.start, mtok.end, "push_linear") || src_eq_lit(c.src, mtok.start, mtok.end, "send")
     let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
-    if adds { c.exp_ty = p.elem; c.exp_elem = TY_VOID }
+    // Text grows by text, and every other container by one element
+    if adds { c.exp_ty = if p.ty == TY_STR { TY_STR } else if p.ty == TY_BYTES { TY_U8 } else { p.elem }; c.exp_elem = TY_VOID }
     while peek_kind(mut c) != TK_RPAREN && peek_kind(mut c) != TK_EOF {
         args.push(emit_arg_expr(mut c))
         let _ = eat_kind(mut c, TK_COMMA)

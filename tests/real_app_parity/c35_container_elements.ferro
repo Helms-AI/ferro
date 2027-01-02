@@ -104,3 +104,7 @@ test "a_value_of_another_type_is_an_error" {
     assert c35_run("fn mk() -> (Vec<Q>, u64) { let a: Vec<u64> = Vec.new()\n (a, 1u64) }\npub fn main() -> u8 { let (t, n) = mk()\n 0u8 }").contains("type mismatch")
     assert c35_run("fn b() -> Option<Vec<Q>> { let v: Vec<u8> = Vec.new()\n let o: Option<Vec<u8>> = .Some(v)\n o }\npub fn main() -> u8 { 0u8 }").contains("type mismatch")
 }
+
+test "push_takes_the_value_of_a_match_or_an_if" {
+    assert c35_run("pub enum V { A, B }\nfn g(v: V) -> str { let o: str = \"x\"\n o.push(match v { .A => \"heading\", .B => \"body\" })\n o.push(if v is .A { \"1\" } else { \"2\" })\n o.push_str(match v { .A => \"3\", .B => \"4\" })\n o }\nfn n(v: V) -> u64 { let b: Bytes = Bytes.new()\n b.push(match v { .A => 7, .B => 9 })\n let w: Vec<u32> = []\n w.push(if v is .A { 5 } else { 6 })\n b[0].to_u64() * 10u64 + w[0].to_u64() }\npub fn main() -> u8 { if g(V.A) == \"xheading13\" && g(V.B) == \"xbody24\" && n(V.A) == 75u64 && n(V.B) == 96u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
