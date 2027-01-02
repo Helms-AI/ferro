@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `v[i] = x` lost the new value if `x` made the list grow, and could write into freed memory if `x` emptied the list. Ferro now finds the item after `x` has run. The index still runs first and keeps its number. This also fixes `v[i].field = x`, `v[i] += x`, `v[i].push(x)`, `std.mem.replace(mut v[i], x)` and a `mut v[i]` argument before an argument that changes the list.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added
