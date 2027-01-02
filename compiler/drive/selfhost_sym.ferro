@@ -269,7 +269,8 @@ pub fn set_differs(a: IndexSet, b: IndexSet, within: IndexSet) -> bool {
 pub struct LocalInfo { pub name_s: u32, pub name_e: u32, pub slot: u32, pub ty: u32, pub elem: u32, pub is_ref: bool }
 
 @derive(Copy)
-pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ty: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool, pub expr_pos: u32, pub next_hash: u32 }
+// `layer_idx` is -1 for a constant of a namespace, and the layer for a `let` value inside a layer
+pub struct ConstInfo { pub name_s: u32, pub name_e: u32, pub ns_s: u32, pub ns_e: u32, pub layer_idx: i32, pub ty: u32, pub elem: u32, pub val: u64, pub lit_s: u32, pub lit_e: u32, pub is_neg: bool, pub expr_pos: u32, pub next_hash: u32 }
 
 @derive(Copy)
 pub struct LoopInfo { pub cont_lbl: u32, pub exit_lbl: u32, pub res_slot: u32, pub res_ty: u32, pub res_elem: u32, pub has_val: bool, pub loc_base: u64 }
@@ -286,6 +287,11 @@ pub struct Compiler {
     pub pkg_caps: Vec<PkgCapScope>,
     pub diags: Vec<DiagEntry>,
     pub toks: Vec<LexTok>,
+    // The tokens of the whole program. `toks` holds other tokens inside a string like "${x}".
+    pub all_toks: Vec<LexTok>,
+    pub const_depth: u32,
+    // Locals below this index are hidden, because a constant does not see the function that uses it
+    pub local_floor: u64,
     pub pos: u64,
     pub structs: Vec<StructInfo>,
     pub fields: Vec<FieldInfo>,
@@ -567,6 +573,9 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         pkg_caps: Vec.new(),
         diags: Vec.new(),
         toks: toks,
+        all_toks: toks,
+        const_depth: 0u32,
+        local_floor: 0u64,
         pos: 0u64,
         structs: Vec.new(),
         fields: Vec.new(),
@@ -1007,21 +1016,41 @@ pub fn find_struct_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) 
 }
 
 @noinline
-pub fn find_const_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
-    let cur: u32 = c.const_buckets[hash_src_span(c.src, s, e) & 511u64]
+pub fn find_const_idx(mut c: Compiler, tok: LexTok) -> i64 {
+    let in_layer: i32 = if c.cur_fn_idx >= 0i32 { c.fns[c.cur_fn_idx.to_u64()].layer_idx } else { -1i32 }
+    find_const_from(mut c, c.cur_ns_s, c.cur_ns_e, in_layer, tok)
+}
+
+// The constant that a name means: a value of the current layer, then the namespace, then the only other one
+@noinline
+pub fn find_const_from(mut c: Compiler, ns_s: u32, ns_e: u32, in_layer: i32, tok: LexTok) -> i64 {
+    let here: i64 = -1i64
+    let other: i64 = -1i64
+    let twice: bool = false
+    let cur: u32 = c.const_buckets[hash_src_span(c.src, tok.start, tok.end) & 511u64]
     while cur != 0u32 {
         let i: u64 = (cur - 1u32).to_u64()
         let k: ConstInfo = c.consts[i]
-        if src_spans_eq(c.src, k.name_s, k.name_e, s, e) { return i.to_i64() }
         cur = k.next_hash
+        if !src_spans_eq(c.src, k.name_s, k.name_e, tok.start, tok.end) { continue }
+        if k.layer_idx >= 0i32 {
+            if k.layer_idx == in_layer { return i.to_i64() }
+        } else if src_spans_eq(c.src, k.ns_s, k.ns_e, ns_s, ns_e) {
+            if here < 0i64 { here = i.to_i64() }
+        } else {
+            if other >= 0i64 { twice = true }
+            other = i.to_i64()
+        }
     }
-    -1i64
+    if here >= 0i64 { return here }
+    if twice { record_err_tok(mut c, "more than one namespace has a constant with this name; write the namespace too", tok) }
+    other
 }
 
 @noinline
 pub fn find_local_idx(mut c: Compiler, s: u32, e: u32) -> i64 {
     let i: u64 = c.locals.len()
-    while i > 0u64 {
+    while i > c.local_floor {
         i = i - 1u64
         let loc: LocalInfo = c.locals[i]
         if src_spans_eq(c.src, loc.name_s, loc.name_e, s, e) { return i.to_i64() }
@@ -1096,8 +1125,8 @@ pub fn intern_fn_ty(mut c: Compiler, start: u32, count: u32, ret_ty: u32, ret_el
     TY_FN_BASE + idx
 }
 
-pub fn find_const_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
-    find_const_idx(mut c, s, e)
+pub fn find_const_in_ns(mut c: Compiler, ns_s: u32, ns_e: u32, tok: LexTok) -> i64 {
+    find_const_from(mut c, ns_s, ns_e, -1i32, tok)
 }
 
 pub fn find_enum_exact_ns(mut c: Compiler, ns_s: u32, ns_e: u32, s: u32, e: u32) -> i64 {
@@ -1658,7 +1687,8 @@ pub fn parse_library_type(mut c: Compiler, s: u32, e: u32) -> TypeSpec {
         let inner_el: u32 = TY_U64
         if eat_kind(mut c, TK_LT) {
             let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
+            // Shared<Atomic<T>> is the same handle as Atomic<T>
+            inner_el = if it.ty == TY_ATOMIC { it.elem } else { it.ty }
             while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
             let _ = eat_gt(mut c)
         }
@@ -2905,6 +2935,60 @@ pub fn parse_int_lit_ty(src: str, s: u32, e: u32) -> u32 {
 
 // Pass 1a: Register all struct names first (supports forward references between structs)
 // Pass 1b: Register struct fields, consts, fn/method/layer/test signatures & AstDecl records
+// Whether a token can end a value, so that a name after it starts something new
+pub fn ends_value(k: u8) -> bool {
+    k == TK_IDENT || k == TK_INT || k == TK_FLOAT || k == TK_STR || k == TK_CHAR || k == TK_BSTR || k == TK_TRUE || k == TK_FALSE || k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE
+}
+
+// Reads `name: type = value` of a constant, or of a value inside a layer. A plain number or bool is read here.
+// The tokens of anything else are kept, and each use of the constant works out the value.
+@noinline
+pub fn parse_const_decl(mut c: Compiler, ns_s: u32, ns_e: u32, in_layer: i32) {
+    let nm: LexTok = bump_tok(mut c)
+    for prev in 0..c.consts.len() {
+        let k: ConstInfo = c.consts[prev]
+        if k.layer_idx == in_layer && src_spans_eq(c.src, k.name_s, k.name_e, nm.start, nm.end) && src_spans_eq(c.src, k.ns_s, k.ns_e, ns_s, ns_e) {
+            record_err_tok(mut c, "this constant is declared twice", nm)
+            break
+        }
+    }
+    let _ = eat_kind(mut c, TK_COLON)
+    let ts: TypeSpec = parse_type_spec(mut c)
+    let _ = eat_kind(mut c, TK_EQ)
+    let epos: u64 = c.pos
+    let neg: bool = eat_kind(mut c, TK_MINUS)
+    let vt: LexTok = bump_tok(mut c)
+    let nk: u8 = peek_kind(mut c)
+    let is_bool: bool = vt.kind == TK_TRUE || vt.kind == TK_FALSE
+    let plain: bool = (vt.kind == TK_INT || vt.kind == TK_FLOAT || is_bool) && nk != TK_DOT && binop_prec(nk) == 0u8
+    let val: u64 = 0u64
+    if plain {
+        let fits: bool = if is_bool { ts.ty == TY_BOOL } else if vt.kind == TK_FLOAT { ts.ty == TY_F64 } else { is_int_ty(ts.ty) || ts.ty == TY_TOKEN || ts.ty == TY_VOID }
+        if !fits { record_err_tok(mut c, "type mismatch", nm) }
+        if vt.kind == TK_TRUE { val = 1u64 }
+        if vt.kind == TK_INT { val = parse_int_lit_val(c.src, vt.start, vt.end) }
+        if neg { val = 0u64.wrapping_sub(val) }
+    } else {
+        if vt.kind == TK_STR && ts.ty != TY_STR && nk != TK_DOT && binop_prec(nk) == 0u8 { record_err_tok(mut c, "type mismatch", nm) }
+        c.pos = epos
+        let depth: u64 = 0u64
+        let prev: u8 = TK_EOF
+        while peek_kind(mut c) != TK_EOF {
+            let ck: u8 = peek_kind(mut c)
+            if depth == 0u64 && (ck == TK_SEMI || ck == TK_PUB || ck == TK_PRIV || ck == TK_CONST || ck == TK_FN || ck == TK_EXTERN || ck == TK_STRUCT || ck == TK_ENUM || ck == TK_TRAIT || ck == TK_IMPL || ck == TK_TEST || ck == TK_SERVICE || ck == TK_LAYER || ck == TK_AT || ck == TK_NAMESPACE || ck == TK_LET || ck == TK_RBRACE) { break }
+            if depth == 0u64 && ck == TK_IDENT && ends_value(prev) { break }
+            if ck == TK_LPAREN || ck == TK_LBRACK || ck == TK_LBRACE { depth = depth + 1u64 }
+            else if (ck == TK_RPAREN || ck == TK_RBRACK || ck == TK_RBRACE) && depth > 0u64 { depth = depth - 1u64 }
+            prev = ck
+            let _ = bump_tok(mut c)
+        }
+    }
+    let cidx: u64 = c.consts.len()
+    c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ns_s: ns_s, ns_e: ns_e, layer_idx: in_layer, ty: ts.ty, elem: ts.elem, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: if plain { 0u32 } else { epos.to_u32() }, next_hash: 0u32 })
+    index_const(mut c, cidx)
+    let _ = eat_kind(mut c, TK_SEMI)
+}
+
 pub fn collect_all_decls(mut c: Compiler) {
     // Pass 1a: struct names with namespace scope
     c.pos = 0u64
@@ -3018,38 +3102,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_CONST {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
-            let nm: LexTok = bump_tok(mut c)
-            let _ = eat_kind(mut c, TK_COLON)
-            let ts: TypeSpec = parse_type_spec(mut c)
-            let _ = eat_kind(mut c, TK_EQ)
-            let epos: u64 = c.pos
-            let neg: bool = eat_kind(mut c, TK_MINUS)
-            let vt: LexTok = bump_tok(mut c)
-            let nk: u8 = peek_kind(mut c)
-            let is_cmpd: bool = vt.kind == TK_IDENT || vt.kind == TK_LPAREN || binop_prec(nk) > 0u8
-            let expr_pos: u32 = 0u32
-            if is_cmpd {
-                expr_pos = epos.to_u32()
-                let pd: u64 = if vt.kind == TK_LPAREN { 1u64 } else { 0u64 }
-                while peek_kind(mut c) != TK_EOF {
-                    let ck: u8 = peek_kind(mut c)
-                    if pd == 0u64 && (ck == TK_SEMI || ck == TK_PUB || ck == TK_PRIV || ck == TK_CONST || ck == TK_FN || ck == TK_EXTERN || ck == TK_STRUCT || ck == TK_ENUM || ck == TK_TRAIT || ck == TK_IMPL || ck == TK_TEST || ck == TK_SERVICE || ck == TK_LAYER || ck == TK_AT || ck == TK_NAMESPACE) {
-                        break
-                    }
-                    if ck == TK_LPAREN { pd = pd + 1u64 }
-                    else if ck == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
-                    let _ = bump_tok(mut c)
-                }
-            }
-            let val: u64 = if is_cmpd || vt.kind == TK_FLOAT { 0u64 }
-                else if vt.kind == TK_TRUE { 1u64 }
-                else if vt.kind == TK_FALSE { 0u64 }
-                else { parse_int_lit_val(c.src, vt.start, vt.end) }
-            if !is_cmpd && neg && vt.kind != TK_FLOAT { val = 0u64.wrapping_sub(val) }
-            let cidx: u64 = c.consts.len()
-            c.consts.push(ConstInfo { name_s: nm.start, name_e: nm.end, ty: ts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: expr_pos, next_hash: 0u32 })
-            index_const(mut c, cidx)
-            let _ = eat_kind(mut c, TK_SEMI)
+            parse_const_decl(mut c, ns_s, ns_e, -1i32)
         } else if k == TK_TRAIT {
             c.item_count = c.item_count + 1u64
             let _ = bump_tok(mut c)
@@ -3230,17 +3283,7 @@ pub fn collect_all_decls(mut c: Compiler) {
                     let lk: u8 = peek_kind(mut c)
                     if lk == TK_LET {
                         let _ = bump_tok(mut c)
-                        let lnm: LexTok = bump_tok(mut c)
-                        let _ = eat_kind(mut c, TK_COLON)
-                        let lts: TypeSpec = parse_type_spec(mut c)
-                        let _ = eat_kind(mut c, TK_EQ)
-                        let neg: bool = eat_kind(mut c, TK_MINUS)
-                        let vt: LexTok = bump_tok(mut c)
-                        let val: u64 = if vt.kind == TK_FLOAT { 0u64 } else { parse_int_lit_val(c.src, vt.start, vt.end) }
-                        let lcidx: u64 = c.consts.len()
-                        c.consts.push(ConstInfo { name_s: lnm.start, name_e: lnm.end, ty: lts.ty, val: val, lit_s: vt.start, lit_e: vt.end, is_neg: neg, expr_pos: 0u32, next_hash: 0u32 })
-                        index_const(mut c, lcidx)
-                        let _ = eat_kind(mut c, TK_SEMI)
+                        parse_const_decl(mut c, ns_s, ns_e, layer_idx_u.to_i32())
                     } else if lk == TK_FN {
                         let _ = bump_tok(mut c)
                         let onm: LexTok = bump_tok(mut c)

@@ -1,0 +1,92 @@
+// A constant can have any type, and a use of it means the constant of its own namespace or layer.
+namespace c39;
+
+priv fn c39_types() -> str { "" }
+
+// Builds and runs a program, and gives its exit code. Guard Malloc (macOS) stops a program that leaves its memory.
+priv fn c39_run(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\n${c39_types()}${body}\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && if '${bin}' build p.ferro -o p > log 2>&1; then DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib ./p > out 2>&1; echo exit $?; else cat log; fi; rm -f p.ferro p log out; rmdir '${dir}'")
+    out.trim()
+}
+
+test "a_constant_can_be_text" {
+    assert c39_run("priv const X: str = \"abc\"\npub fn main() -> u8 { if X == \"abc\" && X.len() == 3u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const X: str = \"\"\npub fn main() -> u8 { X.len().to_u8() }") == "exit 0"
+    assert c39_run("const X: str = \"a\\n\\\"b\"\npub fn main() -> u8 { X.len().to_u8() - 4u8 }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\nfn f(s: str) -> u64 { s.len() }\npub fn main() -> u8 { (f(X) - 3u64).to_u8() }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\nstruct S { a: str }\npub fn main() -> u8 { let s: S = S { a: X }\n if s.a == X { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { let v: Vec<str> = [X, \"q\"]\n v.push(X)\n if v[0] == \"abc\" && v[2] == X { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\nfn f() -> str { X }\npub fn main() -> u8 { let a: str = f()\n a.push(\"z\")\n if f() == \"abc\" { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { let n: u64 = 0u64\n for i in 0..1000u64 { n = n + X.len() }\n if n == 3000u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const A: str = \"abc\"\nconst X: str = A\npub fn main() -> u8 { if X == \"abc\" { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "changing_a_copy_leaves_the_constant_alone" {
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { let a: str = X\n a.push(\"d\")\n let b: str = X\n if a == \"abcd\" && b == \"abc\" && X == \"abc\" { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "a_constant_works_inside_text" {
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { let s: str = \"<\${X}>\"\n if s == \"<abc>\" { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { let s: str = \"<\$X>\"\n if s == \"<abc>\" { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("const A: u64 = 4u64\nconst X: u64 = A * 2u64\npub fn main() -> u8 { let s: str = \"<\${X}>\"\n if s == \"<8>\" { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c39_run("fn f(a: u64, b: u64 = 5u64) -> u64 { a + b }\npub fn main() -> u8 { if \"\${f(1u64)}\" == \"6\" { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "a_constant_can_be_a_list_a_struct_or_an_option" {
+    assert c39_run("const X: Vec<u64> = [1u64, 2u64]\npub fn main() -> u8 { (X.len() - 2u64).to_u8() }") == "exit 0"
+    assert c39_run("const X: [str] = [\"a\", \"b\"]\npub fn main() -> u8 { (X.len() - 2u64).to_u8() }") == "exit 0"
+    assert c39_run("struct S { a: u64 }\nconst X: S = S { a: 0u64 }\npub fn main() -> u8 { X.a.to_u8() }") == "exit 0"
+    assert c39_run("const X: Option<u64> = .None\npub fn main() -> u8 { match X { .Some(n) => n.to_u8(), .None => 0u8 } }") == "exit 0"
+    assert c39_run("const X: bool = !true\npub fn main() -> u8 { if X { 1u8 } else { 0u8 } }") == "exit 0"
+    assert c39_run("const X: i64 = -5i64\npub fn main() -> u8 { (X + 5i64).to_u8() }") == "exit 0"
+    assert c39_run("const X: u32 = 0xffu32\npub fn main() -> u8 { (X - 255u32).to_u8() }") == "exit 0"
+}
+
+test "a_value_of_another_type_is_an_error" {
+    assert c39_run("const X: u64 = \"abc\"\npub fn main() -> u8 { X.to_u8() }").contains("type mismatch")
+    assert c39_run("const X: u64 = \"abc\"\npub fn main() -> u8 { 0u8 }").contains("type mismatch")
+    assert c39_run("const X: str = 5u64\npub fn main() -> u8 { X.len().to_u8() }").contains("type mismatch")
+    assert c39_run("const X: str = 5u64\npub fn main() -> u8 { 0u8 }").contains("type mismatch")
+    assert c39_run("const X: bool = \"a\"\npub fn main() -> u8 { if X { 1u8 } else { 0u8 } }").contains("type mismatch")
+    assert c39_run("const X: str = 1.5\npub fn main() -> u8 { X.len().to_u8() }").contains("type mismatch")
+    assert c39_run("const X: str = true\npub fn main() -> u8 { X.len().to_u8() }").contains("type mismatch")
+    assert c39_run("const X: bool = 1u64\npub fn main() -> u8 { if X { 0u8 } else { 1u8 } }").contains("type mismatch")
+    assert c39_run("const X: Bytes = \"abc\"\npub fn main() -> u8 { X.len().to_u8() }").contains("type mismatch")
+    assert c39_run("const X: Vec<u64> = [\"a\"]\npub fn main() -> u8 { X.len().to_u8() }").contains("type mismatch")
+    assert c39_run("const X: f64 = 2\npub fn main() -> u8 { (X - 2.0).to_u8() }").contains("type mismatch")
+}
+
+test "a_constant_belongs_to_its_namespace" {
+    assert c39_run("const X: str = \"abc\"\npub fn main() -> u8 { if X == \"abc\" && b.g() == 7u64 { 0u8 } else { 1u8 } }\nnamespace b;\nconst X: u64 = 7u64\npub fn g() -> u64 { X }") == "exit 0"
+    assert c39_run("pub fn main() -> u8 { (b.X - 7u64 + d.X).to_u8() }\nnamespace b;\npub const X: u64 = 7u64\nnamespace d;\npub const X: u64 = 0u64") == "exit 0"
+    assert c39_run("const A: u64 = 1u64\npub fn main() -> u8 { (b.X - 14u64).to_u8() }\nnamespace b;\nconst A: u64 = 7u64\npub const X: u64 = A * 2u64") == "exit 0"
+}
+
+test "a_name_that_could_mean_two_constants_is_an_error" {
+    assert c39_run("pub fn main() -> u8 { X.to_u8() }\nnamespace b;\npub const X: u64 = 7u64\nnamespace d;\npub const X: u64 = 0u64").contains("more than one namespace has a constant with this name")
+}
+
+test "a_constant_does_not_see_the_function_that_uses_it" {
+    assert c39_run("const A: u64 = 4u64\nconst X: u64 = A * 2u64\npub fn main() -> u8 { let A: u64 = 9u64\n if X == 8u64 && A == 9u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "a_layer_keeps_its_own_values" {
+    assert c39_run("service L { fn g() -> str }\nlayer L.T : L { let p: str = \"abc\"\n fn g() -> str { p } }\nfn h() -> str needs { L } { L.g() }\npub fn main() -> u8 { provide { L.T } { if h() == \"abc\" { 0u8 } else { 1u8 } } }") == "exit 0"
+    assert c39_run("const p: u64 = 3u64\nservice L { fn g() -> u64 }\nlayer L.T : L { let p: u64 = 1u64\n fn g() -> u64 { p } }\nlayer L.U : L { let p: u64 = 2u64 * 5u64\n fn g() -> u64 { p } }\nfn h() -> u64 needs { L } { L.g() }\npub fn main() -> u8 { let a: u64 = provide { L.T } { h() }\n let b: u64 = provide { L.U } { h() }\n if a == 1u64 && b == 10u64 && p == 3u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "a_value_of_a_layer_is_not_known_outside_it" {
+    assert c39_run("service L { fn g() -> u64 }\nlayer L.T : L { let p: u64 = 1u64\n fn g() -> u64 { p } }\npub fn main() -> u8 { p.to_u8() }").contains("unresolved identifier")
+}
+
+test "a_constant_that_needs_itself_is_an_error" {
+    assert c39_run("const A: u64 = B\nconst B: u64 = A\npub fn main() -> u8 { A.to_u8() }").contains("this constant needs its own value")
+}
+
+test "a_constant_declared_twice_is_an_error" {
+    assert c39_run("const A: u64 = 1u64\nconst A: u64 = 2u64\npub fn main() -> u8 { A.to_u8() }").contains("this constant is declared twice")
+}

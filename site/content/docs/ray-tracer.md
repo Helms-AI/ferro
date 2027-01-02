@@ -28,4 +28,4 @@ Open [helios_raytracer.ferro](https://github.com/Helms-AI/ferro/blob/v0.5.2/exam
 
 - `service ToneMapper` turns light into colors. You can write another layer and swap it in. See [Services](services).
 - `std.tasks.for_n_unordered` gives each core its own rows. See [Tasks](tasks).
-- `provide { Arena }` frees all the memory of a run at once.
+- `provide { Arena }` marks the code that may use `Arena`. It does not free memory yet. See [Limits](limits).

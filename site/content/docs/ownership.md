@@ -1,6 +1,8 @@
 # Ownership
 
-Ferro has no garbage collector. Each value has one owner, and it is freed when the owner ends.
+Ferro has no garbage collector. Each value has one owner. The compiler refuses code that uses a value after its owner gave it away.
+
+The memory of a list or a `str` is not freed when its owner ends yet. See [Limits](limits).
 
 Nothing pauses your program to look for unused memory.
 
