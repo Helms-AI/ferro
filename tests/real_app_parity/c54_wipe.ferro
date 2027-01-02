@@ -149,3 +149,34 @@ test "no_clang_can_take_a_wipe_away" {
         assert out.trim() == "1"
     }
 }
+// A normal copy uses vector registers. They keep the last part of a key, and on Linux the system can save them on the stack.
+// So a marked list is copied 8 bytes at a time in normal registers, and the last thing in them is a zero.
+test "a_marked_list_is_copied_without_vector_registers" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let targets: Vec<str> = ["macos-arm64", "linux-x86_64", "linux-aarch64", "windows-x86_64"]
+    let clang: Vec<str> = ["arm64-apple-macosx14.0.0", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+    for i in 0..targets.len() {
+        let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+        assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\npub fn main() -> u8 {\n    let a: Bytes = Bytes.wiped_on_free(4u64)\n    for i in 0..99 { a.push_byte(1u8) }\n    let b: Bytes = a.clone()\n    b.push_bytes(a.view_of())\n    b.len().to_u8()\n}\n")
+        let build: str = "cd '${dir}' && '${bin}' build p.ferro --target ${targets[i]} --emit obj -o p.o --emit-llvm p.ll > log 2>&1 && clang --target=${clang[i]} -O3 -Wno-override-module -S p.ll -o p.s >> log 2>&1 || cat log"
+        assert std.sys.Process.capture_sh(build).trim() == ""
+        // The function is there, and has no vector register and no call
+        let code: str = "sed -nE '/^_?sh_copy_marked:/,/^[[:space:]]+ret/p' '${dir}/p.s'"
+        assert std.sys.Process.capture_sh("${code} | grep -cE '[[:space:]]ret'").trim() == "1"
+        assert std.sys.Process.capture_sh("${code} | grep -cE '[xyz]mm[0-9]|[[:space:],{][qvdsb][0-9]+([.,[:space:]}]|$)|[[:space:]](bl|call|callq)[[:space:]]'").trim() == "0"
+        // Each function that moves a whole list takes this way
+        let users: str = std.sys.Process.capture_sh("sed -nE '/^define .*@sh_(vec_grow|buf_clone|str_push_bytes)[(]/,/^}/p' '${dir}/p.ll' | grep -c 'call void @sh_copy[(]'; sed -nE '/^define .*@sh_(vec_grow|buf_clone|str_push_bytes)[(]/,/^}/p' '${dir}/p.ll' | grep -c 'llvm.memcpy'; rm -rf '${dir}/p.ferro' '${dir}/p.o' '${dir}/p.ll' '${dir}/p.s' '${dir}/log'; rmdir '${dir}'")
+        assert users == "4\n0\n"
+    }
+}
+test "a_marked_list_of_any_length_is_copied_whole" {
+    for n in 0..70 {
+        let a: Bytes = Bytes.wiped_on_free(4u64)
+        for i in 0..n { a.push_byte((i * 7u64 + 3u64).to_u8()) }
+        let b: Bytes = a.clone()
+        b.push_bytes(a.view_of())
+        assert a.len() == n && b.len() == n * 2u64
+        for i in 0..n * 2u64 { assert b.byte(i) == ((i % n) * 7u64 + 3u64).to_u8() }
+    }
+}
