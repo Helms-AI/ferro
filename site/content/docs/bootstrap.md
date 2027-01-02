@@ -7,7 +7,7 @@ The compiler is a Ferro program. Build it three times, and the result stops chan
 Use a copy of the source, and the compiler you [installed](install).
 
 ```sh
-git clone --depth 1 --branch v0.5.2 https://github.com/Helms-AI/ferro.git && cd ferro
+git clone --depth 1 --branch v0.6.0 https://github.com/Helms-AI/ferro.git && cd ferro
 ```
 
 The first build uses the released compiler. Each later one uses the compiler that was just built.
@@ -25,13 +25,13 @@ same
 
 ## What we got
 
-On an Apple silicon Mac, with version 0.5.2:
+On an Apple silicon Mac, with version 0.6.0:
 
 | Stage | Built by | Time | SHA-256 of the LLVM text |
 | --- | --- | --- | --- |
-| 1 | The release | 2.4 s | `9ddc751bd29f…` |
-| 2 | Stage 1 | 1.7 s | `9ddc751bd29f…` |
-| 3 | Stage 2 | 1.7 s | `9ddc751bd29f…` |
+| 1 | The release | 1.9 s | `0e741bcaa518…` |
+| 2 | Stage 1 | 1.9 s | `0e741bcaa518…` |
+| 3 | Stage 2 | 1.9 s | `0e741bcaa518…` |
 
 ## What it proves
 

@@ -11,7 +11,7 @@ Ferro uses `clang` to make the final program, so install that too.
 For Macs with Apple silicon. This puts both programs in `~/.local/bin`.
 
 ```sh
-mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-macos-arm64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
+mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-macos-arm64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
 ```
 
 Get `clang` with Apple's command-line tools:
@@ -23,7 +23,7 @@ xcode-select --install
 ## Linux on x86-64
 
 ```sh
-mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
+mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
 ```
 
 Get `clang` from your system's packages, for example `sudo apt install clang`.
@@ -31,7 +31,7 @@ Get `clang` from your system's packages, for example `sudo apt install clang`.
 ## Linux on ARM64
 
 ```sh
-mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-aarch64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
+mkdir -p ~/.local/bin && curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-linux-aarch64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg && ~/.local/bin/ferro --version
 ```
 
 ## Windows
@@ -51,7 +51,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 Each release has a list of SHA-256 checksums:
 
 ```sh
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/SHA256SUMS.txt
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/SHA256SUMS.txt
 ```
 
 ## Remove it

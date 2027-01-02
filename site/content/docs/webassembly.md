@@ -64,4 +64,4 @@ list.setBigInt64(16, 2n, true);
 instance.exports.brighten(1024, 1.5);
 ```
 
-This layout is what version 0.5.2 makes. It is not a promise about later versions.
+This layout is what version 0.6.0 makes. It is not a promise about later versions.

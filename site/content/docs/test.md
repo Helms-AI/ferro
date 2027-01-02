@@ -30,7 +30,7 @@ ferro test -k smoke hello
 
 ## When a test fails
 
-The command ends with exit code 1, and says that the suite failed. Version 0.5.2 does not say which test it was. Use `-k` to narrow it down.
+The command ends with exit code 1, and says that the suite failed. Version 0.6.0 does not say which test it was. Use `-k` to narrow it down.
 
 ## Use it in CI
 
