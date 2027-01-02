@@ -11,9 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - A package can name the system libraries and macOS frameworks it links, per target, with `ffi: Ffi { macos: Link { … } }` in `package.ferro`. `ferro build` passes them to the linker. A dependency that links native code needs `allow_ffi: true` (#34).
+- `std.hash.blake3_keyed(key, data)` and `std.hash.blake3_derive_key(context, material)`: the two other standard BLAKE3 modes.
 
 ### Changed
 
+- **Breaking:** `std.hash.blake3` now returns real BLAKE3, so every digest from it changes. Recompute any digest that you saved. The package hashes in `package.lock` were always real BLAKE3 and stay the same.
+- **Breaking:** `std.crypto.sha256_into` now returns real SHA-256, so its output changes too. The output must be a `[u8; 32]`.
+- **Breaking:** `derive_key` in `pkg/crypto` is now the standard BLAKE3 derive-key mode, so the keys it returns change.
 - **Breaking:** a fetched package can no longer load a path outside its own folder, or a bundled package that `package.lock` does not list.
 - **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
 - Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
@@ -21,8 +25,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Pull requests also run the package manager, package link and release parity suites.
 - `ferro --version` and `ferro-pkg --version` show the full version of a preview.
 
+### Removed
+
+- **Breaking:** `stream_xor` in `pkg/crypto`. It was not a standard cipher and did not protect data. Encrypt again anything that you encrypted with it, using a standard authenticated cipher.
+
 ### Security
 
+- `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
 - A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
 
 ### Fixed

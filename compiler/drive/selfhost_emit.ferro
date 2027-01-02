@@ -344,6 +344,40 @@ pub fn emit_val_tmp_ptr(mut c: Compiler, v: Val) -> u32 {
     slot
 }
 
+// The address and length registers of a value that holds bytes.
+@derive(Copy)
+pub struct ByteSpan { pub ptr: u32, pub len: u32 }
+
+// Accept [u8], Bytes, str, Vec<u8> and [u8; N]. Refuse every other type.
+@noinline
+pub fn emit_byte_span(mut c: Compiler, v: Val, tok: LexTok) -> ByteSpan {
+    let ptr: u32 = fresh_reg(mut c)
+    let len: u32 = fresh_reg(mut c)
+    let span: ByteSpan = ByteSpan { ptr: ptr, len: len }
+    if is_array_ty(v.ty) {
+        let info: ArrayInfo = c.arrays[(v.ty - TY_ARRAY_BASE).to_u64()]
+        if info.elem != TY_U8 { record_err_tok(mut c, "expected bytes", tok); return span }
+        let slot: u32 = emit_val_tmp_ptr(mut c, v)
+        emit_v_eq(mut c, ptr.to_u64(), "getelementptr i8, ptr %loc_"); c.fn_body.push_u64(slot.to_u64()); c.fn_body.push(", i64 0\n")
+        emit_v_eq(mut c, len.to_u64(), "add i64 0, "); c.fn_body.push_u64(info.count.to_u64()); c.fn_body.push("\n")
+        return span
+    }
+    let is_text: bool = v.ty == TY_STR || v.ty == TY_BYTES
+    if !is_text && !((v.ty == TY_SLICE || v.ty == TY_VEC) && v.elem == TY_U8) { record_err_tok(mut c, "expected bytes", tok); return span }
+    let kind: str = if v.ty == TY_SLICE { "%Slice" } else { "%Buf" }
+    emit_v_eq(mut c, ptr.to_u64(), "extractvalue "); c.fn_body.push(kind); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 0\n")
+    emit_v_eq(mut c, len.to_u64(), "extractvalue "); c.fn_body.push(kind); c.fn_body.push(" %v"); c.fn_body.push_u64(v.reg.to_u64()); c.fn_body.push(", 1\n")
+    span
+}
+
+// `callee` holds the function name, its opening bracket and any arguments before the data.
+pub fn emit_digest_call(mut c: Compiler, callee: str, data: ByteSpan) -> Val {
+    let r: u32 = fresh_reg(mut c)
+    emit_v_eq(mut c, r.to_u64(), "call [32 x i8] "); c.fn_body.push(callee)
+    c.fn_body.push("ptr %v"); c.fn_body.push_u64(data.ptr.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(data.len.to_u64()); c.fn_body.push(")\n")
+    Val { reg: r, ty: intern_array_ty(mut c, TY_U8, 32u32), elem: TY_U8 }
+}
+
 // Decode raw Blood string bytes into deterministic interned LLVM global @.sN (O(1) FNV-1a table)
 @overflow(wrap)
 pub fn add_str_global_bytes(mut c: Compiler, raw: Bytes) -> u32 {
@@ -1106,14 +1140,18 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "crypto") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256_into") {
         let _ = eat_kind(mut c, TK_LPAREN)
-        let src_v: Val = emit_expr(mut c, 0u8)
+        let src: ByteSpan = emit_byte_span(mut c, emit_expr(mut c, 0u8), fn_tok)
         let _ = eat_kind(mut c, TK_COMMA)
         let _ = eat_kind(mut c, TK_MUT)
         let dst_p: PlaceRef = emit_place_ptr(mut c)
         let _ = eat_kind(mut c, TK_RPAREN)
-        let stmp: u32 = emit_val_tmp_ptr(mut c, src_v)
-        c.fn_body.push("  call void @sh_sha256_into(ptr %loc_"); c.fn_body.push_u64(stmp.to_u64())
-        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p); c.fn_body.push(")\n")
+        if dst_p.ty != intern_array_ty(mut c, TY_U8, 32u32) {
+            record_err_tok(mut c, "the digest must go into a [u8; 32]", fn_tok)
+            return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+        }
+        let digest: Val = emit_digest_call(mut c, "@sh_sha256(", src)
+        c.fn_body.push("  store [32 x i8] %v"); c.fn_body.push_u64(digest.reg.to_u64())
+        c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, dst_p); c.fn_body.push(", align 1\n")
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     // Special mut-place std calls (mutate caller's place in-place)
@@ -1704,26 +1742,43 @@ pub fn emit_std_call(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok: 
             return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
         }
     }
-    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "hash") && (src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3") || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256")) {
-        let hfn: str = if src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256") { "@sh_sha256" } else { "@sh_blake3" }
-        let p_r: u32 = fresh_reg(mut c)
-        let l_r: u32 = fresh_reg(mut c)
-        let r: u32 = fresh_reg(mut c)
-        emit_v_eq(mut c, p_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 0\n")
-        emit_v_eq(mut c, l_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 1\n")
-        emit_v_eq(mut c, r.to_u64(), "call [32 x i8] "); c.fn_body.push(hfn); c.fn_body.push("(ptr %v"); c.fn_body.push_u64(p_r.to_u64())
-        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l_r.to_u64()); c.fn_body.push(")\n")
-        let aty: u32 = intern_array_ty(mut c, TY_U8, 32u32)
-        return Val { reg: r, ty: aty, elem: TY_U8 }
+    if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "hash") {
+        let is_keyed: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3_keyed")
+        let is_derive: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3_derive_key")
+        let is_sha256: bool = src_eq_lit(c.src, fn_tok.start, fn_tok.end, "sha256")
+        if is_keyed || is_derive || is_sha256 || src_eq_lit(c.src, fn_tok.start, fn_tok.end, "blake3") {
+            let want: u64 = if is_keyed || is_derive { 2u64 } else { 1u64 }
+            let digest_ty: u32 = intern_array_ty(mut c, TY_U8, 32u32)
+            if args.len() != want {
+                record_err_tok(mut c, "wrong number of arguments", fn_tok)
+                return Val { reg: 0u32, ty: digest_ty, elem: TY_U8 }
+            }
+            let data: ByteSpan = emit_byte_span(mut c, args[want - 1u64], fn_tok)
+            if is_sha256 { return emit_digest_call(mut c, "@sh_sha256(", data) }
+            if is_derive {
+                let context: ByteSpan = emit_byte_span(mut c, args[0u64], fn_tok)
+                return emit_digest_call(mut c, "@sh_blake3_derive_key(ptr %v${context.ptr.to_u64()}, i64 %v${context.len.to_u64()}, ", data)
+            }
+            if is_keyed {
+                if args[0u64].ty != digest_ty {
+                    record_err_tok(mut c, "the key must be a [u8; 32]", fn_tok)
+                    return Val { reg: 0u32, ty: digest_ty, elem: TY_U8 }
+                }
+                let key: u32 = emit_val_tmp_ptr(mut c, args[0u64])
+                return emit_digest_call(mut c, "@sh_blake3_keyed(ptr %loc_${key.to_u64()}, ", data)
+            }
+            return emit_digest_call(mut c, "@sh_blake3(", data)
+        }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "enc") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "hex_str") {
-        let p_r: u32 = fresh_reg(mut c)
-        let l_r: u32 = fresh_reg(mut c)
+        if args.len() != 1u64 {
+            record_err_tok(mut c, "wrong number of arguments", fn_tok)
+            return Val { reg: 0u32, ty: TY_STR, elem: TY_U8 }
+        }
+        let data: ByteSpan = emit_byte_span(mut c, args[0u64], fn_tok)
         let r: u32 = fresh_reg(mut c)
-        emit_v_eq(mut c, p_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 0\n")
-        emit_v_eq(mut c, l_r.to_u64(), "extractvalue %Slice %v"); c.fn_body.push_u64(args[0u64].reg.to_u64()); c.fn_body.push(", 1\n")
-        emit_v_eq(mut c, r.to_u64(), "call %Buf @sh_hex_str(ptr %v"); c.fn_body.push_u64(p_r.to_u64())
-        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(l_r.to_u64()); c.fn_body.push(")\n")
+        emit_v_eq(mut c, r.to_u64(), "call %Buf @sh_hex_str(ptr %v"); c.fn_body.push_u64(data.ptr.to_u64())
+        c.fn_body.push(", i64 %v"); c.fn_body.push_u64(data.len.to_u64()); c.fn_body.push(")\n")
         return Val { reg: r, ty: TY_STR, elem: TY_U8 }
     }
     if src_eq_lit(c.src, mod_tok.start, mod_tok.end, "perf") && src_eq_lit(c.src, fn_tok.start, fn_tok.end, "now_ns") {
