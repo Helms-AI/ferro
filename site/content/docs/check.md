@@ -56,4 +56,4 @@ ferro check --target linux-x86_64 hello
 ferro fmt --check hello/src/main.ferro
 ```
 
-In version 0.5.2 this command reads the file, but it also passes code with uneven spacing. Do not rely on it for layout yet.
+In version 0.6.0 this command reads the file, but it also passes code with uneven spacing. Do not rely on it for layout yet.

@@ -1,6 +1,6 @@
 # Commands
 
-Every command in version 0.5.2, with its options.
+Every command in version 0.6.0, with its options.
 
 A path can be one `.ferro` file or a folder.
 
