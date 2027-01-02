@@ -1169,6 +1169,7 @@ pub fn emit_leave_with_error(mut c: Compiler) {
         emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
     } else {
         emit_defers_down_to(mut c, 0u32, 0u32)
+        own_leave(mut c, 0u64)
         if c.cur_ret_ty == TY_VOID {
             c.fn_body.push("  ret void\n")
         } else {
