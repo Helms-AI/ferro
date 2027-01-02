@@ -32,6 +32,35 @@ lines.push(line)
 
 Write `lines.push(line.clone())`. `clone()` gives a list of its own.
 
+## Two tasks must not add to one shared list
+
+Two tasks that add to one shared list at the same time can damage its items. Reading a damaged `str` can go past the end of its memory.
+
+Give each task its own list with `clone()`:
+
+```ferro
+namespace own_lists;
+
+test "each task adds to its own list" {
+    let base: Vec<u64> = [1u64]
+    scope {
+        let first: Task<u64> = fork {
+            let mine: Vec<u64> = base.clone()
+            mine.push(2u64)
+            mine[1]
+        }
+        let second: Task<u64> = fork {
+            let mine: Vec<u64> = base.clone()
+            mine.push(3u64)
+            mine[1]
+        }
+        let a: u64 = first.join_ok()
+        let b: u64 = second.join_ok()
+        assert a == 2u64 && b == 3u64
+    }
+}
+```
+
 ## It does not check an index
 
 Reading past the end of a list does not stop the program. It returns whatever is there. Compare the index with `len()` yourself.
