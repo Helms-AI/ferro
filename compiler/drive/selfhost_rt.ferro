@@ -145,6 +145,7 @@ pub fn emit_llvm_runtime_prelude(mut out: str, target_id: u8) {
     } else {
         emit_llvm_sha256_pure(mut out)
     }
+    emit_llvm_hmac_sha256(mut out, if target_id == TGT_WASM32 { "@llvm.trap()" } else { "@abort()" })
 
     if target_id == TGT_WASM32 {
         emit_llvm_pure_std_helpers(mut out, target_id)

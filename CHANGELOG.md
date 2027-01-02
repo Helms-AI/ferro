@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - A package can name the system libraries and macOS frameworks it links, per target, with `ffi: Ffi { macos: Link { … } }` in `package.ferro`. `ferro build` passes them to the linker. A dependency that links native code needs `allow_ffi: true` (#34).
+- `std.crypto.hmac_sha256(key, message)`: standard HMAC-SHA256. `pkg/jwt`, `pkg/crypto` and `pkg/s3` now share it.
 - `std.hash.blake3_keyed(key, data)` and `std.hash.blake3_derive_key(context, material)`: the two other standard BLAKE3 modes.
 
 ### Changed
@@ -32,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- `pkg/jwt` used only the first 64 bytes of a secret, so it accepted a token signed with a different secret that starts the same. It now uses the whole secret, as the standard says. Tokens signed with a secret longer than 64 bytes must be issued again. This affects every release up to 0.5.2.
 - `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
 - A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
 
