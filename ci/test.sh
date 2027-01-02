@@ -7,8 +7,21 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 found=$(find . \( -name .git -o -name target \) -prune -o -name '*.blood' -print)
 [ -z "$found" ] || { echo "This repository holds only Ferro files, but found: $found" >&2; exit 1; }
+can_build_wasm() { echo | "$1" --target=wasm32-unknown-unknown -x c -c - -o "$work/wasm.o" 2> "$work/wasm.txt"; }
 ferro=${1:-}
 if [ -z "$ferro" ]; then
+    # Older Apple clang cannot build WebAssembly. Then LLVM from Homebrew builds only that target.
+    if ! can_build_wasm clang; then
+        echo "$(clang --version | head -1) cannot build WebAssembly: $(head -1 "$work/wasm.txt")"
+        llvm=
+        for found in /opt/homebrew/opt/llvm*/bin/clang; do [ -x "$found" ] && can_build_wasm "$found" && llvm=$found; done
+        [ -n "$llvm" ] || { echo "Install LLVM from Homebrew to test WebAssembly" >&2; exit 1; }
+        mkdir "$work/bin"
+        printf '#!/bin/sh\ncase " $* " in *" --target=wasm32"*) exec "%s" "$@" ;; esac\nexec "%s" "$@"\n' "$llvm" "$(command -v clang)" > "$work/bin/clang"
+        chmod +x "$work/bin/clang"
+        PATH=$work/bin:$PATH
+        echo "WebAssembly tests use $("$llvm" --version | head -1)"
+    fi
     sh ci/compiler.sh ferro macos-arm64 "$work/ferro"
     sh ci/compiler.sh ferro-pkg macos-arm64 "$work/ferro-pkg"
     ferro=$work/ferro
