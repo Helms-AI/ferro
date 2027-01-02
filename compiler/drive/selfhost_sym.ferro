@@ -143,7 +143,7 @@ pub struct DiagEntry { pub file: str, pub line: u64, pub col: u64, pub msg: str 
 pub struct TraitInfo { pub ns_s: u32, pub ns_e: u32, pub name_s: u32, pub name_e: u32, pub tparam_start: u32, pub tparam_count: u32, pub method_start: u32, pub method_count: u32 }
 
 @derive(Copy)
-pub struct TraitMethodInfo { pub name_s: u32, pub name_e: u32, pub sig_pos: u64, pub has_body: bool, pub body_pos: u64, pub body_end: u64 }
+pub struct TraitMethodInfo { pub gen_pos: u64, pub name_s: u32, pub name_e: u32, pub sig_pos: u64, pub has_body: bool, pub body_pos: u64, pub body_end: u64 }
 
 @derive(Copy)
 pub struct ImplInfo { pub trait_s: u32, pub trait_e: u32, pub target_ty: u32, pub target_elem: u32, pub targ_start: u32, pub targ_count: u32 }
@@ -288,6 +288,10 @@ pub struct Compiler {
     pub cur_picks: Vec<LayerPick>,
     pub copy_picks: Vec<LayerPick>,
     pub layer_copies: Vec<LayerCopy>,
+    pub unknown_types: Vec<u32>,
+    pub open_tp_start: u32,
+    pub open_tp_count: u32,
+    pub in_trait_decl: bool,
     pub str_pool: Bytes,
     pub str_entries: Vec<StrInternEntry>,
     pub str_buckets: Vec<u32>,
@@ -542,6 +546,10 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         cur_picks: Vec.new(),
         copy_picks: Vec.new(),
         layer_copies: Vec.new(),
+        unknown_types: Vec.new(),
+        open_tp_start: 0u32,
+        open_tp_count: 0u32,
+        in_trait_decl: false,
         str_pool: Bytes.with_capacity(65536u64),
         str_entries: Vec.new(),
         str_buckets: buckets,
@@ -1357,6 +1365,7 @@ pub fn is_library_type_name(src: str, s: u32, e: u32) -> bool {
         || src_eq_lit(src, s, e, "Fd") || src_eq_lit(src, s, e, "Poller") || src_eq_lit(src, s, e, "IoError") || src_eq_lit(src, s, e, "IoKind")
         || src_eq_lit(src, s, e, "PollEvent") || src_eq_lit(src, s, e, "Token") || src_eq_lit(src, s, e, "TcpConnectStart")
         || src_eq_lit(src, s, e, "TimerHeap") || src_eq_lit(src, s, e, "SocketAddr") || src_eq_lit(src, s, e, "Interest")
+        || src_eq_lit(src, s, e, "NoError")
 }
 
 // True if a name means a type that the program declares, not the library type with that name.
@@ -1372,6 +1381,83 @@ pub fn uses_own_type(mut c: Compiler, pref_s: u32, pref_e: u32, name: LexTok) ->
         record_err_tok(mut c, "another namespace declares a type with this library name; write its namespace, or `std.` for the library type", name)
     }
     true
+}
+
+// A type can be read more than once, so report each place once.
+pub fn record_unknown_type(mut c: Compiler, name: LexTok) {
+    // A trait can name types that are declared after it. Its types are read again in each `impl`.
+    if c.in_trait_decl { return () }
+    // The parameters of a generic function have no type yet. They get one at each call.
+    let k: u64 = 0u64
+    while k < c.open_tp_count.to_u64() {
+        let tp: TypeParamInfo = c.type_params[c.open_tp_start.to_u64() + k]
+        if src_spans_eq(c.src, tp.name_s, tp.name_e, name.start, name.end) { return () }
+        k = k + 1u64
+    }
+    let i: u64 = 0u64
+    while i < c.unknown_types.len() {
+        if c.unknown_types[i] == name.start { return () }
+        i = i + 1u64
+    }
+    c.unknown_types.push(name.start)
+    record_err_tok(mut c, "unknown type", name)
+}
+
+// True if a name in a trait method is a known type, or a parameter of the trait or of the method.
+pub fn is_trait_sig_type(mut c: Compiler, tr: TraitInfo, tm: TraitMethodInfo, name: LexTok) -> bool {
+    if is_language_type_name(c.src, name.start, name.end) || is_library_type_name(c.src, name.start, name.end) || src_eq_lit(c.src, name.start, name.end, "Self") { return true }
+    if find_struct_idx(mut c, name.start, name.end) >= 0i64 || find_enum_idx(mut c, name.start, name.end) >= 0i64 { return true }
+    let i: u64 = 0u64
+    while i < tr.tparam_count.to_u64() {
+        let tp: TypeParamInfo = c.type_params[tr.tparam_start.to_u64() + i]
+        if src_spans_eq(c.src, tp.name_s, tp.name_e, name.start, name.end) { return true }
+        i = i + 1u64
+    }
+    let g: u64 = tm.gen_pos
+    while g < tm.sig_pos {
+        if src_spans_eq(c.src, c.toks[g].start, c.toks[g].end, name.start, name.end) { return true }
+        g = g + 1u64
+    }
+    false
+}
+
+// Trait signatures make no code, so look up their type names here, when every type is known.
+@noinline
+pub fn check_trait_sig_types(mut c: Compiler) {
+    let sv_p: u64 = c.pos
+    let ti: u64 = 0u64
+    while ti < c.traits.len() {
+        let tr: TraitInfo = c.traits[ti]
+        let mi: u64 = 0u64
+        while mi < tr.method_count.to_u64() {
+            let tm: TraitMethodInfo = c.trait_methods[tr.method_start.to_u64() + mi]
+            c.pos = tm.sig_pos
+            let depth: u64 = 0u64
+            let in_ret: bool = false
+            while peek_kind(mut c) != TK_EOF {
+                let k: u8 = peek_kind(mut c)
+                if depth == 0u64 && !in_ret && k != TK_LPAREN && k != TK_ARROW { break }
+                if depth == 0u64 && in_ret && (k == TK_LBRACE || k == TK_RBRACE || k == TK_SEMI || k == TK_AT || k == TK_PUB || k == TK_PRIV || k == TK_WHERE || k == TK_REQUIRES || (k == TK_FN && peek_kind_at(mut c, 1u64) != TK_LPAREN)) { break }
+                if k == TK_NEEDS || k == TK_FAILS {
+                    if depth == 0u64 { break }
+                    skip_fn_type_effects(mut c)
+                } else if k == TK_EQ {
+                    let _ = bump_tok(mut c)
+                    let _ = skip_default_param_expr(mut c)
+                } else {
+                    let t: LexTok = bump_tok(mut c)
+                    let nk: u8 = peek_kind(mut c)
+                    if k == TK_LPAREN { depth = depth + 1u64 }
+                    else if k == TK_RPAREN { depth = depth - 1u64 }
+                    else if k == TK_ARROW && depth == 0u64 { in_ret = true }
+                    else if k == TK_IDENT && nk != TK_COLON && nk != TK_DOT && !src_eq_lit(c.src, t.start, t.end, "self") && !is_trait_sig_type(mut c, tr, tm, t) { record_unknown_type(mut c, t) }
+                }
+            }
+            mi = mi + 1u64
+        }
+        ti = ti + 1u64
+    }
+    c.pos = sv_p
 }
 
 pub fn check_type_decl_name(mut c: Compiler, name: LexTok) {
@@ -1434,6 +1520,7 @@ pub fn parse_library_type(mut c: Compiler, s: u32, e: u32) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "CancelToken") {
         return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
     }
+    // NoError has no values, so the type that stands for it is never read.
     TypeSpec { ty: TY_U64, elem: TY_VOID }
 }
 
@@ -1623,6 +1710,7 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
         }
         return TypeSpec { ty: TY_ENUM_BASE + ei.to_u32(), elem: TY_VOID }
     }
+    record_unknown_type(mut c, name_t)
     TypeSpec { ty: TY_U64, elem: TY_VOID }
 }
 
@@ -2152,7 +2240,9 @@ pub fn instantiate_impl_body(mut c: Compiler, ns_s: u32, ns_e: u32, has_for: boo
                 let mtp_s: u32 = c.type_params.len().to_u32()
                 let mtp_c: u32 = parse_generic_param_list(mut c)
                 let spos: u64 = c.pos
+                c.open_tp_start = mtp_s; c.open_tp_count = mtp_c
                 let sig: FnSigRes = parse_fn_sig_into_params(mut c)
+                c.open_tp_count = 0u32
                 let cl: FnClauses = parse_fn_clauses(mut c)
                 parse_where_bounds(mut c, mtp_s, mtp_c)
                 let bpos: u64 = c.pos
@@ -2363,6 +2453,7 @@ pub fn parse_trait_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
             let _ = eat_kind(mut c, TK_PRIV)
             if eat_kind(mut c, TK_FN) {
                 let mnm: LexTok = bump_tok(mut c)
+                let gpos: u64 = c.pos
                 skip_generic_params(mut c)
                 let spos: u64 = c.pos
                 if eat_kind(mut c, TK_LPAREN) {
@@ -2373,14 +2464,16 @@ pub fn parse_trait_decl(mut c: Compiler, ns_s: u32, ns_e: u32) {
                         else if pk == TK_RPAREN { pd = pd - 1u64 }
                     }
                 }
+                c.in_trait_decl = true
                 if eat_kind(mut c, TK_ARROW) { let _ = parse_type_spec(mut c) }
+                c.in_trait_decl = false
                 let _ = parse_fn_clauses(mut c)
                 let _ = parse_where_bounds(mut c, 0u32, 0u32)
                 let has_b: bool = peek_kind(mut c) == TK_LBRACE
                 let bpos: u64 = c.pos
                 if has_b { skip_balanced_braces(mut c) } else { let _ = eat_kind(mut c, TK_SEMI) }
                 let bend: u64 = c.pos
-                c.trait_methods.push(TraitMethodInfo { name_s: mnm.start, name_e: mnm.end, sig_pos: spos, has_body: has_b, body_pos: bpos, body_end: bend })
+                c.trait_methods.push(TraitMethodInfo { gen_pos: gpos, name_s: mnm.start, name_e: mnm.end, sig_pos: spos, has_body: has_b, body_pos: bpos, body_end: bend })
                 mcnt = mcnt + 1u32
             } else {
                 let _ = bump_tok(mut c)
@@ -2831,7 +2924,9 @@ pub fn collect_all_decls(mut c: Compiler) {
             let tp_start: u32 = c.type_params.len().to_u32()
             let tp_cnt: u32 = parse_generic_param_list(mut c)
             let spos: u64 = c.pos
+            c.open_tp_start = tp_start; c.open_tp_count = tp_cnt
             let sig: FnSigRes = parse_fn_sig_into_params(mut c)
+            c.open_tp_count = 0u32
             let cl: FnClauses = parse_fn_clauses(mut c)
             parse_where_bounds(mut c, tp_start, tp_cnt)
             let _ = parse_fn_clauses(mut c)
@@ -3110,6 +3205,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         }
     }
     finalize_struct_ownership(mut c)
+    check_trait_sig_types(mut c)
 }
 
 @noinline

@@ -169,22 +169,7 @@ pub fn validate_ecdsa_der(curve: u8, sig: [u8]) -> bool {
 }
 
 pub fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
-    let kblk: Bytes = Bytes.with_capacity(64u64)
-    if key.len() > 64u64 {
-        let kh: [u8; 32] = std.hash.sha256(key)
-        for i in 0..32u64 { kblk.push_byte(kh[i]) }
-    } else {
-        for i in 0..key.len() { kblk.push_byte(key[i]) }
-    }
-    while kblk.len() < 64u64 { kblk.push_byte(0u8) }
-    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
-    for i in 0..64u64 { inner.push_byte(kblk.byte(i) ^ 0x36u8) }
-    for i in 0..msg.len() { inner.push_byte(msg[i]) }
-    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
-    let outer: Bytes = Bytes.with_capacity(96u64)
-    for i in 0..64u64 { outer.push_byte(kblk.byte(i) ^ 0x5cu8) }
-    for i in 0..32u64 { outer.push_byte(ih[i]) }
-    std.hash.sha256(outer.view_of())
+    std.crypto.hmac_sha256(key, msg)
 }
 
 // ── RFC 8446 HKDF-SHA-256 ───────────────────────────────────────────────────────────────────
