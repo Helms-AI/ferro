@@ -1,0 +1,204 @@
+// A package inside a fetched package's tree is not in `package.lock`. It gets at most what the lock
+// approved for the fetched package around it: extern fn, std.Unsafe, caps and link inputs, at any
+// depth. Its paths stay inside that tree. Path packages of the app itself are not limited by this.
+namespace c29;
+
+priv fn c29_has(hay: str, ndl: str) -> bool {
+    let i: u64 = 0u64
+    while i + ndl.len() <= hay.len() {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn c29_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "${std.sys.Env.cwd()}/target/release/ferro" }
+    ""
+}
+
+priv fn c29_fresh(root: str) {
+    assert std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/cache' '${root}/app' '${root}/repo'") == 0i32
+}
+
+priv fn c29_drop(root: str) {
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+// Runs `ferro <args>` in `${root}/app`; the output goes to `${root}/out`.
+priv fn c29_run(bin: str, root: str, args: str) -> i32 {
+    std.sys.Process.exec_sh("cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' ${args} >'${root}/out' 2>&1")
+}
+
+priv fn c29_out(root: str) -> str { std.sys.Fs.read_str("${root}/out") }
+
+// Writes a package whose own sources are in `src/`, so that a nested package is not part of them.
+priv fn c29_pkg(dir: str, name: str, fields: str, code: str) {
+    assert std.sys.Process.exec_sh("mkdir -p '${dir}/src'") == 0i32
+    assert std.sys.Fs.write_str("${dir}/package.ferro", "Package {\n    name: \"${name}\"\n    version: \"0.1.0\"\n    src: \"src\"\n${fields}\n}\n")
+    assert std.sys.Fs.write_str("${dir}/src/lib.ferro", "namespace ${name};\n${code}\n")
+}
+
+priv fn c29_path_dep(name: str, path: str, extra: str) -> str {
+    "Dep { name: \"${name}\", source: .Path { path: \"${path}\" }${extra} }"
+}
+
+priv fn c29_commit(root: str) {
+    assert std.sys.Process.exec_sh("cd '${root}/repo' && git init -q && git config user.email t@t && git config user.name t && git add -A && git commit -q -m init && git tag v1") == 0i32
+}
+
+// Points the app at one package of the repository, locks it, and returns the exit code of `check`.
+priv fn c29_check(bin: str, root: str, name: str, extra: str) -> i32 {
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { let v: u64 = ${name}.v(); if v == 77u64 { 1u8 } else { 0u8 } }\n")
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"app\"\n    deps: [Dep { name: \"${name}\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"${name}\" }${extra} }]\n}\n")
+    let _ = std.sys.Process.exec_sh("rm -f '${root}/app/package.lock'")
+    assert c29_run(bin, root, "pkg lock") == 0i32
+    c29_run(bin, root, "check .")
+}
+
+priv fn c29_native() -> str { "extern fn getpid() -> i32\npub fn v() -> u64 { getpid().to_u64() }" }
+priv fn c29_env() -> str { "pub fn v() -> u64 { std.sys.Env.var(\"HOME\").len() }" }
+priv fn c29_plain() -> str { "pub fn v() -> u64 { 1u64 }" }
+
+test "c29_01_native_code_needs_the_fetched_packages_approval" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c29_native_test"
+    c29_fresh(root)
+    let all: str = ", caps: [.Env, .Fs], allow_ffi: true"
+    // One level. The nested Dep entry claims every authority for itself.
+    c29_pkg("${root}/repo/one", "one", "    caps: []\n    deps: [${c29_path_dep("one_in", "in", all)}]", "pub fn v() -> u64 { one_in.v() }")
+    c29_pkg("${root}/repo/one/in", "one_in", "", c29_native())
+    // Three levels, with no claim at all.
+    c29_pkg("${root}/repo/deep", "deep", "    deps: [${c29_path_dep("deep_a", "a", "")}]", "pub fn v() -> u64 { deep_a.v() }")
+    c29_pkg("${root}/repo/deep/a", "deep_a", "    deps: [${c29_path_dep("deep_b", "b", "")}]", "pub fn v() -> u64 { deep_b.v() }")
+    c29_pkg("${root}/repo/deep/a/b", "deep_b", "    deps: [${c29_path_dep("deep_c", "c", "")}]", "pub fn v() -> u64 { deep_c.v() }")
+    c29_pkg("${root}/repo/deep/a/b/c", "deep_c", "", c29_native())
+    // Behind another fetched package.
+    c29_pkg("${root}/repo/mid", "mid", "    deps: [Dep { name: \"one\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"one\" } }]", "pub fn v() -> u64 { one.v() }")
+    c29_pkg("${root}/repo/raw", "raw", "    deps: [${c29_path_dep("raw_in", "in", all)}]", "pub fn v() -> u64 { raw_in.v() }")
+    c29_pkg("${root}/repo/raw/in", "raw_in", "", "pub fn v() -> u64 {\n    provide { std.Unsafe } { 3u64 }\n}")
+    c29_commit(root)
+
+    assert c29_check(bin, root, "one", "") == 1i32
+    assert c29_has(c29_out(root), "'one_in'") && c29_has(c29_out(root), "extern fn")
+    assert c29_check(bin, root, "deep", "") == 1i32
+    assert c29_has(c29_out(root), "'deep_c'") && c29_has(c29_out(root), "extern fn")
+    assert c29_check(bin, root, "mid", "") == 1i32
+    assert c29_has(c29_out(root), "'one_in'") && c29_has(c29_out(root), "extern fn")
+    assert c29_check(bin, root, "raw", "") == 1i32
+    assert c29_has(c29_out(root), "'raw_in'") && c29_has(c29_out(root), "std.Unsafe")
+    // `build` and `test` refuse it as well.
+    assert c29_check(bin, root, "one", "") == 1i32
+    assert c29_run(bin, root, "build . -o '${root}/run'") == 1i32
+    assert c29_run(bin, root, "test .") != 0i32
+
+    // The app approves native code for the fetched package, and that covers its whole tree.
+    assert c29_check(bin, root, "one", ", allow_ffi: true") == 0i32
+    assert c29_check(bin, root, "deep", ", allow_ffi: true") == 0i32
+    assert c29_check(bin, root, "raw", ", allow_ffi: true") == 0i32
+    c29_drop(root)
+}
+
+test "c29_02_caps_stay_within_the_fetched_package" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c29_caps_test"
+    c29_fresh(root)
+    c29_pkg("${root}/repo/claim", "claim", "    caps: []\n    deps: [${c29_path_dep("claim_in", "in", ", caps: [.Env]")}]", "pub fn v() -> u64 { claim_in.v() }")
+    c29_pkg("${root}/repo/claim/in", "claim_in", "    caps: [.Env]", c29_env())
+    c29_pkg("${root}/repo/silent", "silent", "    deps: [${c29_path_dep("silent_a", "a", "")}]", "pub fn v() -> u64 { silent_a.v() }")
+    c29_pkg("${root}/repo/silent/a", "silent_a", "    deps: [${c29_path_dep("silent_b", "b", "")}]", "pub fn v() -> u64 { silent_b.v() }")
+    c29_pkg("${root}/repo/silent/a/b", "silent_b", "", c29_env())
+    c29_pkg("${root}/repo/open", "open", "    caps: [.Env]\n    deps: [${c29_path_dep("open_a", "a", "")}]", "pub fn v() -> u64 { open_a.v() }")
+    c29_pkg("${root}/repo/open/a", "open_a", "    deps: [${c29_path_dep("open_b", "b", ", caps: [.Env, .Net]")}]", "pub fn v() -> u64 { open_b.v() }")
+    c29_pkg("${root}/repo/open/a/b", "open_b", "", c29_env())
+    // A nested package can still ask for less, and everything below it then gets less.
+    c29_pkg("${root}/repo/less", "less", "    caps: [.Env]\n    deps: [${c29_path_dep("less_a", "a", ", caps: []")}]", "pub fn v() -> u64 { less_a.v() }")
+    c29_pkg("${root}/repo/less/a", "less_a", "    deps: [${c29_path_dep("less_b", "b", ", caps: [.Env]")}]", "pub fn v() -> u64 { less_b.v() }")
+    c29_pkg("${root}/repo/less/a/b", "less_b", "", c29_env())
+    c29_commit(root)
+
+    assert c29_check(bin, root, "claim", "") == 1i32
+    assert c29_has(c29_out(root), "capability .Env not granted to package 'claim_in'")
+    assert c29_check(bin, root, "silent", "") == 1i32
+    assert c29_has(c29_out(root), "capability .Env not granted to package 'silent_b'")
+    assert c29_check(bin, root, "open", ", caps: [.Env]") == 0i32
+    assert c29_check(bin, root, "less", ", caps: [.Env]") == 1i32
+    assert c29_has(c29_out(root), "capability .Env not granted to package 'less_b'")
+    c29_drop(root)
+}
+
+test "c29_03_paths_stay_inside_the_fetched_package" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c29_escape_test"
+    c29_fresh(root)
+    let up: str = "../../app/secret"
+    c29_pkg("${root}/repo/out", "out", "    deps: [${c29_path_dep("secret", up, "")}]", "pub fn v() -> u64 { secret.v() }")
+    c29_pkg("${root}/repo/zig", "zig", "    deps: [${c29_path_dep("secret", "in/../${up}", "")}]", "pub fn v() -> u64 { secret.v() }")
+    // The nested package is inside, but its own path or `src` is not.
+    c29_pkg("${root}/repo/hop", "hop", "    deps: [${c29_path_dep("hop_in", "in", "")}]", "pub fn v() -> u64 { hop_in.v() }")
+    c29_pkg("${root}/repo/hop/in", "hop_in", "    deps: [${c29_path_dep("secret", "../${up}", "")}]", "pub fn v() -> u64 { secret.v() }")
+    c29_pkg("${root}/repo/srcs", "srcs", "    deps: [${c29_path_dep("srcs_in", "in", "")}]", "pub fn v() -> u64 { secret.v() }")
+    assert std.sys.Process.exec_sh("mkdir -p '${root}/repo/srcs/in'") == 0i32
+    assert std.sys.Fs.write_str("${root}/repo/srcs/in/package.ferro", "Package {\n    name: \"srcs_in\"\n    src: \"../${up}/src\"\n}\n")
+    // A path that turns back before it leaves the tree is fine.
+    c29_pkg("${root}/repo/back", "back", "    deps: [${c29_path_dep("back_a", "a/../a", "")}]", "pub fn v() -> u64 { back_a.v() }")
+    c29_pkg("${root}/repo/back/a", "back_a", "    deps: [${c29_path_dep("back_b", "../b", "")}]", "pub fn v() -> u64 { back_b.v() }")
+    c29_pkg("${root}/repo/back/b", "back_b", "", c29_plain())
+    // A bundled package that the lock does not list.
+    c29_pkg("${root}/repo/bund", "bund", "    deps: [${c29_path_dep("bund_in", "in", "")}]", "pub fn v() -> u64 { bund_in.v() }")
+    c29_pkg("${root}/repo/bund/in", "bund_in", "    deps: [Dep { name: \"extra\", caps: [.Env] }]", c29_plain())
+    c29_commit(root)
+    c29_pkg("${root}/app/secret", "secret", "", c29_plain())
+    // The cache holds trees as `<cache>/<hash>`, so `../../app` is the app beside it.
+
+    assert c29_check(bin, root, "out", "") == 1i32
+    assert c29_has(c29_out(root), "'secret'") && c29_has(c29_out(root), "leaves the fetched package 'out'")
+    assert c29_check(bin, root, "zig", "") == 1i32
+    assert c29_has(c29_out(root), "leaves the fetched package 'zig'")
+    assert c29_check(bin, root, "hop", "") == 1i32
+    assert c29_has(c29_out(root), "leaves the fetched package 'hop'")
+    assert c29_check(bin, root, "srcs", "") == 1i32
+    assert c29_has(c29_out(root), "'srcs_in'") && c29_has(c29_out(root), "leaves the fetched package 'srcs'")
+    assert c29_check(bin, root, "back", "") == 0i32
+    assert std.sys.Process.exec_sh("mkdir -p '${root}/app/compiler' '${root}/app/std'") == 0i32
+    c29_pkg("${root}/app/pkg/extra", "extra", "", c29_plain())
+    assert c29_check(bin, root, "bund", "") == 1i32
+    assert c29_has(c29_out(root), "'extra'") && c29_has(c29_out(root), "package.lock")
+    c29_drop(root)
+}
+
+test "c29_04_path_packages_of_the_app_keep_working" {
+    let bin: str = c29_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c29_local_test"
+    c29_fresh(root)
+    c29_pkg("${root}/repo/clean", "clean", "", c29_plain())
+    c29_commit(root)
+    c29_pkg("${root}/local", "local", "    deps: [${c29_path_dep("local_b", "../app/../local_b", "")}]", "pub fn v() -> u64 { local_b.v() + clean.v() }")
+    c29_pkg("${root}/local_b", "local_b", "", "extern fn getpid() -> i32\npub fn v() -> u64 { getpid().to_u64() + std.sys.Env.var(\"HOME\").len() }")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { if local.v() > 0u64 { 0u8 } else { 1u8 } }\n")
+    let git: str = "Dep { name: \"clean\", source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"clean\" } }"
+    let loc: str = c29_path_dep("local", "../local", "")
+    let i: u64 = 0u64
+    while i < 2u64 {
+        // Both orders: the fetched package must not limit what loads after it.
+        let deps: str = if i == 0u64 { "${git}, ${loc}" } else { "${loc}, ${git}" }
+        assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"app\"\n    deps: [${deps}]\n}\n")
+        assert c29_run(bin, root, "pkg lock") == 0i32
+        assert c29_run(bin, root, "build . -o '${root}/run'") == 0i32
+        assert std.sys.Process.exec_sh("'${root}/run'") == 0i32
+        i = i + 1u64
+    }
+    c29_drop(root)
+}

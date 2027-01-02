@@ -22,6 +22,31 @@ pub struct PkgCapScope {
     pub cap_mask: u32,
     pub allow_ffi: bool,
     pub is_external: bool,
+    pub tree_name: str,
+}
+
+/// The fetched package whose tree is being loaded, and what `package.lock` approved for it.
+/// A package nested in that tree has no lock entry of its own, so this is the most it can get.
+pub struct FetchedTree {
+    pub name: str,
+    pub dir: str,
+    pub cap_mask: u32,
+    pub allow_ffi: bool,
+}
+
+pub fn fetched_tree_none() -> FetchedTree {
+    FetchedTree { name: "", dir: "", cap_mask: 0u32, allow_ffi: false }
+}
+
+/// `path` must be absolute and normalized, like `tree.dir`.
+pub fn fetched_tree_holds(tree: FetchedTree, path: str) -> bool {
+    path == tree.dir || str_starts_with(path, "${tree.dir}/")
+}
+
+@noinline
+pub fn cap_scope_label(sc: PkgCapScope) -> str {
+    if sc.tree_name.len() == 0u64 { return "'${sc.pkg_name}'" }
+    "'${sc.pkg_name}' (inside fetched package '${sc.tree_name}')"
 }
 
 @noinline
@@ -299,7 +324,7 @@ pub fn check_call_cap(mut c: Compiler, mod_tok: LexTok, sub_tok: LexTok, fn_tok:
     let sc: PkgCapScope = c.pkg_caps[idx.to_u64()]
     if !sc.has_cap_limit && !sc.is_external { return }
     if (sc.cap_mask & need) == 0u32 {
-        record_err_tok(mut c, "capability ${pcap_word(need)} not granted to package '${sc.pkg_name}'", fn_tok)
+        record_err_tok(mut c, "capability ${pcap_word(need)} not granted to package ${cap_scope_label(sc)}", fn_tok)
     }
 }
 
@@ -314,7 +339,7 @@ pub fn check_extern_caps(mut c: Compiler) {
             if idx >= 0i64 {
                 let sc: PkgCapScope = c.pkg_caps[idx.to_u64()]
                 if sc.is_external && !sc.allow_ffi {
-                    record_err_tok(mut c, "external package '${sc.pkg_name}' uses extern fn without allow_ffi: true", LexTok { kind: TK_IDENT, start: fi.name_s, end: fi.name_e })
+                    record_err_tok(mut c, "external package ${cap_scope_label(sc)} uses extern fn without allow_ffi: true", LexTok { kind: TK_IDENT, start: fi.name_s, end: fi.name_e })
                 }
             }
         }
