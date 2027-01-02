@@ -71,6 +71,17 @@ fn copies(seed: u64) -> u64 {
     let d: Bytes = b.clone()
     sum(b) + sum(d)
 }
+// From one marked list into another
+fn joins(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    fill(mut b, seed)
+    let d: Bytes = Bytes.wiped_on_free(SIZE)
+    d.push_bytes(b.view_of())
+    let t: u64 = sum(b) + sum(d)
+    // Ferro does not free a list after `view_of()`, so the mark alone does not wipe it
+    b.wipe()
+    t
+}
 // The list moves many times, and each old block held a part of the key
 fn grows(seed: u64) -> u64 {
     let b: Bytes = Bytes.wiped_on_free(16u64)
@@ -132,6 +143,7 @@ pub fn main() -> u8 {
     else if way == "asks" { t = asks(seed) catch { _ => 1u64 } }
     else if way == "clears" { t = clears(seed) }
     else if way == "copies" { t = copies(seed) }
+    else if way == "joins" { t = joins(seed) }
     else if way == "grows" { t = grows(seed) }
     else if way == "wipes" { t = wipes(seed) }
     else if way == "array" { t = wipes_array(seed) }
