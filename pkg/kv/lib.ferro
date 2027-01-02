@@ -1,4 +1,7 @@
-// Ferro pkg.kv: LSM write-ahead log (WAL) + MemTable key-value store with tombstones & compaction.
+// Ferro pkg.kv: key-value store for numbers, kept as a list of changes in memory, with compaction.
+//
+// WARNING: nothing is saved to disk. All data is gone when the program ends.
+// Use a real database for data that you want to keep.
 namespace pkg.kv;
 
 pub const OP_PUT: u8 = 1u8

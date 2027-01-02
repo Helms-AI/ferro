@@ -1,5 +1,12 @@
 // Ferro clean-room pkg/http — Core HTTP/1.1 Types, Wire Parser & Reactor Interfaces.
 // Pure Ferro (.blood), zero external dependencies, matching the exact Blood `http` contract.
+//
+// WARNING: several settings have no effect yet, and some checks are missing.
+// - `allow_private_ips` and `allow_http` change nothing. The client connects to private and local addresses.
+//   If a URL comes from someone else, check its address yourself before you send the request.
+// - Header names and values can contain line breaks, which add extra headers. Refuse "\r" and "\n" in them yourself.
+// - The server does not enforce `max_conns` and never times out a slow client. Put a proxy with limits in front of it.
+// - The client uses only `total_ms` of its timeouts. It does not use `connect_ms`, `headers_ms` and `idle_ms`.
 namespace http
 
 pub const LOOPBACK: u32 = 0x7f00_0001u32
