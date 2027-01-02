@@ -1,0 +1,18 @@
+// SHA-256 of inputs around 4 GiB. Each digest is from another program that hashes in pieces.
+// This needs 9 GB of memory, so the normal suites do not run it. Run it after a change to the SHA-256 runtime:
+//   ferro test tests/large_input
+namespace sha256_over_4gib;
+
+priv fn zeros_digest(n: u64) -> str {
+    let part: str = ""
+    for i in 0..1048576u64 { part.push_byte(0u8) }
+    let data: str = ""
+    for i in 0..(n / 1048576u64) { data.push(part) }
+    for i in 0..(n % 1048576u64) { data.push_byte(0u8) }
+    assert data.len() == n
+    std.enc.hex_str(std.hash.sha256(data))
+}
+
+test "just_under_4_gib" { assert zeros_digest(4294967295u64) == "318eea1453f3a536e42d9637db593982c5c297220b2019bd4b7ad08e88d91e4b" }
+test "exactly_4_gib" { assert zeros_digest(4294967296u64) == "8479e43911dc45e89f934fe48d01297e16f51d17aa561d4d1c216b1ae0fcddca" }
+test "just_over_4_gib" { assert zeros_digest(4294967299u64) == "930fa067940ff8d9f427e3a116b7598503c70ce7380d66ff65f8de33d558f7f3" }
