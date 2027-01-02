@@ -1,0 +1,203 @@
+// A list that grows moves to a larger block. The old block is freed if no other name, value or address can still use it.
+// The first tests measure memory. The others check that nothing is freed while the same statement still uses it.
+namespace c56;
+
+extern fn getrusage(who: i32, usage: Ptr) -> i32
+
+// The most memory that this program has used so far, in MB
+fn c56_peak_mb() -> u64 {
+    let usage: str = ""
+    for i in 0..256 { usage.push(".") }
+    let _ = getrusage(0i32, usage.as_cstr())
+    let peak: u64 = 0u64
+    for i in 0..8 { peak = peak * 256u64 + usage.byte(39u64 - i).to_u64() }
+    // Linux counts in KB and macOS in bytes
+    if peak < 500000u64 { peak / 1000u64 } else { peak / 1000000u64 }
+}
+
+// Each call makes about 128 KB of old blocks
+fn c56_numbers() -> u64 {
+    let v: Vec<u64> = Vec.new()
+    for i in 0..8000 { v.push(i) }
+    v.len()
+}
+fn c56_text() -> u64 {
+    let s: str = ""
+    for i in 0..8000 { s.push("0123456789abcdef") }
+    s.len()
+}
+fn c56_bytes() -> u64 {
+    let b: Bytes = Bytes.new()
+    for i in 0..60000 { b.push_byte(1u8) }
+    b.len()
+}
+fn c56_maker() -> Vec<u64> {
+    let v: Vec<u64> = Vec.new()
+    for i in 0..8000 { v.push(i) }
+    v
+}
+fn c56_branches(n: u64) -> u64 {
+    let v: Vec<u64> = Vec.new()
+    let i: u64 = 0u64
+    while i < n {
+        if i % 3u64 == 0u64 { v.push(i) } else if i % 3u64 == 1u64 { v.push(i + 1u64) } else { v.push(i + 2u64) }
+        i = i + 1u64
+    }
+    v.len()
+}
+
+test "old_blocks_of_numbers_are_freed" {
+    let start: u64 = c56_peak_mb()
+    for i in 0..1500 { assert c56_numbers() == 8000u64 }
+    assert c56_peak_mb() < start + 40u64
+}
+test "old_blocks_of_text_are_freed" {
+    let start: u64 = c56_peak_mb()
+    for i in 0..1500 { assert c56_text() == 128000u64 }
+    assert c56_peak_mb() < start + 40u64
+}
+test "old_blocks_of_bytes_are_freed" {
+    let start: u64 = c56_peak_mb()
+    for i in 0..1500 { assert c56_bytes() == 60000u64 }
+    assert c56_peak_mb() < start + 40u64
+}
+test "old_blocks_of_a_returned_list_are_freed" {
+    let start: u64 = c56_peak_mb()
+    for i in 0..1500 {
+        let v: Vec<u64> = c56_maker()
+        assert v[7999] == 7999u64
+    }
+    assert c56_peak_mb() < start + 40u64
+}
+test "old_blocks_are_freed_when_branches_push" {
+    let start: u64 = c56_peak_mb()
+    for i in 0..1500 { assert c56_branches(8000u64) == 8000u64 }
+    assert c56_peak_mb() < start + 40u64
+}
+
+// ---- The old block is still in use ----
+
+// New lists take any memory that was freed by mistake
+fn c56_reuse() {
+    for r in 0..40 {
+        let junk: Vec<u64> = Vec.with_capacity<u64>(r * 4u64 + 8u64)
+        for i in 0..r * 4u64 { junk.push(9u64) }
+    }
+}
+fn c56_start() -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    for i in 0..64 { v.push(5u64) }
+    v
+}
+fn c56_sum(v: Vec<u64>, n: u64) -> u64 {
+    c56_reuse()
+    let t: u64 = n
+    for i in 0..v.len() { t = t + v[i] }
+    t
+}
+fn c56_set(mut a: u64, n: u64) { c56_reuse(); a = n }
+fn c56_deferred() -> Vec<u64> {
+    let v: Vec<u64> = c56_start()
+    defer { v.push(6u64); c56_reuse() }
+    return v
+}
+fn c56_deferred_short() -> Vec<u64> {
+    let v: Vec<u64> = c56_start()
+    defer v.push(6u64)
+    return v
+}
+
+test "an_argument_still_reads_the_old_block" {
+    let v: Vec<u64> = c56_start()
+    assert c56_sum(v, { for i in 0..500 { v.push(7u64) }
+        1u64 }) == 321u64
+    let w: Vec<u64> = c56_start()
+    assert c56_sum(w, if w.len() == 64u64 { w.push(7u64); 1u64 } else { 2u64 }) == 321u64
+}
+test "a_write_still_uses_the_old_block" {
+    let v: Vec<u64> = c56_start()
+    v[0] = { for i in 0..500 { v.push(7u64) }
+        c56_reuse()
+        5u64 }
+    assert v.len() == 564u64 && v[563] == 7u64 && v[1] == 5u64
+    let w: Vec<u64> = c56_start()
+    c56_set(mut w[0], { for i in 0..500 { w.push(7u64) }
+        5u64 })
+    assert w.len() == 564u64 && w[1] == 5u64
+    c56_reuse()
+}
+test "deferred_code_does_not_free_the_result" {
+    let v: Vec<u64> = c56_deferred()
+    let w: Vec<u64> = c56_deferred_short()
+    c56_reuse()
+    assert v.len() == 64u64 && c56_sum(v, 0u64) == 320u64
+    assert w.len() == 64u64 && c56_sum(w, 0u64) == 320u64
+}
+test "a_comparison_still_reads_the_old_block" {
+    let s: str = ""
+    for i in 0..63 { s.push("a") }
+    let same: str = s.clone()
+    let equal: bool = s == { for i in 0..500 { s.push("b") }
+        c56_reuse()
+        same }
+    assert equal && s.len() == 563u64
+}
+test "another_name_still_reads_the_old_block" {
+    let v: Vec<u64> = c56_start()
+    let w: Vec<u64> = v
+    for i in 0..500 { v.push(7u64) }
+    c56_reuse()
+    assert c56_sum(w, 0u64) == 320u64
+    let part: [u64] = v[0..64]
+    for i in 0..5000 { v.push(7u64) }
+    c56_reuse()
+    for i in 0..64 { assert part[i] == 5u64 }
+}
+test "a_list_can_be_pushed_onto_itself" {
+    let s: str = ""
+    for i in 0..10 { s.push("0123456789") }
+    for i in 0..5 { s.push(s) }
+    assert s.len() == 3200u64 && s.byte(3199u64) == 57u8
+    let v: Vec<u64> = c56_start()
+    for i in 0..2000 { v.push(v[i]) }
+    assert v.len() == 2064u64 && v[2063] == 5u64
+}
+test "an_argument_that_empties_the_list_frees_it_once" {
+    let v: Vec<u64> = Vec.new()
+    // `clear()` gives the memory back only if the list has room for more than 4096 items
+    for i in 0..9000 { v.push(5u64) }
+    v.push({ v.clear(); 8u64 })
+    for i in 0..9000 { v.push(5u64) }
+    assert v[0] == 8u64 && v.len() == 9001u64
+}
+
+struct C56Keep { all: Vec<Vec<u64>> }
+fn c56_keep(v: Vec<u64>, mut k: C56Keep) { k.all.push(v) }
+fn c56_pass(v: Vec<u64>, mut k: C56Keep) { c56_keep(v, mut k) }
+
+test "a_name_that_is_shared_later_in_the_loop_keeps_its_blocks" {
+    let all: Vec<Vec<u64>> = Vec.new()
+    let v: Vec<u64> = Vec.new()
+    for i in 0..200 {
+        v.push(i)
+        all.push(v)
+    }
+    c56_reuse()
+    for i in 0..200 {
+        let w: Vec<u64> = all[i]
+        assert w.len() == i + 1u64 && w[0] == 0u64 && w[i] == i
+    }
+}
+test "a_name_that_another_function_keeps_keeps_its_blocks" {
+    let k: C56Keep = C56Keep { all: [] }
+    let v: Vec<u64> = Vec.new()
+    for i in 0..200 {
+        v.push(i)
+        c56_pass(v, mut k)
+    }
+    c56_reuse()
+    for i in 0..200 {
+        let w: Vec<u64> = k.all[i]
+        assert w.len() == i + 1u64 && w[0] == 0u64 && w[i] == i
+    }
+}

@@ -8,9 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `wipe()` on `Bytes`, `Vec<T>` and fixed arrays writes zeros over all the memory. The compiler never removes it. `Bytes.wiped_on_free(n)` and `Vec.wiped_on_free<T>(n)` make a list that is wiped before its memory is freed.
+
 ### Changed
 
-- A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays.
+- `Vec.with_capacity` and `clone()` no longer divide, so programs that handle secrets can forbid divisions.
+- A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays. The old memory of such a list is also freed when the list grows.
 
 ### Fixed
 

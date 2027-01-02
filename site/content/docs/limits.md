@@ -19,7 +19,7 @@ Ferro frees the value when all of this is true:
 - You do not pass it as `mut`, or to a service or a closure. Another function may read it, if that function does not keep it.
 - You do not take a part of it, as in `v[0..3]`, `v.view_of()` or `s.trim()`.
 
-A list that grows moves to a larger block, and the old block is not freed yet. Use `with_capacity` when you know the size.
+A list that grows moves to a larger block. Ferro frees the old block under the same rules, if the `push` is a statement of its own and not in deferred code or a `match` arm. Use `with_capacity` when you know the size.
 
 To keep memory use flat in other cases, make one list before a loop, and empty it with `clear()` instead of making a new one each time. Do this only for a list that you do not keep anywhere else. The next point says why.
 
@@ -30,6 +30,7 @@ To keep memory use flat in other cases, make one list before a loop, and empty i
 - `push` is safe. Each name sees only what it added itself.
 - `a[0] = 7u64` also changes `b[0]`.
 - `clear()` can change the first item of `b`.
+- `wipe()` sets all items of `b` to zero. That is its purpose. See [Ownership](ownership).
 - `pop()` or `clear()`, and then `push`, can change more items of `b`.
 
 So this gives the last line three times, not three lines:

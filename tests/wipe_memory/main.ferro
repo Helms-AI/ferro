@@ -1,0 +1,154 @@
+// Looks for the bytes of a key that stay in memory after the program is done with it. `ci/wipe-memory.sh` runs it.
+//
+//   <way> <seed>            makes a key, lets it go in this way, prints "waiting" and waits
+//   search <image> <seed>   counts the parts of the key in the memory image of a waiting process
+namespace wipe_memory;
+
+extern fn pause() -> i32
+
+struct Stopped { at: u64 }
+
+// macOS clears a small block when it is freed, so a small key could not show that a wipe is missing
+const SIZE: u64 = 40000u64
+
+// The seed comes from the command line, so the compiler cannot put the key itself into the program.
+// `@noinline` makes one byte at a time. Otherwise clang can work on 16 bytes at once and leave them on the stack,
+// which `wipe()` does not reach.
+@noinline
+fn key_byte(seed: u64, i: u64) -> u8 { ((i * 167u64 + (i >> 3u64) * 59u64 + seed * 31u64 + 91u64) & 255u64).to_u8() }
+
+fn fill(mut b: Bytes, seed: u64) { for i in 0..SIZE { b.push_byte(key_byte(seed, i)) } }
+// Reads one byte at a time too, for the same reason as `key_byte`
+@noinline
+fn add(t: u64, b: u8) -> u64 { t + b.to_u64() }
+fn sum(b: Bytes) -> u64 {
+    let t: u64 = 0u64
+    for i in 0..b.len() { t = add(t, b.byte(i)) }
+    t
+}
+
+// Not marked and freed: the search must find this key
+fn plain(seed: u64) -> u64 {
+    let b: Bytes = Bytes.new()
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    sum(b)
+}
+fn ends(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    sum(b)
+}
+fn returns(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    if sum(b) > 1u64 { return sum(b) }
+    0u64
+}
+fn fails_with(seed: u64) -> u64 fails { Stopped } {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    if sum(b) > 1u64 { fail Stopped { at: sum(b) } }
+    0u64
+}
+fn asks(seed: u64) -> u64 fails { Stopped } {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    let n: u64 = stop(sum(b))?
+    n + sum(b)
+}
+fn stop(n: u64) -> u64 fails { Stopped } { if n > 1u64 { fail Stopped { at: n } }
+    n }
+fn clears(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    fill(mut b, seed)
+    let t: u64 = sum(b)
+    b.clear()
+    t
+}
+fn copies(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    let d: Bytes = b.clone()
+    sum(b) + sum(d)
+}
+// From one marked list into another
+fn joins(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(SIZE)
+    fill(mut b, seed)
+    let d: Bytes = Bytes.wiped_on_free(SIZE)
+    d.push_bytes(b.view_of())
+    let t: u64 = sum(b) + sum(d)
+    // Ferro does not free a list after `view_of()`, so the mark alone does not wipe it
+    b.wipe()
+    t
+}
+// The list moves many times, and each old block held a part of the key
+fn grows(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(16u64)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    sum(b)
+}
+// No mark here: `wipe()` is the last thing that happens before the memory is freed
+fn wipes(seed: u64) -> u64 {
+    let v: Vec<u8> = Vec.with_capacity<u8>(SIZE + 1u64)
+    for i in 0..SIZE { v.push(key_byte(seed, i)) }
+    let t: u64 = 0u64
+    for i in 0..SIZE { t = add(t, v[i]) }
+    v.wipe()
+    t
+}
+fn wipes_array(seed: u64) -> u64 {
+    let a: [u8; 256] = [0u8; 256]
+    for i in 0..256 { a[i] = key_byte(seed, i) }
+    let t: u64 = 0u64
+    for i in 0..256 { t = add(t, a[i]) }
+    a.wipe()
+    t
+}
+
+fn search(image: str, seed: u64) -> u64 {
+    let found: u64 = 0u64
+    let n: u64 = image.len()
+    if n < SIZE { return 1000000u64 }
+    // The key is cut in parts of 16 bytes, because freed memory can lose its first bytes
+    for part in 1..16 {
+        let at: u64 = part * 16u64
+        let want: u8 = key_byte(seed, at)
+        for i in 0..n - 16u64 {
+            if image.byte(i) == want {
+                let same: u64 = 1u64
+                while same < 16u64 && image.byte(i + same) == key_byte(seed, at + same) { same = same + 1u64 }
+                if same == 16u64 { found = found + 1u64 }
+            }
+        }
+    }
+    found
+}
+
+pub fn main() -> u8 {
+    let way: str = std.sys.Env.raw_arg(1u64)
+    if way == "search" {
+        let n: u64 = search(std.sys.Fs.read_str(std.sys.Env.raw_arg(2u64)), std.sys.Env.raw_arg(3u64).len())
+        std.sys.Stdio.write_out("${n}\n")
+        return 0u8
+    }
+    let seed: u64 = std.sys.Env.raw_arg(2u64).len()
+    let kept: Bytes = Bytes.new()
+    let t: u64 = 0u64
+    if way == "keep" { fill(mut kept, seed) }
+    else if way == "plain" { t = plain(seed) }
+    else if way == "ends" { t = ends(seed) }
+    else if way == "returns" { t = returns(seed) }
+    else if way == "fails" { t = fails_with(seed) catch { _ => 1u64 } }
+    else if way == "asks" { t = asks(seed) catch { _ => 1u64 } }
+    else if way == "clears" { t = clears(seed) }
+    else if way == "copies" { t = copies(seed) }
+    else if way == "joins" { t = joins(seed) }
+    else if way == "grows" { t = grows(seed) }
+    else if way == "wipes" { t = wipes(seed) }
+    else if way == "array" { t = wipes_array(seed) }
+    else { return 2u8 }
+    std.sys.Stdio.write_out("waiting ${t + kept.len()}\n")
+    let _ = pause()
+    sum(kept).to_u8()
+}

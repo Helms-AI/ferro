@@ -1,0 +1,41 @@
+// The time of a division depends on its numbers. So programs that handle secrets allow none, and a list must not add one.
+namespace c55;
+
+priv fn c55_program() -> str { "namespace z;\npub struct P { pub a: u64, pub b: u8 }\npub fn main() -> u8 {\n    let v: Vec<P> = Vec.with_capacity<P>(4u64)\n    for i in 0..40 { v.push(P { a: i, b: 1u8 }) }\n    let w: Vec<P> = v.clone()\n    w.shrink_to_fit()\n    if w[39].a == 39u64 { 0u8 } else { 1u8 }\n}\n" }
+
+// Prints how many lines of the list functions match, for one target
+priv fn c55_count(target: str, pattern: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", c55_program())
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && '${bin}' build p.ferro --target ${target} --emit obj -o p.o --emit-llvm p.ll > log 2>&1 || cat log; sed -nE '/^define .*@sh_(vec|buf|blk|bytes)_/,/^}/p' p.ll | grep -cE '${pattern}'; rm -f p.ferro p.o p.ll log; rmdir '${dir}'")
+    out.trim()
+}
+
+test "list_functions_do_not_divide" {
+    let targets: Vec<str> = ["macos-arm64", "linux-x86_64", "linux-aarch64", "windows-x86_64", "wasm32"]
+    for i in 0..targets.len() {
+        let target: str = targets[i]
+        assert c55_count(target, "@sh_vec_with_cap[(]") != "0"
+        assert c55_count(target, "[us](div|rem) ") == "0"
+    }
+}
+// Runs a program and gives back its exit code
+priv fn c55_run(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\npub struct B { pub a: [u64; 1000000] }\npub fn main() -> u8 {\n${body}\n    0u8\n}\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && '${bin}' build p.ferro -o p > log 2>&1 || cat log; (./p > log 2>&1); echo $?; rm -f p.ferro p log; rmdir '${dir}'")
+    out.trim()
+}
+test "a_size_that_is_too_large_stops_the_program" {
+    assert c55_run("    let v: Vec<u64> = Vec.with_capacity<u64>(100u64)\n    v.push(1u64)") == "0"
+    assert c55_run("    let v: Vec<u64> = Vec.with_capacity<u64>(4611686018427387904u64)\n    v.push(1u64)") != "0"
+    assert c55_run("    let v: Vec<u64> = Vec.with_capacity<u64>(2305843009213693952u64)\n    v.push(1u64)") != "0"
+    assert c55_run("    let v: Vec<B> = Vec.with_capacity<B>(4611686018427387u64)\n    if v.cap() == 0u64 { return 0u8 }") != "0"
+    assert c55_run("    let b: Bytes = Bytes.wiped_on_free(64u64)\n    b.push_byte(1u8)") == "0"
+    assert c55_run("    let b: Bytes = Bytes.wiped_on_free(18446744073709551615u64)\n    b.push_byte(1u8)") != "0"
+    assert c55_run("    let v: Vec<u8> = Vec.wiped_on_free<u8>(18446744073709551615u64)\n    v.push(1u8)") != "0"
+}

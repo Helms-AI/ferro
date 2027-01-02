@@ -2859,7 +2859,7 @@ pub fn builtin_method_rule(c: Compiler, m: LexTok) -> MethodRule {
     let recv: u32 = KIND_NONE; let argc: u64 = 0u64; let arg: u32 = KIND_NONE
     if (src_eq_lit(c.src, m.start, m.end, "len") || src_eq_lit(c.src, m.start, m.end, "len_linear") || src_eq_lit(c.src, m.start, m.end, "is_empty") || src_eq_lit(c.src, m.start, m.end, "view_of")) { recv = KIND_BUF | KIND_VIEW }
     else if (src_eq_lit(c.src, m.start, m.end, "borrow") || src_eq_lit(c.src, m.start, m.end, "clone")) { recv = KIND_ANY }
-    else if (src_eq_lit(c.src, m.start, m.end, "cap") || src_eq_lit(c.src, m.start, m.end, "clear") || src_eq_lit(c.src, m.start, m.end, "shrink_to_fit") || src_eq_lit(c.src, m.start, m.end, "pop")) { recv = KIND_BUF }
+    else if (src_eq_lit(c.src, m.start, m.end, "cap") || src_eq_lit(c.src, m.start, m.end, "clear") || src_eq_lit(c.src, m.start, m.end, "wipe") || src_eq_lit(c.src, m.start, m.end, "shrink_to_fit") || src_eq_lit(c.src, m.start, m.end, "pop")) { recv = KIND_BUF }
     else if (src_eq_lit(c.src, m.start, m.end, "push") || src_eq_lit(c.src, m.start, m.end, "push_linear")) { recv = KIND_BUF; argc = 1u64; arg = KIND_ANY }
     else if (src_eq_lit(c.src, m.start, m.end, "push_str") || src_eq_lit(c.src, m.start, m.end, "push_bytes")) { recv = KIND_TEXT; argc = 1u64; arg = KIND_TEXT | KIND_BYTE_VIEW }
     else if (src_eq_lit(c.src, m.start, m.end, "push_byte") || src_eq_lit(c.src, m.start, m.end, "push_u64")) { recv = KIND_TEXT; argc = 1u64; arg = KIND_INT }
@@ -2930,6 +2930,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         }
         return emit_user_call_self(mut c, mfi.to_u64(), p)
     }
+    let grows: i64 = own_push_start(mut c, p, mtok)
     // Zero-alloca fast path for `s.push("lit")` / `s.push_str("lit")` on non-interpolated literals
     if p.ty == TY_STR && (src_eq_lit(c.src, mtok.start, mtok.end, "push") || src_eq_lit(c.src, mtok.start, mtok.end, "push_str"))
         && peek_kind(mut c) == TK_LPAREN && peek_kind_at(mut c, 1u64) == TK_STR && peek_kind_at(mut c, 2u64) == TK_RPAREN
@@ -2943,9 +2944,11 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
             let n: u64 = raw.len()
             if n > 0u64 {
                 let gid: u32 = add_str_global_bytes(mut c, raw)
+                own_push_old(mut c, grows)
                 c.fn_body.push("  call void @sh_str_push_bytes(ptr "); push_place_name(mut c.fn_body, p)
                 c.fn_body.push(", ptr @.s"); c.fn_body.push_u64(gid.to_u64())
                 c.fn_body.push(", i64 "); c.fn_body.push_u64(n); c.fn_body.push(")\n")
+                own_push_done(mut c, grows)
             }
             return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
         }
@@ -2970,6 +2973,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         || src_eq_lit(c.src, mtok.start, mtok.end, "recv") || src_eq_lit(c.src, mtok.start, mtok.end, "try_recv")
     if sized && !(p.ty == TY_CHAN && src_eq_lit(c.src, mtok.start, mtok.end, "clone")) && !check_elem_known(mut c, p.ty, p.elem, mtok) { return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID } }
     if !check_builtin_method(mut c, p.ty, p.elem, mtok, args) { return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID } }
+    own_push_old(mut c, grows)
 
     if src_eq_lit(c.src, mtok.start, mtok.end, "len") || src_eq_lit(c.src, mtok.start, mtok.end, "len_linear") {
         let lp: u32 = fresh_reg(mut c)
@@ -2992,6 +2996,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
             let sp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
             c.fn_body.push("  call void @sh_str_push_str(ptr "); push_place_name(mut c.fn_body, p)
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(sp.to_u64()); c.fn_body.push(")\n")
+            own_push_done(mut c, grows)
             return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
         }
         let el_ty: u32 = if p.ty == TY_BYTES { TY_U8 } else { p.elem }
@@ -3001,6 +3006,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         c.fn_body.push("  call void @sh_vec_push(ptr "); push_place_name(mut c.fn_body, p)
         c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(ep.to_u64())
         c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
+        own_push_done(mut c, grows)
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "push_byte") {
@@ -3013,6 +3019,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
             c.fn_body.push("  call void @sh_vec_push(ptr "); push_place_name(mut c.fn_body, p)
             c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(bp.to_u64()); c.fn_body.push(", i64 1)\n")
         }
+        own_push_done(mut c, grows)
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "push_u64") {
@@ -3020,6 +3027,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         let nv: Val = emit_coerce(mut c, args[0u64], if signed { TY_I64 } else { TY_U64 })
         c.fn_body.push(if signed { "  call void @sh_str_push_i64(ptr " } else { "  call void @sh_str_push_u64(ptr " }); push_place_name(mut c.fn_body, p)
         c.fn_body.push(", i64 %v"); c.fn_body.push_u64(nv.reg.to_u64()); c.fn_body.push(")\n")
+        own_push_done(mut c, grows)
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "pop") {
@@ -3044,6 +3052,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         emit_v_eq(mut c, sl.to_u64(), "extractvalue "); c.fn_body.push(ct); c.fn_body.push(" %v"); c.fn_body.push_u64(a0.reg.to_u64()); c.fn_body.push(", 1\n")
         c.fn_body.push("  call void @sh_str_push_bytes(ptr "); push_place_name(mut c.fn_body, p)
         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(sp.to_u64()); c.fn_body.push(", i64 %v"); c.fn_body.push_u64(sl.to_u64()); c.fn_body.push(")\n")
+        own_push_done(mut c, grows)
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "clear") {
@@ -3054,6 +3063,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         let li_cl: i64 = if p.addr_kind == 0u8 { find_local_by_slot(mut c, p.reg) } else { -1i64 }
         if li_cl >= 0i64 && c.loops.len() == 0u64 {
             if set_has(c.aliased_set, li_cl.to_u64()) {
+                c.fn_body.push("  call void @sh_wipe_marked(ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(")\n")
                 c.fn_body.push("  store %Buf zeroinitializer, ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(", align 8\n")
                 clear_aliased(mut c, li_cl.to_u64())
             } else if p.ty == TY_VEC {
@@ -3064,6 +3074,12 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         } else {
             c.fn_body.push("  call void @sh_str_clear(ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(")\n")
         }
+        return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, mtok.start, mtok.end, "wipe") && (p.ty == TY_VEC || p.ty == TY_BYTES) {
+        if p.ty == TY_VEC { check_wipe_items(mut c, p.elem, mtok) }
+        c.fn_body.push("  call void @sh_buf_wipe(ptr "); push_place_name(mut c.fn_body, p)
+        c.fn_body.push(", i64 "); c.fn_body.push(if p.ty == TY_BYTES { "1" } else { sizeof_str(mut c, p.elem) }); c.fn_body.push(")\n")
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "shrink_to_fit") {
@@ -3077,11 +3093,8 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
             c.fn_body.push("  call void @sh_buf_shrink(ptr "); push_place_name(mut c.fn_body, p)
             c.fn_body.push(", i64 "); c.fn_body.push(esz_s); c.fn_body.push(")\n")
         } else {
-            let nb: u32 = fresh_reg(mut c)
-            emit_v_eq(mut c, nb.to_u64(), "call %Buf @sh_buf_clone(ptr "); push_place_name(mut c.fn_body, p)
+            c.fn_body.push("  call void @sh_buf_fit(ptr "); push_place_name(mut c.fn_body, p)
             c.fn_body.push(", i64 "); c.fn_body.push(esz_s); c.fn_body.push(")\n")
-            c.fn_body.push("  store %Buf %v"); c.fn_body.push_u64(nb.to_u64())
-            c.fn_body.push(", ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(", align 8\n")
             if li_sh >= 0i64 { clear_aliased(mut c, li_sh.to_u64()) }
         }
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
@@ -3279,6 +3292,7 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
         let sp: u32 = emit_buf_tmp_ptr(mut c, args[0u64])
         c.fn_body.push("  call void @sh_str_push_str(ptr "); push_place_name(mut c.fn_body, p)
         c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(sp.to_u64()); c.fn_body.push(")\n")
+        own_push_done(mut c, grows)
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "is_empty") {
@@ -3321,6 +3335,26 @@ pub fn emit_method_on_place(mut c: Compiler, at: PlaceRef, mtok: LexTok) -> Val 
 
 // A fixed array has no buffer header, so only these methods apply to it
 @noinline
+// True if a value of this type holds its data itself, and all zeros are a valid value
+fn can_wipe(mut c: Compiler, ty: u32) -> bool {
+    if is_array_ty(ty) { return can_wipe(mut c, c.arrays[(ty - TY_ARRAY_BASE).to_u64()].elem) }
+    if is_struct_ty(ty) {
+        let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+        for i in 0..st.field_count.to_u64() {
+            if !can_wipe(mut c, c.fields[st.field_start.to_u64() + i].ty) { return false }
+        }
+        // An item without fields has no memory to wipe
+        return st.field_count > 0u32
+    }
+    is_int_ty(ty) || ty == TY_BOOL || ty == TY_F64
+}
+
+// Items such as `Bytes` keep their data in another place, which a wipe of this list would not reach
+@noinline
+fn check_wipe_items(mut c: Compiler, ty: u32, m: LexTok) {
+    if !can_wipe(mut c, ty) { record_err_tok(mut c, "only items made of numbers and bool can be wiped; wipe each item itself", m) }
+}
+
 pub fn emit_array_method(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
     let ai: ArrayInfo = c.arrays[(p.ty - TY_ARRAY_BASE).to_u64()]
     let _ = eat_kind(mut c, TK_LPAREN)
@@ -3329,6 +3363,12 @@ pub fn emit_array_method(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
         let _ = eat_kind(mut c, TK_COMMA)
     }
     let _ = eat_kind(mut c, TK_RPAREN)
+    if src_eq_lit(c.src, mtok.start, mtok.end, "wipe") {
+        check_wipe_items(mut c, ai.elem, mtok)
+        c.fn_body.push("  call void @sh_zero(ptr "); push_place_name(mut c.fn_body, p)
+        c.fn_body.push(", i64 "); c.fn_body.push(sizeof_str(mut c, p.ty)); c.fn_body.push(")\n")
+        return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
+    }
     if src_eq_lit(c.src, mtok.start, mtok.end, "view_of") {
         let s0: u32 = fresh_reg(mut c); let s1: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, s0.to_u64(), "insertvalue %Slice undef, ptr "); push_place_name(mut c.fn_body, p); c.fn_body.push(", 0\n")
@@ -3638,6 +3678,7 @@ pub fn emit_cmp_method(mut c: Compiler, a: Val, b0: Val) -> Val {
 
 @noinline
 pub fn emit_if_expr(mut c: Compiler, need_val: bool) -> Val {
+    let quiet: bool = own_at_stmt(c, c.pos)
     let if_tok: LexTok = bump_tok(mut c)
     let saved_cond_locs: u64 = c.locals.len()
     // The type expected of the whole `if` says nothing about its condition
@@ -3659,6 +3700,7 @@ pub fn emit_if_expr(mut c: Compiler, need_val: bool) -> Val {
     emit_lbl_def(mut c, l_then.to_u64())
     c.terminated = false
     c.buf_rhs_shared = false
+    own_body(mut c, quiet)
     let tv: Val = emit_block(mut c, need_val)
     while c.locals.len() > saved_cond_locs { let _ = c.locals.pop() }
     let then_term: bool = c.terminated
@@ -3688,8 +3730,10 @@ pub fn emit_if_expr(mut c: Compiler, need_val: bool) -> Val {
     let else_term: bool = false
     if eat_kind(mut c, TK_ELSE) {
         let ev: Val = if peek_kind(mut c) == TK_IF {
+            c.own_stmt_at = if quiet { c.pos + 1u64 } else { 0u64 }
             emit_if_expr(mut c, need_val)
         } else {
+            own_body(mut c, quiet)
             emit_block(mut c, need_val)
         }
         else_term = c.terminated
@@ -3787,6 +3831,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         return mv_v
     }
     if k == TK_LOOP {
+        let quiet: bool = own_at_stmt(c, c.pos)
         let ltok: LexTok = bump_tok(mut c)
         let l_hdr: u32 = fresh_lbl(mut c)
         let l_ext: u32 = fresh_lbl(mut c)
@@ -3797,6 +3842,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         c.loops.push(LoopInfo { cont_lbl: l_hdr, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: c.locals.len() })
         c.terminated = false
         let body_errs: u64 = c.err_pending.len()
+        own_body(mut c, quiet)
         let _ = emit_block(mut c, false)
         refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_lmv, pre_llin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", ltok) }
@@ -4297,12 +4343,13 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             let _ = bump_tok(mut c); let _ = bump_tok(mut c)
             let ctor: LexTok = bump_tok(mut c)
             // The element type is written here, or comes from the type that the value goes to
-            let is_cap: bool = !is_bytes && src_eq_lit(c.src, ctor.start, ctor.end, "with_capacity")
+            let is_marked: bool = src_eq_lit(c.src, ctor.start, ctor.end, "wiped_on_free")
+            let is_cap: bool = !is_bytes && (is_marked || src_eq_lit(c.src, ctor.start, ctor.end, "with_capacity"))
             let want_el: u32 = expected_vec_elem(mut c, at)
             let el_ty: u32 = if is_bytes { TY_U8 } else if want_el != TY_VOID { want_el } else { TY_U64 }
             let el_el: u32 = TY_VOID
             if is_cap && want_el == TY_VOID && peek_kind(mut c) != TK_LT {
-                record_err_tok(mut c, "element type is not known here; write `Vec.with_capacity<T>(n)`", ctor)
+                record_err_tok(mut c, if is_marked { "element type is not known here; write `Vec.wiped_on_free<T>(n)`" } else { "element type is not known here; write `Vec.with_capacity<T>(n)`" }, ctor)
             }
             if eat_kind(mut c, TK_LT) {
                 let ts: TypeSpec = parse_type_spec(mut c)
@@ -4361,9 +4408,10 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             }
             let _ = eat_kind(mut c, TK_RPAREN)
             let r: u32 = fresh_reg(mut c)
-            if src_eq_lit(c.src, ctor.start, ctor.end, "with_capacity") {
+            if is_marked || src_eq_lit(c.src, ctor.start, ctor.end, "with_capacity") {
                 let szs: str = sizeof_str(mut c, el_ty)
-                emit_v_eq(mut c, r.to_u64(), "call %Buf @sh_vec_with_cap(i64 %v"); c.fn_body.push_u64(cap_v.reg.to_u64())
+                if is_marked { check_wipe_items(mut c, el_ty, ctor) }
+                emit_v_eq(mut c, r.to_u64(), if is_marked { "call %Buf @sh_vec_marked(i64 %v" } else { "call %Buf @sh_vec_with_cap(i64 %v" }); c.fn_body.push_u64(cap_v.reg.to_u64())
                 c.fn_body.push(", i64 "); c.fn_body.push(szs); c.fn_body.push(")\n")
             } else {
                 emit_v_eq(mut c, r.to_u64(), "insertvalue %Buf zeroinitializer, ptr null, 0\n")
@@ -5511,6 +5559,8 @@ pub fn is_assign_ahead(mut c: Compiler) -> bool {
 
 pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
     let k: u8 = peek_kind(mut c)
+    let quiet: bool = own_at_stmt(c, c.pos)
+    if k == TK_LBRACE { own_body(mut c, quiet) }
     if k == TK_LET {
         let _ = bump_tok(mut c)
         let _ = eat_kind(mut c, TK_MUT)
@@ -5751,6 +5801,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         c.loops.push(LoopInfo { cont_lbl: l_hdr, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: saved_wlocs })
         c.terminated = false
         let body_errs: u64 = c.err_pending.len()
+        own_body(mut c, quiet)
         let _ = emit_block(mut c, false)
         refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_wmv, pre_wlin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", wtok) }
@@ -5796,6 +5847,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         c.loops.push(LoopInfo { cont_lbl: l_stp, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: saved_locs })
         c.terminated = false
         let body_errs: u64 = c.err_pending.len()
+        own_body(mut c, quiet)
         let _ = emit_block(mut c, false)
         refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_fmv, pre_flin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", vnm) }
@@ -5920,6 +5972,7 @@ pub fn skip_statement(mut c: Compiler) {
 
 pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
     let blk_tok: LexTok = peek_tok(mut c)
+    let quiet_before: bool = own_block_start(mut c)
     let _ = eat_kind(mut c, TK_LBRACE)
     c.block_depth = c.block_depth + 1u32
     let my_depth: u32 = c.block_depth
@@ -5936,12 +5989,14 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
             let is_result: bool = need_val && c.block_depth == 1u32 && !c.in_closure && c.in_fork_depth == 0u32
             let st_at: u64 = c.pos
             if is_result { c.own_call_end = 0u64; if peek_kind_at(mut c, 1u64) == TK_RBRACE { own_before_return(mut c) } }
+            own_stmt(mut c)
             last_v = emit_stmt(mut c, true, need_val)
             if is_result && !c.terminated && peek_kind(mut c) == TK_RBRACE { own_after_return(mut c, st_at) }
             if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
         }
     }
     let _ = eat_kind(mut c, TK_RBRACE)
+    own_block_end(mut c, quiet_before)
     if !c.terminated {
         check_unconsumed_linear(mut c, saved_locs, blk_tok)
     }
@@ -6016,6 +6071,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.saw_stack_view = false
             c.in_fork_depth = 0u32
             c.terminated = false
+            own_body(mut c, true)
             let _ = emit_block(mut c, false)
             refuse_errors(mut c, 0u64)
             if !c.terminated { c.fn_body.push("  ret void\n") }
@@ -6148,6 +6204,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             else { fn_hdr.push(") nounwind {\nentry:\n") }
 
             own_result_seen(mut c)
+            own_body(mut c, true)
             let tail: Val = emit_block(mut c, fi.ret_ty != TY_VOID)
             end_function_errors(mut c, 0u64)
             if !c.terminated {
