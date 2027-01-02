@@ -1,0 +1,1283 @@
+// Every built-in change of a list, `str` or `Bytes`, against every way a second owner is made.
+// The second owner must keep its items. Add a row here for each new method that changes a list.
+//
+// Not in this table, because both names still see the change (see "Two names can share one list" in limits.md):
+// a write to one item, `pop()` and then `push()`, and `clear()` in a loop, on a field or on a `mut` argument.
+namespace c52;
+
+fn c52_give_any<T>(mut v: T) -> T { v }
+
+struct C52_vec { v: Vec<u64> }
+fn c52_vec_keep(mut v: Vec<u64>, mut h: C52_vec) { h.v = v }
+fn c52_vec_give(mut v: Vec<u64>) -> Vec<u64> { v }
+fn c52_vec_wrap(mut v: Vec<u64>) -> C52_vec { C52_vec { v: v } }
+
+// 0 if all items are still there. New lists first take any memory that was freed by mistake.
+fn c52_vec_check(b: Vec<u64>, n: u64, cap: u64) -> u64 {
+    let junk: u64 = 0u64
+    for r in 0..3 {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(7u64) }
+        junk = junk + a.len()
+    }
+    if b.len() != n || junk != 3u64 * n { return 1u64 }
+    for i in 0..n {
+        if b[i] != 5u64 { return 1u64 }
+    }
+    0u64
+}
+
+fn c52_vec_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_vec_pop(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        let gone = a.pop()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_vec_clear(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        a.clear()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        a.clear()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        a.clear()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        a.clear()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        a.clear()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        a.clear()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        a.clear()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_vec_clear_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        a.clear()
+        a.push(7u64)
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_vec_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_vec_clear_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = a
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: a }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        c52_vec_keep(mut a, mut h)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_vec_give(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = c52_vec_wrap(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let b: Vec<u64> = c52_give_any(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Vec<u64> = Vec.with_capacity<u64>(cap)
+        for i in 0..n { a.push(5u64) }
+        let h: C52_vec = C52_vec { v: Vec.new() }
+        if n > 1u64 { c52_vec_keep(mut a, mut h) }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_vec_check(h.v, n, cap)
+    }
+    wrong
+}
+
+test "vec_push_keeps_the_other_owner" {
+    assert c52_vec_push(20u64, 30u64) == 0u64
+    assert c52_vec_push(2000u64, 9000u64) == 0u64
+    assert c52_vec_push(6000u64, 9000u64) == 0u64
+}
+
+test "vec_pop_keeps_the_other_owner" {
+    assert c52_vec_pop(20u64, 30u64) == 0u64
+    assert c52_vec_pop(2000u64, 9000u64) == 0u64
+    assert c52_vec_pop(6000u64, 9000u64) == 0u64
+}
+
+test "vec_clear_keeps_the_other_owner" {
+    assert c52_vec_clear(20u64, 30u64) == 0u64
+    assert c52_vec_clear(2000u64, 9000u64) == 0u64
+    assert c52_vec_clear(6000u64, 9000u64) == 0u64
+}
+
+test "vec_clear_push_keeps_the_other_owner" {
+    assert c52_vec_clear_push(20u64, 30u64) == 0u64
+    assert c52_vec_clear_push(2000u64, 9000u64) == 0u64
+    assert c52_vec_clear_push(6000u64, 9000u64) == 0u64
+}
+
+test "vec_shrink_keeps_the_other_owner" {
+    assert c52_vec_shrink(20u64, 30u64) == 0u64
+    assert c52_vec_shrink(2000u64, 9000u64) == 0u64
+    assert c52_vec_shrink(6000u64, 9000u64) == 0u64
+}
+
+test "vec_clear_shrink_keeps_the_other_owner" {
+    assert c52_vec_clear_shrink(20u64, 30u64) == 0u64
+    assert c52_vec_clear_shrink(2000u64, 9000u64) == 0u64
+    assert c52_vec_clear_shrink(6000u64, 9000u64) == 0u64
+}
+
+struct C52_str { v: str }
+fn c52_str_keep(mut v: str, mut h: C52_str) { h.v = v }
+fn c52_str_give(mut v: str) -> str { v }
+fn c52_str_wrap(mut v: str) -> C52_str { C52_str { v: v } }
+
+// 0 if all items are still there. New lists first take any memory that was freed by mistake.
+fn c52_str_check(b: str, n: u64, cap: u64) -> u64 {
+    let junk: u64 = 0u64
+    for r in 0..3 {
+        let a: str = ""
+        for i in 0..n { a.push("7") }
+        junk = junk + a.len()
+    }
+    if b.len() != n || junk != 3u64 * n { return 1u64 }
+    for i in 0..n {
+        if b[i] != 53u8 { return 1u64 }
+    }
+    0u64
+}
+
+fn c52_str_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = a
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: a }
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        c52_str_keep(mut a, mut h)
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_str_give(mut a)
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = c52_str_wrap(mut a)
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_give_any(mut a)
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        if n > 1u64 { c52_str_keep(mut a, mut h) }
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_str_clear(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = a
+        a.clear()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: a }
+        a.clear()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        c52_str_keep(mut a, mut h)
+        a.clear()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_str_give(mut a)
+        a.clear()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = c52_str_wrap(mut a)
+        a.clear()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_give_any(mut a)
+        a.clear()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        if n > 1u64 { c52_str_keep(mut a, mut h) }
+        a.clear()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_str_clear_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = a
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: a }
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        c52_str_keep(mut a, mut h)
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_str_give(mut a)
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = c52_str_wrap(mut a)
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_give_any(mut a)
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        if n > 1u64 { c52_str_keep(mut a, mut h) }
+        a.clear()
+        a.push("7")
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_str_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = a
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: a }
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        c52_str_keep(mut a, mut h)
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_str_give(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = c52_str_wrap(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_give_any(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        if n > 1u64 { c52_str_keep(mut a, mut h) }
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_str_clear_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = a
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: a }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        c52_str_keep(mut a, mut h)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_str_give(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = c52_str_wrap(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let b: str = c52_give_any(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: str = ""
+        for i in 0..n { a.push("5") }
+        let h: C52_str = C52_str { v: "" }
+        if n > 1u64 { c52_str_keep(mut a, mut h) }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_str_check(h.v, n, cap)
+    }
+    wrong
+}
+
+test "str_push_keeps_the_other_owner" {
+    assert c52_str_push(20u64, 30u64) == 0u64
+    assert c52_str_push(2000u64, 9000u64) == 0u64
+    assert c52_str_push(6000u64, 9000u64) == 0u64
+}
+
+test "str_clear_keeps_the_other_owner" {
+    assert c52_str_clear(20u64, 30u64) == 0u64
+    assert c52_str_clear(2000u64, 9000u64) == 0u64
+    assert c52_str_clear(6000u64, 9000u64) == 0u64
+}
+
+test "str_clear_push_keeps_the_other_owner" {
+    assert c52_str_clear_push(20u64, 30u64) == 0u64
+    assert c52_str_clear_push(2000u64, 9000u64) == 0u64
+    assert c52_str_clear_push(6000u64, 9000u64) == 0u64
+}
+
+test "str_shrink_keeps_the_other_owner" {
+    assert c52_str_shrink(20u64, 30u64) == 0u64
+    assert c52_str_shrink(2000u64, 9000u64) == 0u64
+    assert c52_str_shrink(6000u64, 9000u64) == 0u64
+}
+
+test "str_clear_shrink_keeps_the_other_owner" {
+    assert c52_str_clear_shrink(20u64, 30u64) == 0u64
+    assert c52_str_clear_shrink(2000u64, 9000u64) == 0u64
+    assert c52_str_clear_shrink(6000u64, 9000u64) == 0u64
+}
+
+struct C52_bytes { v: Bytes }
+fn c52_bytes_keep(mut v: Bytes, mut h: C52_bytes) { h.v = v }
+fn c52_bytes_give(mut v: Bytes) -> Bytes { v }
+fn c52_bytes_wrap(mut v: Bytes) -> C52_bytes { C52_bytes { v: v } }
+
+// 0 if all items are still there. New lists first take any memory that was freed by mistake.
+fn c52_bytes_check(b: Bytes, n: u64, cap: u64) -> u64 {
+    let junk: u64 = 0u64
+    for r in 0..3 {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(7u8) }
+        junk = junk + a.len()
+    }
+    if b.len() != n || junk != 3u64 * n { return 1u64 }
+    for i in 0..n {
+        if b[i] != 5u8 { return 1u64 }
+    }
+    0u64
+}
+
+fn c52_bytes_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_bytes_pop(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        let gone = a.pop()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_bytes_clear(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        a.clear()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        a.clear()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        a.clear()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        a.clear()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        a.clear()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        a.clear()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        a.clear()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_bytes_clear_push(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        a.clear()
+        a.push(7u8)
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_bytes_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+fn c52_bytes_clear_shrink(n: u64, cap: u64) -> u64 {
+    let wrong: u64 = 0u64
+    // a second name
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = a
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // a field
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: a }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then stored
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        c52_bytes_keep(mut a, mut h)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent, then returned
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_bytes_give(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent, then returned in a struct
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = c52_bytes_wrap(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    // lent to a generic function
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let b: Bytes = c52_give_any(mut a)
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(b, n, cap)
+    }
+    // lent in a branch
+    {
+        let a: Bytes = Bytes.with_capacity(cap)
+        for i in 0..n { a.push(5u8) }
+        let h: C52_bytes = C52_bytes { v: Bytes.with_capacity(1u64) }
+        if n > 1u64 { c52_bytes_keep(mut a, mut h) }
+        a.clear()
+        a.shrink_to_fit()
+        wrong = wrong + c52_bytes_check(h.v, n, cap)
+    }
+    wrong
+}
+
+test "bytes_push_keeps_the_other_owner" {
+    assert c52_bytes_push(20u64, 30u64) == 0u64
+    assert c52_bytes_push(2000u64, 9000u64) == 0u64
+    assert c52_bytes_push(6000u64, 9000u64) == 0u64
+}
+
+test "bytes_pop_keeps_the_other_owner" {
+    assert c52_bytes_pop(20u64, 30u64) == 0u64
+    assert c52_bytes_pop(2000u64, 9000u64) == 0u64
+    assert c52_bytes_pop(6000u64, 9000u64) == 0u64
+}
+
+test "bytes_clear_keeps_the_other_owner" {
+    assert c52_bytes_clear(20u64, 30u64) == 0u64
+    assert c52_bytes_clear(2000u64, 9000u64) == 0u64
+    assert c52_bytes_clear(6000u64, 9000u64) == 0u64
+}
+
+test "bytes_clear_push_keeps_the_other_owner" {
+    assert c52_bytes_clear_push(20u64, 30u64) == 0u64
+    assert c52_bytes_clear_push(2000u64, 9000u64) == 0u64
+    assert c52_bytes_clear_push(6000u64, 9000u64) == 0u64
+}
+
+test "bytes_shrink_keeps_the_other_owner" {
+    assert c52_bytes_shrink(20u64, 30u64) == 0u64
+    assert c52_bytes_shrink(2000u64, 9000u64) == 0u64
+    assert c52_bytes_shrink(6000u64, 9000u64) == 0u64
+}
+
+test "bytes_clear_shrink_keeps_the_other_owner" {
+    assert c52_bytes_clear_shrink(20u64, 30u64) == 0u64
+    assert c52_bytes_clear_shrink(2000u64, 9000u64) == 0u64
+    assert c52_bytes_clear_shrink(6000u64, 9000u64) == 0u64
+}

@@ -817,6 +817,13 @@ pub fn clear_linear(mut c: Compiler, li: u64) { c.linear_set = set_put(c.linear_
 pub fn mark_aliased(mut c: Compiler, li: u64) { c.aliased_set = set_put(c.aliased_set, li, true) }
 pub fn clear_aliased(mut c: Compiler, li: u64) { c.aliased_set = set_put(c.aliased_set, li, false) }
 
+// A function that takes a list or text as `mut` can keep it, so its caller must not free it
+pub fn mark_lent(mut c: Compiler, p: PlaceRef) {
+    if p.addr_kind != 0u8 || !ty_is_buf(p.ty) { return }
+    let li: i64 = find_local_by_slot(mut c, p.reg)
+    if li >= 0i64 { mark_aliased(mut c, li.to_u64()) }
+}
+
 // Remembers whether a local holds a view of a fixed array in this function's own frame
 pub fn set_stack_view(mut c: Compiler, li: u64, on: bool) { c.stack_view_set = set_put(c.stack_view_set, li, on) }
 
@@ -2115,6 +2122,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
     let arg_tys: Vec<u32> = Vec.new()
     let pi: u64 = 0u64
     if has_self && fi.param_count > 0u32 {
+        mark_lent(mut c, self_p)
         let p0: ParamInfo = c.params[fi.param_start.to_u64()]
         if p0.is_mut {
             arg_regs.push(self_p.reg)
@@ -2143,6 +2151,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
         if is_m_arg || param.is_mut {
             let p: PlaceRef = emit_place_ptr(mut c)
             check_val(mut c, Val { reg: p.reg, ty: p.ty, elem: p.elem }, param.ty, param.elem, atok)
+            mark_lent(mut c, p)
             arg_regs.push(p.reg)
             arg_is_ptr.push(p.addr_kind + 1u8)
             arg_tys.push(param.ty)
@@ -2617,6 +2626,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
     let arg_elems: Vec<u32> = Vec.new()
     let pi: u64 = 0u64
     if has_self {
+        mark_lent(mut c, self_p)
         let is_sp_mut: bool = tps.len() > 0u64 && tps[0u64].is_mut
         if is_sp_mut || is_array_ty(self_p.ty) {
             arg_regs.push(self_p.reg); arg_is_ptr.push(self_p.addr_kind + 1u8); arg_tys.push(self_p.ty); arg_elems.push(self_p.elem)
@@ -2635,6 +2645,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
         if is_m_arg || is_m_p {
             let p: PlaceRef = emit_place_ptr(mut c)
             if pi < tps.len() { unify_type_pattern(mut c, tmpl.tparam_start, tmpl.tparam_count, tps[pi].ty_pos, p.ty, p.elem, mut inf) }
+            mark_lent(mut c, p)
             arg_regs.push(p.reg); arg_is_ptr.push(p.addr_kind + 1u8); arg_tys.push(p.ty); arg_elems.push(p.elem)
         } else if is_fn_ty(exp_ts.ty) && peek_kind(mut c) == TK_LBRACE {
             let cv: Val = emit_closure_expr(mut c, exp_ts.ty)
