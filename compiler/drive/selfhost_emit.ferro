@@ -3843,6 +3843,10 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         emit_v_eq(mut c, lp_r.to_u64(), "getelementptr inbounds %Buf, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", i32 0, i32 1\n")
         c.fn_body.push("  store i64 "); c.fn_body.push_u64(vals.len())
         c.fn_body.push(", ptr %v"); c.fn_body.push_u64(lp_r.to_u64()); c.fn_body.push(", align 8\n")
+        let up_r: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, up_r.to_u64(), "getelementptr inbounds i8, ptr %v"); c.fn_body.push_u64(data_p.to_u64()); c.fn_body.push(", i64 -8\n")
+        c.fn_body.push("  store i64 "); c.fn_body.push_u64(vals.len())
+        c.fn_body.push(", ptr %v"); c.fn_body.push_u64(up_r.to_u64()); c.fn_body.push(", align 8\n")
         let lr: u32 = fresh_reg(mut c)
         emit_v_eq(mut c, lr.to_u64(), "load %Buf, ptr %loc_"); c.fn_body.push_u64(vslot.to_u64()); c.fn_body.push(", align 8\n")
         return Val { reg: lr, ty: TY_VEC, elem: el_ty }

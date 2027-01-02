@@ -12,7 +12,25 @@ Ferro cannot open an encrypted connection yet. `pkg/http` refuses `https://` add
 
 A list or a `str` keeps its memory until the program ends, even after the function that made it returns. `provide { Arena }` does not change this. A short program does not notice, but a server that runs for days keeps growing.
 
-To keep memory use flat, make one list before a loop, and empty it with `clear()` instead of making a new one each time.
+To keep memory use flat, make one list before a loop, and empty it with `clear()` instead of making a new one each time. Do this only for a list that you do not keep anywhere else. The next point says why.
+
+## Two names can share one list
+
+`let b = a` does not copy a list or a `str`. Both names use the same items. The same happens when you put a list in a struct, an option or another list, or give it to a function.
+
+- `push` is safe. Each name sees only what it added itself.
+- `a[0] = 7u64` also changes `b[0]`.
+- `pop()` or `clear()` and then `push` can also change the items of `b`.
+
+So this gives the last line three times, not three lines:
+
+```text
+line.clear()
+line.push_u64(i)
+lines.push(line)
+```
+
+Write `lines.push(line.clone())`. `clone()` gives a list of its own.
 
 ## It does not check an index
 
