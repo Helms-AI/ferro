@@ -501,7 +501,34 @@ priv fn mp_read_ffi_archive_list(mut p: MParser) -> Vec<FfiArchive> {
     out
 }
 
-priv fn mp_read_ffi_archives(mut p: MParser) -> Vec<FfiArchive> {
+priv fn mp_read_ffi_link(mut p: MParser, os: str, mut links: Vec<FfiLink>) {
+    let t: MTok = mp_peek(p)
+    if t.kind != MTK_IDENT || !(mp_tok_text(p, t) == "Link") { mp_fail(mut p, "expected Link { .. } for '${os}' in Ffi"); return }
+    let _ = mp_bump(mut p)
+    if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Link"); return }
+    let seen_fw: bool = false
+    let seen_libs: bool = false
+    while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
+        let k: str = mp_tok_text(p, mp_bump(mut p))
+        let fw: bool = k == "frameworks"
+        if !fw && !(k == "libs") { mp_fail(mut p, "unsupported field '${k}' in Link; use frameworks or libs"); return }
+        if fw && !(os == "macos") { mp_fail(mut p, "only macos can declare frameworks, not '${os}'"); return }
+        if (fw && seen_fw) || (!fw && seen_libs) { mp_fail(mut p, "duplicate field '${k}' in Link"); return }
+        if fw { seen_fw = true } else { seen_libs = true }
+        if !mp_eat(mut p, MTK_COLON) { mp_fail(mut p, "expected ':' after '${k}' in Link"); return }
+        let names: Vec<str> = mp_read_str_list(mut p, k)
+        let i: u64 = 0u64
+        while i < names.len() {
+            if !pkg_link_name_ok(names[i]) { mp_fail(mut p, "invalid name '${names[i]}' in Link ${k}; give a plain library or framework name"); return }
+            links.push(FfiLink { os: os, is_framework: fw, name: names[i] })
+            i = i + 1u64
+        }
+        let _ = mp_eat(mut p, MTK_COMMA)
+    }
+    if !mp_eat(mut p, MTK_RBRACE) { mp_fail(mut p, "expected '}' in Link") }
+}
+
+priv fn mp_read_ffi(mut p: MParser, mut links: Vec<FfiLink>) -> Vec<FfiArchive> {
     let out: Vec<FfiArchive> = Vec.new<FfiArchive>()
     let t: MTok = mp_peek(p)
     if t.kind != MTK_IDENT || !(mp_tok_text(p, t) == "Ffi") {
@@ -511,6 +538,7 @@ priv fn mp_read_ffi_archives(mut p: MParser) -> Vec<FfiArchive> {
     let _ = mp_bump(mut p)
     if !mp_eat(mut p, MTK_LBRACE) { mp_fail(mut p, "expected '{' after Ffi"); return out }
     let seen_archives: bool = false
+    let seen_os: Vec<str> = Vec.new<str>()
     while mp_peek(p).kind != MTK_RBRACE && mp_peek(p).kind != MTK_EOF && p.err.len() == 0u64 {
         let kt: MTok = mp_peek(p)
         if kt.kind != MTK_IDENT { mp_fail(mut p, "expected field name in Ffi"); return out }
@@ -522,10 +550,12 @@ priv fn mp_read_ffi_archives(mut p: MParser) -> Vec<FfiArchive> {
             let parsed: Vec<FfiArchive> = mp_read_ffi_archive_list(mut p)
             let i: u64 = 0u64
             while i < parsed.len() { out.push(parsed[i]); i = i + 1u64 }
-        } else if fk == "libs" || fk == "link" || fk == "headers" || fk == "flags" {
-            mp_skip_val(mut p)
+        } else if pkg_link_os_ok(fk) {
+            if p_vec_contains(seen_os, fk) { mp_fail(mut p, "duplicate field '${fk}' in Ffi"); return out }
+            seen_os.push(fk)
+            mp_read_ffi_link(mut p, fk, mut links)
         } else {
-            mp_fail(mut p, "unknown field '${fk}' in Ffi")
+            mp_fail(mut p, "unsupported field '${fk}' in Ffi; declare native code per target, such as macos: Link { frameworks: [..], libs: [..] }")
             return out
         }
         let _ = mp_eat(mut p, MTK_COMMA)
@@ -564,7 +594,7 @@ pub fn parse_package_manifest(src: str) -> ParsePkgResult {
         else if k == "ffi" {
             if m.has_ffi { mp_fail(mut p, "duplicate field 'ffi' in Package"); break }
             m.has_ffi = true
-            m.ffi_archives = mp_read_ffi_archives(mut p)
+            m.ffi_archives = mp_read_ffi(mut p, mut m.ffi_links)
         }
         else if k == "trust" || k == "batches" || k == "unloaded" || k == "toolchain" || k == "windows" {
             mp_skip_val(mut p)
@@ -902,6 +932,29 @@ pub fn render_grant(g: Grant) -> str {
 }
 
 // ── Manifest editors (deterministic structured rewriting) ────────────────────────────────────
+priv fn push_ffi_links(mut out: str, links: Vec<FfiLink>) {
+    let done: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < links.len() {
+        let os: str = links[i].os
+        i = i + 1u64
+        if p_vec_contains(done, os) { continue }
+        done.push(os)
+        let fw: Vec<str> = Vec.new<str>()
+        let libs: Vec<str> = Vec.new<str>()
+        let j: u64 = 0u64
+        while j < links.len() {
+            if links[j].os == os { if links[j].is_framework { fw.push(links[j].name) } else { libs.push(links[j].name) } }
+            j = j + 1u64
+        }
+        out.push("        ${os}: Link { ")
+        if fw.len() > 0u64 { out.push("frameworks: "); push_quoted_list(mut out, fw) }
+        if fw.len() > 0u64 && libs.len() > 0u64 { out.push(", ") }
+        if libs.len() > 0u64 { out.push("libs: "); push_quoted_list(mut out, libs) }
+        out.push(" }\n")
+    }
+}
+
 pub fn render_package_manifest(m: PackageManifest) -> str {
     let out: str = "Package {\n    name: "
     out.push(lock_quote(m.name))
@@ -923,8 +976,12 @@ pub fn render_package_manifest(m: PackageManifest) -> str {
         while i < m.test_deps.len() { out.push("        "); out.push(render_dep(m.test_deps[i])); out.push("\n"); i = i + 1u64 }
         out.push("    ]\n")
     }
+    if m.has_ffi {
+        out.push("    ffi: Ffi {\n")
+        push_ffi_links(mut out, m.ffi_links)
+    }
     if m.ffi_archives.len() > 0u64 {
-        out.push("    ffi: Ffi {\n        archives: [\n")
+        out.push("        archives: [\n")
         let ai: u64 = 0u64
         while ai < m.ffi_archives.len() {
             let a: FfiArchive = m.ffi_archives[ai]
@@ -934,8 +991,9 @@ pub fn render_package_manifest(m: PackageManifest) -> str {
             out.push(" }\n")
             ai = ai + 1u64
         }
-        out.push("        ]\n    }\n")
+        out.push("        ]\n")
     }
+    if m.has_ffi { out.push("    }\n") }
     if m.grants.len() > 0u64 {
         out.push("    grants: [\n")
         let i: u64 = 0u64
