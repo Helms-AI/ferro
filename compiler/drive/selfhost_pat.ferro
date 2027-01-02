@@ -140,7 +140,10 @@ pub fn emit_enum_ctor(mut c: Compiler, enum_idx: u32, var_i: u64) -> Val {
                 let sv_ee: u32 = c.exp_elem
                 c.exp_ty = fld.ty
                 c.exp_elem = fld.elem
-                let fv: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), fld.ty)
+                let ptok: LexTok = peek_tok(mut c)
+                let fv0: Val = emit_expr(mut c, 0u8)
+                check_val(mut c, fv0, fld.ty, fld.elem, ptok)
+                let fv: Val = emit_coerce(mut c, fv0, fld.ty)
                 c.exp_ty = sv_et
                 c.exp_elem = sv_ee
                 let fp: u32 = fresh_reg(mut c)
@@ -923,6 +926,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
         if fti.ret_ty == TY_VOID {
             c.fn_body.push("  ret void\n")
         } else if last_v.ty != TY_VOID {
+            check_val(mut c, last_v, fti.ret_ty, fti.ret_elem, clo_tok)
             let cv: Val = emit_coerce(mut c, last_v, fti.ret_ty)
             c.fn_body.push("  ret "); c.fn_body.push(rts)
             c.fn_body.push(" %v"); c.fn_body.push_u64(cv.reg.to_u64()); c.fn_body.push("\n")

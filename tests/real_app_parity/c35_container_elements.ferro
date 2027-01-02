@@ -1,0 +1,106 @@
+// A container must use the size of its real element type, wherever it is made and wherever it goes.
+namespace c35;
+
+priv fn c35_types() -> str { "pub struct Q { pub a: u64, pub b: u64, pub c: u64 }\nfn q(i: u64) -> Q { Q { a: i, b: i + 1u64, c: i + 2u64 } }\nfn sum(v: Vec<Q>) -> u64 { let s: u64 = 0u64\n for i in 0..v.len() { s = s + v[i].c }\n s }\nfn fill(mut v: Vec<Q>) { for i in 0..16u64 { v.push(q(i)) } }\n" }
+
+// Builds and runs a program, and gives its exit code. Guard Malloc (macOS) stops a program that leaves its memory.
+priv fn c35_run(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\n${c35_types()}${body}\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && if '${bin}' build p.ferro -o p > log 2>&1; then DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib ./p > out 2>&1; echo exit $?; else cat log; fi; rm -f p.ferro p log out; rmdir '${dir}'")
+    out.trim()
+}
+
+test "capacity_uses_the_declared_type" {
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = Vec.with_capacity(16u64)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = Vec.with_capacity<Q>(16u64)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub v: Vec<Q> }\npub fn main() -> u8 { let h: H = H { v: Vec.with_capacity(16u64) }\n fill(mut h.v)\n if sum(h.v) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub n: u64, pub v: Vec<Q> = Vec.with_capacity(16u64) }\npub fn main() -> u8 { let h: H = H { n: 1u64 }\n fill(mut h.v)\n if sum(h.v) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn f(v: Vec<Q> = Vec.with_capacity(16u64)) -> Vec<Q> { v }\npub fn main() -> u8 { let t: Vec<Q> = f()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn take(v: Vec<Q>) -> Vec<Q> { let t: Vec<Q> = v\n fill(mut t)\n t }\npub fn main() -> u8 { let t: Vec<Q> = take(Vec.with_capacity(16u64))\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub n: u64 }\nimpl H { pub fn go(self, v: Vec<Q>) -> Vec<Q> { v } }\npub fn main() -> u8 { let h: H = H { n: 1u64 }\n let t: Vec<Q> = h.go(Vec.with_capacity(16u64))\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub n: u64 }\nimpl H { pub fn go(self, v: Vec<u8>) -> Vec<Q> { let t: Vec<Q> = Vec.with_capacity(16u64)\n fill(mut t)\n t } }\npub fn main() -> u8 { let h: H = H { n: 1u64 }\n let t: Vec<Q> = h.go(Vec.with_capacity(16u64))\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk() -> Vec<Q> { Vec.with_capacity(16u64) }\npub fn main() -> u8 { let t: Vec<Q> = mk()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk() -> Vec<Q> { return Vec.with_capacity(16u64) }\npub fn main() -> u8 { let t: Vec<Q> = mk()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub n: u64 }\nimpl H { pub fn mk(self) -> Vec<Q> { Vec.with_capacity(16u64) } }\npub fn main() -> u8 { let h: H = H { n: 1u64 }\n let t: Vec<Q> = h.mk()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk(b: bool) -> Vec<Q> { if b { Vec.with_capacity(16u64) } else { Vec.new() } }\npub fn main() -> u8 { let t: Vec<Q> = mk(true)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = Vec.new()\n t = Vec.with_capacity(16u64)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct H { pub v: Vec<Q> }\npub fn main() -> u8 { let h: H = H { v: Vec.new() }\n h.v = Vec.with_capacity(16u64)\n fill(mut h.v)\n if sum(h.v) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "capacity_inside_other_expressions" {
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = if 1u64 == 1u64 { Vec.with_capacity(16u64) } else { Vec.new() }\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = match 1u64 { 1u64 => Vec.with_capacity(16u64), _ => Vec.new() }\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub struct Bad {}\nfn f() -> Vec<Q> fails { Bad } { fail Bad {} }\npub fn main() -> u8 { let t: Vec<Q> = f() catch { _ => Vec.with_capacity(16u64) }\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let o: Option<Vec<Q>> = .Some(Vec.with_capacity(16u64))\n let t: Vec<Q> = o ?? Vec.new()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk() -> Option<Vec<Q>> { .Some(Vec.with_capacity(16u64)) }\npub fn main() -> u8 { let t: Vec<Q> = mk() ?? Vec.new()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk() -> Result<Vec<Q>, u64> { Result.Ok(Vec.with_capacity(16u64)) }\npub fn main() -> u8 { match mk() { .Ok(v) => { let t: Vec<Q> = v\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }, .Err(e) => 2u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let (t, n): (Vec<Q>, u64) = (Vec.with_capacity(16u64), 1u64)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk() -> (Vec<Q>, u64) { (Vec.with_capacity(16u64), 1u64) }\npub fn main() -> u8 { let (t, n) = mk()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub enum E { Has(Vec<Q>), No }\npub fn main() -> u8 { let e: E = E.Has(Vec.with_capacity(16u64))\n match e { E.Has(v) => { let t: Vec<Q> = v\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }, E.No => 2u8 } }") == "exit 0"
+    assert c35_run("fn run(f: u64 -> Vec<Q>) -> Vec<Q> { f(1u64) }\npub fn main() -> u8 { let t: Vec<Q> = run({ x => Vec.with_capacity(16u64) })\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = Vec.new()\n let old: Vec<Q> = std.mem.replace(mut t, Vec.with_capacity(16u64))\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let o: Vec<Vec<Q>> = Vec.with_capacity(2u64)\n o.push(Vec.with_capacity<Q>(16u64))\n let t: Vec<Q> = o[0u64]\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub service Mk { fn mk(n: u64) -> Vec<Q> }\npub layer MkL: Mk { fn mk(n: u64) -> Vec<Q> { Vec.with_capacity(n) } }\npub fn main() -> u8 { let t: Vec<Q> = provide { MkL } { Mk.mk(16u64) }\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "capacity_in_generic_functions" {
+    assert c35_run("fn mk<T>(n: u64) -> Vec<T> { Vec.with_capacity(n) }\npub fn main() -> u8 { let t: Vec<Q> = mk<Q>(16u64)\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn two<T>(x: T, v: Vec<T>) -> Vec<T> { v }\npub fn main() -> u8 { let t: Vec<Q> = two(q(1u64), Vec.with_capacity(16u64))\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn mk<T>(x: T, n: u64) -> Vec<T> { let v: Vec<T> = Vec.with_capacity(n)\n for i in 0..n { v.push(x) }\n v }\npub fn main() -> u8 { let t: Vec<Q> = mk(q(1u64), 16u64)\n if t[15u64].c == 3u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "other_ways_to_make_a_container" {
+    assert c35_run("pub fn main() -> u8 { let a: Vec<Q> = Vec.new()\n fill(mut a)\n let t: Vec<Q> = a.clone()\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = []\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = Vec.new_linear()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = [q(1u64), q(2u64)]\n if t[1u64].c == 4u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let t: Vec<u8> = [1, 2, 3]\n if t[2u64] == 3u8 && t[1u64] == 2u8 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let s: [Q] = std.slice.new(16u64, q(1u64))\n if s[15u64].c == 3u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let ch = std.sync.Channel.unbounded<Q>()\n for i in 0..16u64 { ch.send(q(i)) }\n let g: Q = ch.recv() catch { _ => q(0u64) }\n if g.c == 2u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let ch: std.sync.Channel<Q> = std.sync.Channel.unbounded()\n for i in 0..16u64 { ch.send(q(i)) }\n let g: Q = ch.recv() catch { _ => q(0u64) }\n if g.c == 2u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let ch: std.sync.Channel<Q> = std.sync.Channel.unbounded<Q>()\n for i in 0..16u64 { ch.send(q(i)) }\n ch.close()\n let t: Vec<Q> = std.sync.Channel.into_vec(ch)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub fn main() -> u8 { let b: Bytes = Bytes.with_capacity(16u64)\n for i in 0..16u64 { b.push_byte(1u8) }\n if b.len() == 16u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("pub enum K { A, B }\nfn f(k: K, v: Vec<u64>) -> u64 { let n: u64 = 0u64\n if match k { .A => true, _ => false } { n = 5u64 }\n n = if match k { .A => true, _ => false } { n + 1u64 } else { 0u64 }\n let m: u64 = if v.len() == 0u64 && match k { .A => true, _ => false } { 1u64 } else { 0u64 }\n if match k { .A => true, _ => false } { n + m } else { 0u64 } }\npub fn main() -> u8 { if f(K.A, Vec.new()) == 7u64 { 0u8 } else { 1u8 } }") == "exit 0"
+}
+
+test "result_and_tuple_types_keep_their_elements_apart" {
+    assert c35_run("fn a() -> Result<Vec<u8>, u64> { let v: Vec<u8> = Vec.new()\n v.push(1u8)\n .Ok(v) }\nfn b() -> Result<Vec<Q>, u64> { let v: Vec<Q> = Vec.new()\n fill(mut v)\n .Ok(v) }\npub fn main() -> u8 { let n: u64 = match a() { .Ok(v) => v.len(), .Err(e) => 0u64 }\n match b() { .Ok(v) => if v[15u64].c == 17u64 { 0u8 } else { 1u8 }, .Err(e) => 2u8 } }") == "exit 0"
+    assert c35_run("fn a() -> (Vec<u8>, u64) { let v: Vec<u8> = Vec.new()\n v.push(1u8)\n (v, 1u64) }\nfn b() -> (Vec<Q>, u64) { let v: Vec<Q> = Vec.new()\n fill(mut v)\n (v, 1u64) }\npub fn main() -> u8 { let (x, n) = a()\n let (v, m) = b()\n if v[15u64].c == 17u64 { 0u8 } else { 1u8 } }") == "exit 0"
+    assert c35_run("fn a() -> Option<Vec<u8>> { let v: Vec<u8> = Vec.new()\n .Some(v) }\nfn b() -> Option<Vec<Q>> { let v: Vec<Q> = Vec.new()\n fill(mut v)\n .Some(v) }\npub fn main() -> u8 { let n: u64 = match a() { .Some(v) => v.len(), .None => 0u64 }\n match b() { .Some(v) => if v[15u64].c == 17u64 { 0u8 } else { 1u8 }, .None => 2u8 } }") == "exit 0"
+}
+
+test "an_unknown_element_type_is_an_error" {
+    assert c35_run("pub fn main() -> u8 { let t = Vec.with_capacity(16u64)\n t.push(q(1u64))\n 0u8 }").contains("element type is not known here")
+    assert c35_run("pub fn main() -> u8 { let t = Vec.with_capacity(16u64)\n t.push(5u32)\n if t[0u64] == 5u32 { 0u8 } else { 1u8 } }").contains("element type is not known here")
+    assert c35_run("pub fn main() -> u8 { let o: Vec<Vec<Q>> = Vec.with_capacity(2u64)\n o.push(Vec.with_capacity(16u64))\n let t: Vec<Q> = o[0u64].clone()\n fill(mut t)\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }").contains("element type is not known here")
+    assert c35_run("pub fn main() -> u8 { let o: Vec<Vec<Q>> = Vec.new()\n let a: Vec<Q> = Vec.new()\n fill(mut a)\n o.push(a)\n let t: Vec<Q> = o[0u64].clone()\n if sum(t) == 152u64 { 0u8 } else { 1u8 } }").contains("element type is not known here")
+    assert c35_run("pub fn main() -> u8 { let o: Vec<Vec<Q>> = Vec.new()\n o.push(Vec.new())\n o[0u64].push(q(1u64))\n let t: Vec<Q> = o[0u64]\n if t[0u64].c == 3u64 { 0u8 } else { 1u8 } }").contains("element type is not known here")
+    assert c35_run("pub fn main() -> u8 { let o: Vec<Vec<Q>> = Vec.new()\n let a: Vec<Q> = Vec.new()\n fill(mut a)\n o.push(a)\n if o[0u64][15u64].c == 17u64 { 0u8 } else { 1u8 } }").contains("element type is not known here")
+}
+
+test "a_container_of_another_type_is_an_error" {
+    assert c35_run("pub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n let t: Vec<Q> = a\n sum(t).to_u8() }").contains("element type mismatch")
+    assert c35_run("pub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n sum(a).to_u8() }").contains("element type mismatch")
+    assert c35_run("fn f() -> Vec<Q> { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n a }\npub fn main() -> u8 { sum(f()).to_u8() }").contains("element type mismatch")
+    assert c35_run("pub struct H { pub v: Vec<Q> }\npub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n let h: H = H { v: a }\n sum(h.v).to_u8() }").contains("element type mismatch")
+    assert c35_run("pub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n let t: Vec<Q> = Vec.new()\n t = a\n sum(t).to_u8() }").contains("element type mismatch")
+    assert c35_run("fn s(v: [Q]) -> u64 { v[0u64].c }\npub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(1u64)\n s(a.view_of()).to_u8() }").contains("element type mismatch")
+    assert c35_run("pub fn main() -> u8 { let a: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()\n let b: std.sync.Channel<Q> = a\n 0u8 }").contains("element type mismatch")
+    assert c35_run("pub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n let o: Option<Vec<Q>> = .Some(a)\n 0u8 }").contains("element type mismatch")
+    assert c35_run("fn two<T>(x: T, v: Vec<T>) -> Vec<T> { v }\npub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n let t: Vec<Q> = two(q(1u64), a)\n 0u8 }").contains("element type mismatch")
+    assert c35_run("pub struct H { pub v: Vec<Q> = Vec.new<u64>() }\npub fn main() -> u8 { let h: H = H { }\n 0u8 }").contains("element type mismatch")
+    assert c35_run("pub enum E { Has(Vec<Q>), No }\npub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n let e: E = E.Has(a)\n 0u8 }").contains("element type mismatch")
+}
+
+test "a_value_of_another_type_is_an_error" {
+    assert c35_run("pub fn main() -> u8 { let a: Vec<u64> = Vec.new()\n a.push(q(1u64))\n 0u8 }").contains("type mismatch")
+    assert c35_run("pub fn main() -> u8 { let t = Vec.new()\n t.push(q(1u64))\n if t[0u64].c == 3u64 { 0u8 } else { 1u8 } }").contains("type mismatch")
+    assert c35_run("pub fn main() -> u8 { let t = Vec.new()\n t.push(\"abc\")\n if t[0u64] == \"abc\" { 0u8 } else { 1u8 } }").contains("type mismatch")
+    assert c35_run("pub fn main() -> u8 { let ch = std.sync.Channel.unbounded()\n ch.send(q(5u64))\n let g: Q = ch.recv() catch { _ => q(0u64) }\n if g.c == 7u64 { 0u8 } else { 1u8 } }").contains("type mismatch")
+    assert c35_run("pub fn main() -> u8 { let t: Vec<Q> = [1u64, 2u64]\n 0u8 }").contains("type mismatch")
+    assert c35_run("fn mk() -> (Vec<Q>, u64) { let a: Vec<u64> = Vec.new()\n (a, 1u64) }\npub fn main() -> u8 { let (t, n) = mk()\n 0u8 }").contains("type mismatch")
+    assert c35_run("fn b() -> Option<Vec<Q>> { let v: Vec<u8> = Vec.new()\n let o: Option<Vec<u8>> = .Some(v)\n o }\npub fn main() -> u8 { 0u8 }").contains("type mismatch")
+}

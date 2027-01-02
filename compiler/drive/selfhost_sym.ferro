@@ -969,7 +969,7 @@ pub fn intern_result_ty(mut c: Compiler, ok_ty: u32, ok_elem: u32, err_ty: u32, 
     let i: u64 = 0u64
     while i < c.results.len() {
         let r: ResultInfo = c.results[i]
-        if r.ok_ty == ok_ty && r.err_ty == err_ty { return TY_RESULT_BASE + i.to_u32() }
+        if r.ok_ty == ok_ty && r.err_ty == err_ty && r.ok_elem == ok_elem && r.err_elem == err_elem { return TY_RESULT_BASE + i.to_u32() }
         i = i + 1u64
     }
     let idx: u32 = c.results.len().to_u32()
@@ -988,7 +988,7 @@ pub fn intern_tuple_ty(mut c: Compiler, start: u32, count: u32) -> u32 {
             while j < count.to_u64() {
                 let a: TypeSpec = c.tuple_elems[t.start.to_u64() + j]
                 let b: TypeSpec = c.tuple_elems[start.to_u64() + j]
-                if a.ty != b.ty { same = false; break }
+                if a.ty != b.ty || a.elem != b.elem { same = false; break }
                 j = j + 1u64
             }
             if same { return TY_TUPLE_BASE + i.to_u32() }
