@@ -582,8 +582,9 @@ pub fn emit_str_tok(mut c: Compiler, tok: LexTok) -> Val {
                 c.fn_body.push_u64(ev.reg.to_u64())
                 c.fn_body.push(")\n")
             } else {
-                let v64: Val = emit_coerce(mut c, ev, TY_U64)
-                c.fn_body.push("  call void @sh_str_push_u64(ptr %loc_")
+                let signed: bool = is_signed_ty(ev.ty)
+                let v64: Val = emit_coerce(mut c, ev, if signed { TY_I64 } else { TY_U64 })
+                c.fn_body.push(if signed { "  call void @sh_str_push_i64(ptr %loc_" } else { "  call void @sh_str_push_u64(ptr %loc_" })
                 c.fn_body.push_u64(slot.to_u64())
                 c.fn_body.push(", i64 %v")
                 c.fn_body.push_u64(v64.reg.to_u64())
@@ -629,8 +630,9 @@ pub fn emit_str_tok(mut c: Compiler, tok: LexTok) -> Val {
                 c.fn_body.push_u64(ev.reg.to_u64())
                 c.fn_body.push(")\n")
             } else {
-                let v64: Val = emit_coerce(mut c, ev, TY_U64)
-                c.fn_body.push("  call void @sh_str_push_u64(ptr %loc_")
+                let signed: bool = is_signed_ty(ev.ty)
+                let v64: Val = emit_coerce(mut c, ev, if signed { TY_I64 } else { TY_U64 })
+                c.fn_body.push(if signed { "  call void @sh_str_push_i64(ptr %loc_" } else { "  call void @sh_str_push_u64(ptr %loc_" })
                 c.fn_body.push_u64(slot.to_u64())
                 c.fn_body.push(", i64 %v")
                 c.fn_body.push_u64(v64.reg.to_u64())
@@ -2801,8 +2803,9 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "push_u64") {
-        let nv: Val = emit_coerce(mut c, args[0u64], TY_U64)
-        c.fn_body.push("  call void @sh_str_push_u64(ptr "); push_place_name(mut c.fn_body, p)
+        let signed: bool = is_signed_ty(args[0u64].ty)
+        let nv: Val = emit_coerce(mut c, args[0u64], if signed { TY_I64 } else { TY_U64 })
+        c.fn_body.push(if signed { "  call void @sh_str_push_i64(ptr " } else { "  call void @sh_str_push_u64(ptr " }); push_place_name(mut c.fn_body, p)
         c.fn_body.push(", i64 %v"); c.fn_body.push_u64(nv.reg.to_u64()); c.fn_body.push(")\n")
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }

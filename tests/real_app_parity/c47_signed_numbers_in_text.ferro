@@ -1,0 +1,52 @@
+// A negative number in text has its minus sign.
+namespace c47;
+
+struct C47P { a: i64, b: i32 }
+enum C47E { N { v: i16 } }
+
+test "the_limits_of_each_signed_type" {
+    let a: i8 = -128i8
+    let b: i8 = 127i8
+    assert "${a} ${b}" == "-128 127"
+    let c: i16 = -32768i16
+    let d: i16 = 32767i16
+    assert "${c} ${d}" == "-32768 32767"
+    let e: i32 = -2147483648i32
+    let f: i32 = 2147483647i32
+    assert "${e} ${f}" == "-2147483648 2147483647"
+    let g: i64 = 0i64 - 9223372036854775807i64 - 1i64
+    let h: i64 = 9223372036854775807i64
+    assert "${g} ${h}" == "-9223372036854775808 9223372036854775807"
+    assert "$a $g" == "-128 -9223372036854775808"
+}
+
+test "zero_has_no_sign" {
+    let a: i8 = 0i8
+    let b: i16 = 0i16
+    let c: i32 = 0i32
+    let d: i64 = 0i64
+    assert "${a} ${b} ${c} ${d}" == "0 0 0 0"
+}
+
+test "push_u64_keeps_the_sign_of_a_signed_number" {
+    let s: str = ""
+    s.push_u64(-3i32)
+    s.push(" ")
+    s.push_u64(0i64 - 9223372036854775807i64 - 1i64)
+    s.push(" ")
+    s.push_u64(18446744073709551615u64)
+    assert s == "-3 -9223372036854775808 18446744073709551615"
+}
+
+test "a_number_from_a_struct_a_list_an_option_or_an_enum" {
+    let p: C47P = C47P { a: -7i64, b: -8i32 }
+    let v: Vec<i64> = [-9i64, 10i64]
+    let o: Option<i64> = .Some(-11i64)
+    let e: C47E = C47E.N { v: -12i16 }
+    let n: i16 = match e { C47E.N { v } => v }
+    assert "${p.a} ${p.b} ${v[0]} ${v[1]} ${o ?? 0i64} ${n}" == "-7 -8 -9 10 -11 -12"
+}
+
+test "other_values_stay_the_same" {
+    assert "${18446744073709551615u64} ${255u8} ${true} ${1.5} ${-1.5}" == "18446744073709551615 255 1 1.500000 -1.500000"
+}
