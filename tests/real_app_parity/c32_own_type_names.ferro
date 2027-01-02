@@ -3,7 +3,7 @@ namespace c32;
 
 // The language types cannot be declared. For the others, the program's own type is used.
 priv fn language_types() -> Vec<str> { c32_words("u64 i64 u32 i32 u16 i16 u8 i8 bool f64 str Bytes Ptr Vec Option Result") }
-priv fn library_types() -> Vec<str> { c32_words("Ordering Atomic Shared Channel Task CancelToken Box Fd Poller IoError IoKind PollEvent Token TcpConnectStart TimerHeap SocketAddr Interest") }
+priv fn library_types() -> Vec<str> { c32_words("Ordering Atomic Shared Channel Task CancelToken Box Fd Poller IoError IoKind PollEvent Token TcpConnectStart TimerHeap SocketAddr Interest NoError") }
 
 priv fn c32_words(s: str) -> Vec<str> {
     let out: Vec<str> = Vec.new()

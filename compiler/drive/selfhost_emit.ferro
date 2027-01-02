@@ -2373,7 +2373,9 @@ pub fn resolve_tmpl_ty_with(mut c: Compiler, tmpl: FnInfo, ty_pos: u64, inf: Vec
     }
     c.cur_ns_s = tmpl.ns_s; c.cur_ns_e = tmpl.ns_e
     c.pos = ty_pos
+    c.open_tp_start = tmpl.tparam_start; c.open_tp_count = tmpl.tparam_count
     let res: TypeSpec = parse_type_spec(mut c)
+    c.open_tp_count = 0u32
     c.pos = sv_p
     c.cur_ns_s = sv_ns_s; c.cur_ns_e = sv_ns_e
     restore_cur_targs(mut c, sv_ta)

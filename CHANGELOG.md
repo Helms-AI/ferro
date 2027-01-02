@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking:** `std.crypto.sha256_into` now returns real SHA-256, so its output changes too. The output must be a `[u8; 32]`.
 - **Breaking:** `derive_key` in `pkg/crypto` is now the standard BLAKE3 derive-key mode, so the keys it returns change.
 - **Breaking:** a fetched package can no longer load a path outside its own folder, or a bundled package that `package.lock` does not list.
+- **Breaking:** an unknown type name is now an error. Before, the compiler read it as `u64`, so a misspelled type could give wrong values without an error.
 - **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
 - Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
 - The Linux downloads are static programs, so they run on any Linux distribution. `ferro build` still needs `clang` to link programs.

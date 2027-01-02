@@ -815,7 +815,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let sv_rel: u32 = c.cur_ret_elem
     let sv_term: bool = c.terminated
     let sv_bdepth: u32 = c.block_depth
-    let sv_defers: Vec<DeferEntry> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
+    let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
 
     c.fn_allocas.clear()
@@ -1536,7 +1536,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let sv_rel: u32 = c.cur_ret_elem
     let sv_term: bool = c.terminated
     let sv_bdepth: u32 = c.block_depth
-    let sv_defers: Vec<DeferEntry> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
+    let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
 
     c.fn_allocas.clear()
@@ -1719,7 +1719,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         let sv_rel: u32 = c.cur_ret_elem
         let sv_term: bool = c.terminated
         let sv_bdepth: u32 = c.block_depth
-        let sv_defers: Vec<DeferEntry> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
+        let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
 
         c.fn_allocas.clear()
@@ -2124,7 +2124,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let sv_reg: u32 = c.next_reg; let sv_lbl: u32 = c.next_lbl
     let sv_rty: u32 = c.cur_ret_ty; let sv_rel: u32 = c.cur_ret_elem
     let sv_term: bool = c.terminated; let sv_bdepth: u32 = c.block_depth
-    let sv_defers: Vec<DeferEntry> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
+    let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
 
     c.fn_allocas.clear(); c.fn_body.clear()
