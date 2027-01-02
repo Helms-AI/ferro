@@ -5508,10 +5508,6 @@ pub fn compile_sources_to_ll_caps(src: str, sfiles: Vec<SourceFile>, cap_scopes:
     out
 }
 
-pub fn compile_sources_to_ll(src: str, sfiles: Vec<SourceFile>, test_mode: bool, filter: str, target_id: u8, json_mode: bool) -> str {
-    compile_sources_to_ll_caps(src, sfiles, Vec.new(), test_mode, filter, target_id, json_mode)
-}
-
 pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str) -> u8 {
     let t0: u64 = std.perf.now_ns()
     let src: str = ""
@@ -5537,7 +5533,7 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
     }
     let link_flags: Vec<str> = Vec.new()
     if plugger_path.len() > 0u64 {
-        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
+        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut cap_scopes, mut plan, mut link_flags) { return 1u8 }
     }
     let c: Compiler = compiler_new_mapped(src, sfiles)
     c.pkg_caps = cap_scopes
@@ -5563,7 +5559,7 @@ pub fn cmd_check(target: str, json_mode: bool, target_id: u8, plugger_path: str)
     0u8
 }
 
-fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<PkgCapScope>, plan: LinkPlan, files: u64, target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8, t0: u64) -> u8 {
+fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, mut plan: LinkPlan, files: u64, target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str, emit_mode: u8, t0: u64) -> u8 {
     if files == 0u64 {
         if json_mode {
             let em: str = "{\"schema_version\":1,\"ok\":false,\"diagnostics\":[{\"file\":\""
@@ -5586,10 +5582,14 @@ fn cmd_build_loaded(mut src: str, mut sfiles: Vec<SourceFile>, cap_scopes: Vec<P
         std.sys.Stdio.write_err("ferro build: --emit exe requires matching host target (cross target ${tri} supports --emit obj or --emit staticlib)\n")
         return 1u8
     }
-    let link_flags: Vec<str> = link_plan_flags(plan, target_id)
+    let plugger_flags: Vec<str> = Vec.new()
     if plugger_path.len() > 0u64 {
-        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut link_flags) { return 1u8 }
+        if !load_plugger_binding(plugger_path, target_id, mut src, mut sfiles, mut cap_scopes, mut plan, mut plugger_flags) { return 1u8 }
     }
+    // After the providers are loaded, so that their declared link inputs are included.
+    let link_flags: Vec<str> = link_plan_flags(plan, target_id)
+    let pfi: u64 = 0u64
+    while pfi < plugger_flags.len() { link_flags.push(plugger_flags[pfi]); pfi = pfi + 1u64 }
     let ll: str = compile_sources_to_ll_caps(src, sfiles, cap_scopes, test_mode, filter, target_id, json_mode)
     if ll.len() == 0u64 {
         return 1u8
@@ -5662,7 +5662,7 @@ pub fn cmd_build_ex(target: str, out_path: str, emit_ll_path: str, test_mode: bo
         std.sys.Stdio.write_err("ferro build: ${pkg_err}\n")
         return 1u8
     }
-    cmd_build_loaded(mut src, mut sfiles, cap_scopes, plan, files, target, out_path, emit_ll_path, test_mode, filter, target_id, json_mode, plugger_path, emit_mode, t0)
+    cmd_build_loaded(mut src, mut sfiles, mut cap_scopes, mut plan, files, target, out_path, emit_ll_path, test_mode, filter, target_id, json_mode, plugger_path, emit_mode, t0)
 }
 
 pub fn cmd_build(target: str, out_path: str, emit_ll_path: str, test_mode: bool, filter: str, target_id: u8, json_mode: bool, plugger_path: str) -> u8 {
@@ -5712,7 +5712,7 @@ pub fn cmd_test_scoped(target: str, filter: str, json_mode: bool, pkg_scope: str
         sfi = sfi + 1u64
     }
     let bin: str = "/tmp/ferro_sh_test_${t0}"
-    let rc_b: u8 = cmd_build_loaded(mut src, mut sfiles, cap_scopes, plan, files, target, bin, "", true, filter, detect_host_target(), json_mode, "", 0u8, t0)
+    let rc_b: u8 = cmd_build_loaded(mut src, mut sfiles, mut cap_scopes, mut plan, files, target, bin, "", true, filter, detect_host_target(), json_mode, "", 0u8, t0)
     if rc_b != 0u8 { return rc_b }
     let rc: i32 = std.sys.Process.exec_sh("'${bin}'")
     let _ = std.sys.Fs.remove(bin)

@@ -121,8 +121,21 @@ pub fn json_skip_val(txt: str, p0: u64) -> u64 {
     p
 }
 
+// The app chose this provider, so the provider's own sources and path packages are not limited here,
+// even by a `caps` field. Packages that the provider fetches keep the limits of its `package.lock`.
 @noinline
-pub fn load_plugger_binding(lock_path: str, target_id: u8, mut src: str, mut sfiles: Vec<SourceFile>, mut link_flags: Vec<str>) -> bool {
+priv fn load_provider_source(path: str, mut src: str, mut sfiles: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, mut plan: LinkPlan, mut err: str) {
+    let scopes: Vec<PkgCapScope> = Vec.new()
+    let _ = load_blood_project_mapped_caps(mut src, mut sfiles, mut scopes, path, false, mut plan, mut err)
+    let i: u64 = 0u64
+    while i < scopes.len() {
+        if scopes[i].is_external { cap_scopes.push(scopes[i]) }
+        i = i + 1u64
+    }
+}
+
+@noinline
+pub fn load_plugger_binding(lock_path: str, target_id: u8, mut src: str, mut sfiles: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, mut plan: LinkPlan, mut link_flags: Vec<str>) -> bool {
     if !std.sys.Fs.exists(lock_path) {
         std.sys.Stdio.write_err("ferro plugger: lockfile not found at `${lock_path}`\n")
         return false
@@ -208,7 +221,12 @@ pub fn load_plugger_binding(lock_path: str, target_id: u8, mut src: str, mut sfi
                                 std.sys.Stdio.write_err("ferro plugger: provider source not found `${full}`\n")
                                 return false
                             }
-                            let _ = load_blood_project_mapped(mut src, mut sfiles, full, false)
+                            let perr: str = ""
+                            load_provider_source(full, mut src, mut sfiles, mut cap_scopes, mut plan, mut perr)
+                            if perr.len() > 0u64 {
+                                std.sys.Stdio.write_err("ferro plugger: provider `${item}`: ${perr}\n")
+                                return false
+                            }
                         } else {
                             if !is_safe_link_flag(item) {
                                 std.sys.Stdio.write_err("ferro plugger: unsafe link_flag `${item}` in `${lock_path}`\n")

@@ -1244,7 +1244,7 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                     if sc_i >= 0i64 {
                         let sc: PkgCapScope = c.pkg_caps[sc_i.to_u64()]
                         if sc.is_external && !sc.allow_ffi {
-                            record_err_tok(mut c, "external package '${sc.pkg_name}' provides std.Unsafe without allow_ffi: true", LexTok { kind: TK_IDENT, start: ns, end: ne })
+                            record_err_tok(mut c, "external package ${cap_scope_label(sc)} provides std.Unsafe without allow_ffi: true", LexTok { kind: TK_IDENT, start: ns, end: ne })
                         }
                     }
                 }
