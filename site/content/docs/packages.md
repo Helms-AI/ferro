@@ -36,6 +36,36 @@ Dep { name: "ui.docs", caps: [.Fs, .Process], source: .Git { … } }
 
 A package that uses an ability you did not grant does not build.
 
+## Link system libraries
+
+A package that calls native code can name the libraries it needs for each target:
+
+```text
+Package {
+    name: "window"
+    src: "src"
+    ffi: Ffi {
+        macos: Link { frameworks: ["AppKit"], libs: ["objc"] }
+        linux: Link { libs: ["gtk-3"] }
+        windows: Link { libs: ["user32"] }
+    }
+}
+```
+
+The targets are `macos`, `linux`, `windows` and `android`. Use `common` for libraries that every target needs. Only `macos` takes `frameworks`.
+
+Write plain names, such as `gtk-3`. Paths and linker flags are errors. So is any field that Ferro does not support.
+
+`ferro build` links the libraries for your own computer's target. A build for another target makes an object file or a static library, so you link that yourself.
+
+Your package must allow native code for each package that links a library, even if the library is for another target:
+
+```text
+Dep { name: "window", allow_ffi: true, source: .Git { … } }
+```
+
+If a package you fetched brings in another one that needs this, `ferro pkg lock` stops and prints the `Grant` to add. If you already list that package as a `Dep`, its `Dep` entry is enough.
+
 ## Other commands
 
 | Command | What it does |

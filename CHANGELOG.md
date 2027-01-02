@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- A package can name the system libraries and macOS frameworks it links, per target, with `ffi: Ffi { macos: Link { … } }` in `package.ferro`. `ferro build` passes them to the linker. A dependency that links native code needs `allow_ffi: true` (#34).
+
+### Changed
+
+- **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
+
+### Fixed
+
+- `caps` and `allow_ffi` on a direct `Dep` now also cover the same package, from the same source, when another dependency needs it. `ferro pkg lock` no longer suggests a `Grant` that it then refuses (#33).
+- `ferro build --target android-arm64 --emit staticlib` on macOS now puts the object file in the library. It reported success but wrote an empty library.
+
+---
+
 ## [0.5.2] — 2026-12-31
 
 ### Fixed
