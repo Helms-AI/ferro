@@ -5,7 +5,7 @@
 ## 1. Core Packages vs. Blood-Ratchet Parity Stubs
 
 ### Core Language, Networking, Crypto & Data Parity Packages
-Implemented in full in pure Ferro (verified against Waves 1–5 Blood upstream parity):
+Written in pure Ferro. Most of these packages cover only a part of their subject, so read the top of `lib.ferro` and the tests before you rely on one:
 
 - **Networking & protocols:** `pkg/http` (no `https`), `pkg/grpc`, `pkg/mcp`, `pkg/otel`, `pkg/s3` (`pkg/s3/sigv4`)
 - **TLS:** Ferro has no TLS yet. `pkg/tls` holds checks that a TLS connection needs, such as host name matching. Its connection functions refuse to run.

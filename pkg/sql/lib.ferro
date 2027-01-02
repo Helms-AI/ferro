@@ -1,4 +1,9 @@
-// Ferro pkg.sql: SQL statement parser, classifier, escaped-quote/comment-aware bind counter & binder validation.
+// Ferro pkg.sql: guesses the kind, table and number of `?` of a SQL statement from its words.
+//
+// WARNING: this package does not parse SQL and does not protect against SQL injection.
+// - `bind_validate` only compares two numbers. Send values as parameters of your database, never inside the SQL text.
+// - `classify_stmt` reads only the first word. "SELECT 1; DROP TABLE t" counts as a SELECT.
+//   Do not use it to decide what someone may run. Give the database user only the rights it needs.
 namespace pkg.sql;
 
 pub struct Malformed {}
