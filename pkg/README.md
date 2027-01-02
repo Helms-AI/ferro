@@ -7,7 +7,8 @@
 ### Core Language, Networking, Crypto & Data Parity Packages
 Implemented in full in pure Ferro (verified against Waves 1–5 Blood upstream parity):
 
-- **Networking & protocols:** `pkg/http`, `pkg/grpc`, `pkg/tls`, `pkg/mcp`, `pkg/otel`, `pkg/s3` (`pkg/s3/sigv4`)
+- **Networking & protocols:** `pkg/http` (no `https`), `pkg/grpc`, `pkg/mcp`, `pkg/otel`, `pkg/s3` (`pkg/s3/sigv4`)
+- **TLS:** Ferro has no TLS yet. `pkg/tls` holds checks that a TLS connection needs, such as host name matching. Its connection functions refuse to run.
 - **Crypto, compression & text:** `pkg/crypto`, `pkg/regex`, `pkg/xz`, `pkg/text` (`pkg/text/font`)
 - **Data & document formats:** `pkg/bsqlite`, `pkg/parquet`, `pkg/epub`, `pkg/bibtex`, `pkg/sql`
 

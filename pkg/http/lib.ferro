@@ -279,6 +279,15 @@ pub fn parse_url(raw: str) -> Url fails { BadUrl } {
     Url { scheme: scheme, host: host, port: port, target: target }
 }
 
+pub fn https_refusal() -> str { "https is not supported without TLS, so nothing was sent" }
+
+/// Every path that sends plain text uses this, so a request for https stops before it connects.
+pub fn parse_plain_url(raw: str) -> Url fails { BadUrl } {
+    let u: Url = parse_url(raw)?
+    if u.scheme != "http" { fail BadUrl { detail: https_refusal() } }
+    u
+}
+
 pub fn origin(u: Url) -> str {
     "${u.scheme}://${u.host}:${u.port}"
 }

@@ -96,6 +96,6 @@ Use one by its full name, such as `std.hash.sha256(data)`. There is nothing to i
 
 ## More in the repository
 
-The [`pkg` folder](https://github.com/Helms-AI/ferro/tree/main/pkg) has 95 larger packages, among them SQL, HTTP, TLS, PDF, regular expressions, YAML and terminal screens.
+The [`pkg` folder](https://github.com/Helms-AI/ferro/tree/main/pkg) has 95 larger packages, among them SQL, HTTP, PDF, regular expressions, YAML and terminal screens.
 
 The [`std` folder](https://github.com/Helms-AI/ferro/tree/main/std) is the source of every module here. Each file also holds its tests.
