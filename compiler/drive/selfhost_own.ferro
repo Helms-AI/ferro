@@ -1,0 +1,303 @@
+// Frees a list, `str` or `Bytes` at the end of its block when nothing else can still use it.
+//
+// A name is tracked only if its value is certainly new. Each use must then be one that does not keep the
+// value. Every other use, and every use that this code does not know, keeps it, and it is never freed.
+//
+// Some answers need functions that are not compiled yet: does a function keep its argument, and does it always
+// return a new value? So each exit calls `@sh_end_N`, and `emit_own_ends` gives that name a meaning at the end:
+// free the block, or do nothing.
+namespace compiler.selfhost;
+
+// A name that may own its value alone. `param` is the position of a parameter plus 1, or 0 for a `let`.
+pub struct OwnedName { pub name_s: u32, pub slot: u32, pub param: u32, pub kept: bool, pub returned: bool, pub has_end: bool }
+
+// If `from` keeps its value, or is not new, then the same is true for `to`
+@derive(Copy)
+pub struct KeepEdge { pub from: u64, pub to: u64 }
+
+// Names, parameters and function results share one numbering
+fn own_node(i: u64) -> u64 { i * 3u64 }
+fn param_node(i: u64) -> u64 { i * 3u64 + 1u64 }
+fn result_node(i: u64) -> u64 { i * 3u64 + 2u64 }
+
+// What the next name is used for: nothing that keeps it, or the result of the function.
+// Larger numbers stand for a parameter.
+pub const LEND_READ: u64 = 0u64
+pub const LEND_RETURN: u64 = 1u64
+const LEND_PARAM: u64 = 2u64
+
+fn set_flag(mut v: Vec<bool>, i: u64) {
+    while v.len() <= i { v.push(false) }
+    v[i] = true
+}
+fn has_flag(v: Vec<bool>, i: u64) -> bool { i < v.len() && v[i] }
+
+// Call this before a function or a test is compiled
+pub fn own_begin(mut c: Compiler) {
+    c.own_base = c.own_names.len()
+    c.lend_at = 0u64
+    c.own_call_end = 0u64
+}
+
+@noinline
+fn find_owned(mut c: Compiler, li: u64) -> i64 {
+    if li >= c.locals.len() { return -1i64 }
+    let lc: LocalInfo = c.locals[li]
+    if !ty_is_buf(lc.ty) || lc.is_ref { return -1i64 }
+    let i: u64 = c.own_names.len()
+    while i > c.own_base {
+        i = i - 1u64
+        if c.own_names[i].slot == lc.slot && c.own_names[i].name_s == lc.name_s { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn keep_owned(mut c: Compiler, oi: u64) {
+    let o: OwnedName = c.own_names[oi]
+    if o.kept { return () }
+    o.kept = true
+    c.own_names[oi] = o
+    c.own_kept.push(own_node(oi))
+}
+
+// Something may still use the value of this local after its block
+pub fn own_keep(mut c: Compiler, li: u64) {
+    let oi: i64 = find_owned(mut c, li)
+    if oi >= 0i64 { keep_owned(mut c, oi.to_u64()) }
+}
+
+// True if items of this type hold a fixed array. A view of such an array points into the list itself.
+fn holds_array(mut c: Compiler, ty: u32, depth: u32) -> bool {
+    if depth > 6u32 || is_array_ty(ty) { return true }
+    if is_struct_ty(ty) {
+        let st: StructInfo = c.structs[(ty - TY_STRUCT_BASE).to_u64()]
+        for i in 0..st.field_count.to_u64() {
+            if holds_array(mut c, c.fields[st.field_start.to_u64() + i].ty, depth + 1u32) { return true }
+        }
+        return false
+    }
+    !(ty_is_buf(ty) || is_int_ty(ty) || ty == TY_BOOL || ty == TY_F64)
+}
+
+fn can_own(mut c: Compiler, ty: u32, elem: u32) -> bool {
+    ty == TY_STR || ty == TY_BYTES || (ty == TY_VEC && !holds_array(mut c, elem, 0u32))
+}
+
+// Starts to track a parameter, to learn whether the function keeps it
+pub fn own_param(mut c: Compiler, param_idx: u64, name_s: u32, slot: u32) {
+    let oi: u64 = c.own_names.len()
+    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: param_idx.to_u32() + 1u32, kept: false, returned: false, has_end: false })
+    c.own_edges.push(KeepEdge { from: own_node(oi), to: param_node(param_idx) })
+    set_flag(mut c.own_params_seen, param_idx)
+}
+
+// Where a value comes from: -2 is not known, -1 is certainly new, and other numbers are the function that made it
+@noinline
+fn value_source(mut c: Compiler, from: u64, to: u64) -> i64 {
+    if to <= from || to > c.toks.len() { return -2i64 }
+    let k: u8 = c.toks[from].kind
+    if k == TK_STR { return if to == from + 1u64 { -1i64 } else { -2i64 } }
+    if k != TK_IDENT && k != TK_LBRACK { return -2i64 }
+    // `name.name.name` and perhaps `<...>` stand before the bracket that must close at the end
+    let i: u64 = from
+    if k == TK_IDENT {
+        i = i + 1u64
+        while i + 1u64 < to && c.toks[i].kind == TK_DOT && c.toks[i + 1u64].kind == TK_IDENT { i = i + 2u64 }
+    }
+    let last: LexTok = c.toks[if i > from { i - 1u64 } else { from }]
+    let first: LexTok = c.toks[from]
+    if i < to && c.toks[i].kind == TK_LT {
+        while i < to && c.toks[i].kind != TK_LPAREN { i = i + 1u64 }
+    }
+    if i >= to || (c.toks[i].kind != TK_LPAREN && c.toks[i].kind != TK_LBRACK) { return -2i64 }
+    let depth: u64 = 0u64
+    let j: u64 = i
+    while j < to {
+        let jk: u8 = c.toks[j].kind
+        if jk == TK_LPAREN || jk == TK_LBRACK || jk == TK_LBRACE { depth = depth + 1u64 }
+        else if jk == TK_RPAREN || jk == TK_RBRACK || jk == TK_RBRACE {
+            depth = depth - 1u64
+            if depth == 0u64 { break }
+        } else if jk == TK_SEMI && depth == 1u64 && k == TK_LBRACK { return -2i64 }
+        j = j + 1u64
+    }
+    if j + 1u64 != to { return -2i64 }
+    if k == TK_LBRACK { return -1i64 }
+    if c.toks[i].kind != TK_LPAREN { return -2i64 }
+    if c.own_call_end == to { return c.own_call_fn.to_i64() }
+    let is_type: bool = src_eq_lit(c.src, first.start, first.end, "Vec") || src_eq_lit(c.src, first.start, first.end, "Bytes")
+    if is_type && (src_eq_lit(c.src, last.start, last.end, "new") || src_eq_lit(c.src, last.start, last.end, "with_capacity")) { return -1i64 }
+    if src_eq_lit(c.src, last.start, last.end, "clone") { return -1i64 }
+    -2i64
+}
+
+// Starts to track a `let`. Its value is in the tokens from `from` up to `to`.
+@noinline
+pub fn own_let(mut c: Compiler, name_s: u32, slot: u32, ty: u32, elem: u32, from: u64, to: u64) {
+    if !can_own(mut c, ty, elem) { return () }
+    let source: i64 = value_source(mut c, from, to)
+    if source < -1i64 { return () }
+    let oi: u64 = c.own_names.len()
+    if source >= 0i64 {
+        if !may_trust(mut c, source.to_u64()) { return () }
+        c.own_edges.push(KeepEdge { from: result_node(source.to_u64()), to: own_node(oi) })
+    }
+    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: 0u32, kept: false, returned: false, has_end: false })
+}
+
+// A call that goes through a service, or to code outside Ferro, can do anything
+fn may_trust(mut c: Compiler, fn_idx: u64) -> bool {
+    let fi: FnInfo = c.fns[fn_idx]
+    !fi.is_extern && fi.layer_idx < 0i32 && fi.needs_count == 0u32
+}
+
+// Remembers the last call, so that `value_source` knows which function made a value
+pub fn own_called(mut c: Compiler, fn_idx: u64) {
+    c.own_call_fn = fn_idx
+    c.own_call_end = c.pos
+}
+
+// The next expression is an argument. If it is only a name, the function that gets it decides.
+pub fn own_lend_arg(mut c: Compiler, fn_idx: u64, param_idx: u64) {
+    c.lend_at = 0u64
+    let nk: u8 = peek_kind_at(mut c, 1u64)
+    if peek_kind(mut c) != TK_IDENT || (nk != TK_COMMA && nk != TK_RPAREN) { return () }
+    if !ty_is_buf(c.params[param_idx].ty) || !may_trust(mut c, fn_idx) { return () }
+    c.lend_at = peek_tok(mut c).start.to_u64() + 1u64
+    c.lend_to = LEND_PARAM + param_idx
+}
+
+// The next expression is an argument of a built-in method that only reads text
+pub fn own_lend_read(mut c: Compiler, ty: u32, m: LexTok) {
+    c.lend_at = 0u64
+    let nk: u8 = peek_kind_at(mut c, 1u64)
+    if peek_kind(mut c) != TK_IDENT || (nk != TK_COMMA && nk != TK_RPAREN) { return () }
+    let copies: bool = (ty == TY_STR && src_eq_lit(c.src, m.start, m.end, "push")) || src_eq_lit(c.src, m.start, m.end, "push_str") || src_eq_lit(c.src, m.start, m.end, "push_bytes")
+    let reads: bool = ty == TY_STR && (src_eq_lit(c.src, m.start, m.end, "contains") || src_eq_lit(c.src, m.start, m.end, "starts_with"))
+    if (ty != TY_STR && ty != TY_BYTES) || !(copies || reads) { return () }
+    c.lend_at = peek_tok(mut c).start.to_u64() + 1u64
+    c.lend_to = LEND_READ
+}
+
+// True if the name that was just read stands beside `==` or `!=`, alone in `${...}`, or alone in `std.sys.Stdio.write_out(...)`
+fn only_read(mut c: Compiler) -> bool {
+    let nk: u8 = peek_kind(mut c)
+    if nk == TK_EQEQ || nk == TK_BANGEQ { return true }
+    if c.pos == 1u64 && nk == TK_EOF { return true }
+    if c.pos < 2u64 { return false }
+    let pk: u8 = c.toks[c.pos - 2u64].kind
+    if pk == TK_EQEQ || pk == TK_BANGEQ { return true }
+    if pk != TK_LPAREN || nk != TK_RPAREN || c.pos < 9u64 { return false }
+    let f: LexTok = c.toks[c.pos - 3u64]
+    let io: LexTok = c.toks[c.pos - 5u64]
+    let root: LexTok = c.toks[c.pos - 9u64]
+    (src_eq_lit(c.src, f.start, f.end, "write_out") || src_eq_lit(c.src, f.start, f.end, "write_err"))
+        && src_eq_lit(c.src, io.start, io.end, "Stdio") && src_eq_lit(c.src, root.start, root.end, "std")
+}
+
+// The whole value of a local was read at the name `t`
+@noinline
+pub fn own_use(mut c: Compiler, li: u64, t: LexTok) {
+    let found: i64 = find_owned(mut c, li)
+    if found < 0i64 { return () }
+    let oi: u64 = found.to_u64()
+    if c.lend_at != t.start.to_u64() + 1u64 {
+        if !only_read(mut c) { keep_owned(mut c, oi) }
+        return ()
+    }
+    c.lend_at = 0u64
+    if c.lend_to == LEND_READ { return () }
+    if c.lend_to != LEND_RETURN {
+        c.own_edges.push(KeepEdge { from: param_node(c.lend_to - LEND_PARAM), to: own_node(oi) })
+        return ()
+    }
+    let o: OwnedName = c.own_names[oi]
+    if o.param > 0u32 { keep_owned(mut c, oi); c.own_kept.push(result_node(c.cur_fn_idx.to_u64())); return () }
+    o.returned = true
+    c.own_names[oi] = o
+    c.own_edges.push(KeepEdge { from: own_node(oi), to: result_node(c.cur_fn_idx.to_u64()) })
+}
+
+// A built-in method is called on a local. The methods below give back no part of the list itself.
+pub fn own_method(mut c: Compiler, p: PlaceRef, m: LexTok) {
+    if p.addr_kind != 0u8 || !ty_is_buf(p.ty) { return () }
+    let li: i64 = find_local_by_slot(mut c, p.reg)
+    if li < 0i64 { return () }
+    let safe: bool = src_eq_lit(c.src, m.start, m.end, "len") || src_eq_lit(c.src, m.start, m.end, "is_empty") || src_eq_lit(c.src, m.start, m.end, "cap")
+        || src_eq_lit(c.src, m.start, m.end, "push") || src_eq_lit(c.src, m.start, m.end, "push_str") || src_eq_lit(c.src, m.start, m.end, "push_byte")
+        || src_eq_lit(c.src, m.start, m.end, "push_bytes") || src_eq_lit(c.src, m.start, m.end, "push_u64") || src_eq_lit(c.src, m.start, m.end, "pop")
+        || src_eq_lit(c.src, m.start, m.end, "clear") || src_eq_lit(c.src, m.start, m.end, "shrink_to_fit") || src_eq_lit(c.src, m.start, m.end, "byte")
+        || src_eq_lit(c.src, m.start, m.end, "clone") || src_eq_lit(c.src, m.start, m.end, "contains") || src_eq_lit(c.src, m.start, m.end, "starts_with")
+    if !safe { own_keep(mut c, li.to_u64()) }
+}
+
+// The next expression is the result of the function
+pub fn own_before_return(mut c: Compiler) {
+    c.lend_at = 0u64
+    if c.cur_fn_idx < 0i32 || !ty_is_buf(c.cur_ret_ty) || peek_kind(mut c) != TK_IDENT { return () }
+    c.lend_at = peek_tok(mut c).start.to_u64() + 1u64
+    c.lend_to = LEND_RETURN
+}
+
+// The result of the function was in the tokens from `from` up to here
+pub fn own_after_return(mut c: Compiler, from: u64) {
+    if c.cur_fn_idx < 0i32 || !ty_is_buf(c.cur_ret_ty) { return () }
+    let fi: u64 = c.cur_fn_idx.to_u64()
+    let pending: bool = c.lend_at != 0u64
+    c.lend_at = 0u64
+    if c.toks[from].kind == TK_IDENT && c.pos == from + 1u64 {
+        // `own_use` did the rest, unless it does not know this name
+        if pending { c.own_kept.push(result_node(fi)) }
+        return ()
+    }
+    let source: i64 = value_source(mut c, from, c.pos)
+    if source < -1i64 || (source >= 0i64 && !may_trust(mut c, source.to_u64())) { c.own_kept.push(result_node(fi)) }
+    else if source >= 0i64 { c.own_edges.push(KeepEdge { from: result_node(source.to_u64()), to: result_node(fi) }) }
+}
+
+// The function has a body, so what its result does is known
+pub fn own_result_seen(mut c: Compiler) {
+    if c.cur_fn_idx >= 0i32 { set_flag(mut c.own_results_seen, c.cur_fn_idx.to_u64()) }
+}
+
+// The code leaves the blocks of all locals from `first` on
+@noinline
+pub fn own_leave(mut c: Compiler, first: u64) {
+    let i: u64 = c.locals.len()
+    while i > first {
+        i = i - 1u64
+        let found: i64 = find_owned(mut c, i)
+        if found < 0i64 { continue }
+        let o: OwnedName = c.own_names[found.to_u64()]
+        if o.kept || o.returned || o.param > 0u32 { continue }
+        c.fn_body.push("  call void @sh_end_"); c.fn_body.push_u64(found.to_u64())
+        c.fn_body.push("(ptr %loc_"); c.fn_body.push_u64(o.slot.to_u64()); c.fn_body.push(")\n")
+        o.has_end = true
+        c.own_names[found.to_u64()] = o
+    }
+}
+
+// Decides every `@sh_end_N` after all functions are compiled
+@noinline
+pub fn emit_own_ends(mut c: Compiler) {
+    let kept: Vec<bool> = Vec.new<bool>()
+    for i in 0..c.own_kept.len() { set_flag(mut kept, c.own_kept[i]) }
+    let changed: bool = true
+    while changed {
+        changed = false
+        for i in 0..c.own_edges.len() {
+            let e: KeepEdge = c.own_edges[i]
+            if has_flag(kept, e.to) { continue }
+            let at: u64 = e.from / 3u64
+            let unknown: bool = (e.from % 3u64 == 1u64 && !has_flag(c.own_params_seen, at)) || (e.from % 3u64 == 2u64 && !has_flag(c.own_results_seen, at))
+            if unknown || has_flag(kept, e.from) { set_flag(mut kept, e.to); changed = true }
+        }
+    }
+    for i in 0..c.own_names.len() {
+        let o: OwnedName = c.own_names[i]
+        if !o.has_end { continue }
+        let free: bool = !o.returned && !has_flag(kept, own_node(i))
+        c.defs_ir.push("@sh_end_"); c.defs_ir.push_u64(i)
+        c.defs_ir.push(if free { " = internal alias void (ptr), ptr @sh_blk_end\n" } else { " = internal alias void (ptr), ptr @sh_blk_stay\n" })
+    }
+}

@@ -2,7 +2,7 @@
 
 Ferro has no garbage collector. Each value has one owner. The compiler refuses code that uses a value after its owner gave it away.
 
-The memory of a list or a `str` is not freed when its owner ends yet. See [Limits](limits).
+Ferro frees a list or a `str` at the end of its block only when nothing else can use it. Other lists keep their memory until the program ends. See [Limits](limits).
 
 Nothing pauses your program to look for unused memory.
 

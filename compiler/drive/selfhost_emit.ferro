@@ -814,7 +814,10 @@ pub fn clear_moved(mut c: Compiler, li: u64) { c.moved_set = set_put(c.moved_set
 pub fn mark_linear(mut c: Compiler, li: u64) { c.linear_set = set_put(c.linear_set, li, true) }
 pub fn clear_linear(mut c: Compiler, li: u64) { c.linear_set = set_put(c.linear_set, li, false) }
 
-pub fn mark_aliased(mut c: Compiler, li: u64) { c.aliased_set = set_put(c.aliased_set, li, true) }
+pub fn mark_aliased(mut c: Compiler, li: u64) {
+    own_keep(mut c, li)
+    c.aliased_set = set_put(c.aliased_set, li, true)
+}
 pub fn clear_aliased(mut c: Compiler, li: u64) { c.aliased_set = set_put(c.aliased_set, li, false) }
 
 // A function that takes a list or text as `mut` can keep it, so its caller must not free it
@@ -2190,7 +2193,9 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
             let v: Val = if is_fn_ty(param.ty) && peek_kind(mut c) == TK_LBRACE {
                 emit_closure_expr(mut c, param.ty)
             } else {
+                if mv_li < 0i64 { own_lend_arg(mut c, fn_idx, fi.param_start.to_u64() + pi) }
                 let v0: Val = emit_expr(mut c, 0u8)
+                c.lend_at = 0u64
                 check_val(mut c, v0, param.ty, param.elem, atok)
                 emit_coerce(mut c, v0, param.ty)
             }
@@ -2297,6 +2302,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
     }
     c.fn_body.push(")\n")
     push_call_errors(mut c, fi, name_tok)
+    own_called(mut c, fn_idx)
     if ty_is_buf(fi.ret_ty) { c.buf_rhs_shared = true }
     Val { reg: res_r, ty: fi.ret_ty, elem: fi.ret_elem }
 }
@@ -2728,6 +2734,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
     }
     c.fn_body.push(")\n")
     push_call_errors(mut c, fi, call_tok)
+    own_called(mut c, tmpl_idx)
     if ty_is_buf(fi.ret_ty) { c.buf_rhs_shared = true }
     Val { reg: res_r, ty: fi.ret_ty, elem: fi.ret_elem }
 }
@@ -2857,7 +2864,9 @@ pub fn emit_method_on_place(mut c: Compiler, p: PlaceRef, mtok: LexTok) -> Val {
         }
     }
     if is_array_ty(p.ty) { return emit_array_method(mut c, p, mtok) }
+    own_method(mut c, p, mtok)
     let _ = eat_kind(mut c, TK_LPAREN)
+    own_lend_read(mut c, p.ty, mtok)
     let args: Vec<Val> = Vec.new()
     let adds: bool = src_eq_lit(c.src, mtok.start, mtok.end, "push") || src_eq_lit(c.src, mtok.start, mtok.end, "push_linear") || src_eq_lit(c.src, mtok.start, mtok.end, "send")
     let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
@@ -4660,7 +4669,10 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                     mark_moved(mut c, find_local_by_slot(mut c, p.reg))
                 } else if ty_is_buf(p.ty) {
                     let ali: i64 = find_local_by_slot(mut c, p.reg)
-                    if ali >= 0i64 { mark_aliased(mut c, ali.to_u64()) }
+                    if ali >= 0i64 {
+                        own_use(mut c, ali.to_u64(), t)
+                        c.aliased_set = set_put(c.aliased_set, ali.to_u64(), true)
+                    }
                 }
             }
             if ty_is_buf(p.ty) { c.buf_rhs_shared = true }
@@ -5071,6 +5083,7 @@ pub fn emit_postfix_chain(mut c: Compiler) -> Val {
             if !c.in_try {
                 emit_lbl_def(mut c, err_l.to_u64())
                 emit_defers_down_to(mut c, 0u32, 0u32)
+                own_leave(mut c, 0u64)
                 if c.cur_ret_ty == TY_VOID {
                     c.fn_body.push("  ret void\n")
                 } else {
@@ -5481,7 +5494,10 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         c.buf_rhs_shared = false
         let sv_view: bool = c.saw_stack_view
         c.saw_stack_view = false
+        let init_at: u64 = c.pos
+        c.own_call_end = 0u64
         let iv: Val = emit_expr(mut c, 0u8)
+        let init_end: u64 = c.pos
         let is_view: bool = c.saw_stack_view && ty_holds_view(mut c, iv.ty, 0u32)
         c.saw_stack_view = sv_view
         let rhs_shared: bool = c.buf_rhs_shared
@@ -5508,6 +5524,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         if ty_is_buf(lty) && rhs_shared { mark_aliased(mut c, nli) } else { clear_aliased(mut c, nli) }
         if ty_is_linear(mut c, lty) { mark_linear(mut c, nli) } else { clear_linear(mut c, nli) }
         c.locals.push(LocalInfo { name_s: nm.start, name_e: nm.end, slot: slot, ty: lty, elem: lelem, is_ref: false })
+        if iv.ty == lty { own_let(mut c, nm.start, slot, lty, lelem, init_at, init_end) }
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if k == TK_DEFER {
@@ -5537,6 +5554,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             }
             check_unconsumed_linear(mut c, 0u64, rtok)
             emit_defers_down_to(mut c, 0u32, 0u32)
+            own_leave(mut c, 0u64)
             c.fn_body.push("  ret void\n")
         } else if !has_expr {
             record_err_tok(mut c, "missing return value", rtok)
@@ -5548,7 +5566,11 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
             c.exp_ty = c.cur_ret_ty; c.exp_elem = c.cur_ret_elem
             let ret_base: u64 = c.err_pending.len()
+            let ret_at: u64 = c.pos
+            c.own_call_end = 0u64
+            own_before_return(mut c)
             let rv0: Val = emit_expr_pass(mut c)
+            own_after_return(mut c, ret_at)
             end_function_errors(mut c, ret_base)
             check_val(mut c, rv0, c.cur_ret_ty, c.cur_ret_elem, rtok)
             check_view_escape(mut c, rv0.ty, rtok)
@@ -5556,6 +5578,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             c.exp_ty = sv_et; c.exp_elem = sv_ee
             check_unconsumed_linear(mut c, 0u64, rtok)
             emit_defers_down_to(mut c, 0u32, 0u32)
+            own_leave(mut c, 0u64)
             let rts: str = llvm_ty_str(mut c, c.cur_ret_ty)
             c.fn_body.push("  ret "); c.fn_body.push(rts)
             c.fn_body.push(" %v"); c.fn_body.push_u64(rv.reg.to_u64()); c.fn_body.push("\n")
@@ -5589,6 +5612,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             let _ = eat_kind(mut c, TK_SEMI)
             check_unconsumed_linear(mut c, lp.loc_base, btok)
             emit_defers_down_to(mut c, 0u32, c.loops.len().to_u32())
+            own_leave(mut c, lp.loc_base)
             emit_br_lbl(mut c, lp.exit_lbl.to_u64())
         } else {
             let _ = eat_kind(mut c, TK_SEMI)
@@ -5604,6 +5628,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             let lp: LoopInfo = c.loops[c.loops.len() - 1u64]
             check_unconsumed_linear(mut c, lp.loc_base, ctok)
             emit_defers_down_to(mut c, 0u32, c.loops.len().to_u32())
+            own_leave(mut c, lp.loc_base)
             emit_br_lbl(mut c, lp.cont_lbl.to_u64())
         }
         c.terminated = true
@@ -5818,7 +5843,11 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
             if dk == TK_LBRACE { skip_balanced_braces(mut c) } else { let _ = bump_tok(mut c) }
         } else {
             let st_base: u64 = c.err_pending.len()
+            let is_result: bool = need_val && c.block_depth == 1u32 && !c.in_closure && c.in_fork_depth == 0u32
+            let st_at: u64 = c.pos
+            if is_result { c.own_call_end = 0u64; if peek_kind_at(mut c, 1u64) == TK_RBRACE { own_before_return(mut c) } }
             last_v = emit_stmt(mut c, true, need_val)
+            if is_result && !c.terminated && peek_kind(mut c) == TK_RBRACE { own_after_return(mut c, st_at) }
             if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
         }
     }
@@ -5830,6 +5859,7 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
         emit_defers_down_to(mut c, my_depth, 0u32)
     }
     while c.defers.len() > saved_defs { let _ = c.defers.pop() }
+    if !c.terminated { own_leave(mut c, saved_locs) }
     while c.locals.len() > saved_locs {
         let pli: u64 = c.locals.len() - 1u64
         clear_linear(mut c, pli)
@@ -5884,6 +5914,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_fn_idx = -1i32
             c.cur_has_fails = false
             c.cur_fails.clear(); c.err_pending.clear(); c.err_left.clear(); c.err_mark = 0u64; c.err_pass = false; c.in_closure = false
+            own_begin(mut c)
             c.in_task = false
             c.cur_inst_depth = 0u8
             c.moved_set = empty_set()
@@ -5933,6 +5964,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             push_fn_errors(mut c, fi)
             c.cur_fails = c.err_pending.clone()
             c.err_pending.clear()
+            own_begin(mut c)
             c.in_task = false
             c.cur_inst_depth = fi.inst_depth
             c.moved_set = empty_set()
@@ -6014,12 +6046,14 @@ pub fn emit_all_fns(mut c: Compiler) {
                     if ty_is_linear(mut c, prm.ty) { mark_linear(mut c, p_li) }
                     if ty_is_buf(prm.ty) { mark_aliased(mut c, p_li) }
                     c.locals.push(LocalInfo { name_s: prm.name_s, name_e: prm.name_e, slot: aslot, ty: prm.ty, elem: prm.elem, is_ref: false })
+                    if ty_is_buf(prm.ty) { own_param(mut c, fi.param_start.to_u64() + pi, prm.name_s, aslot) }
                 }
                 pi = pi + 1u64
             }
             if fi.is_noinline { fn_hdr.push(") nounwind noinline {\nentry:\n") }
             else { fn_hdr.push(") nounwind {\nentry:\n") }
 
+            own_result_seen(mut c)
             let tail: Val = emit_block(mut c, fi.ret_ty != TY_VOID)
             end_function_errors(mut c, 0u64)
             if !c.terminated {
@@ -6077,6 +6111,7 @@ pub fn compile_sources_to_ll_caps(src: str, sfiles: Vec<SourceFile>, cap_scopes:
         return ""
     }
 
+    emit_own_ends(mut c)
     let out: str = if use_hdr {
         let h: str = ""
         emit_llvm_runtime_prelude(mut h, target_id)

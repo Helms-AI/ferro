@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added
