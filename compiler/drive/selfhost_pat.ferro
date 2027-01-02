@@ -1212,11 +1212,24 @@ pub fn emit_catch_arms_into(mut c: Compiler, l_end: u32, rslot: u32, rty: u32) {
     emit_br_lbl(mut c, l_end.to_u64())
 }
 
+// Services are matched by name only, so two services with one name cannot be told apart.
+pub fn check_one_service(mut c: Compiler, ly: LayerInfo, tok: LexTok) {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < c.declared_services.len() {
+        let d: NameSpan = c.declared_services[i]
+        if src_spans_eq(c.src, d.s, d.e, ly.svc_s, ly.svc_e) { n = n + 1u64 }
+        i = i + 1u64
+    }
+    if n > 1u64 { record_err_tok(mut c, "two services have the same name, so this layer is ambiguous", tok) }
+}
+
 pub fn emit_provide_expr(mut c: Compiler) -> Val {
     let _ = eat_kind(mut c, TK_PROVIDE)
     let saved_slots: Vec<u32> = Vec.new()
     let ctx_indices: Vec<u32> = Vec.new()
     let saved_asvc: u64 = c.active_services.len()
+    let saved_picks: u64 = c.cur_picks.len()
     if eat_kind(mut c, TK_LBRACE) {
         while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
             let n0: LexTok = bump_tok(mut c)
@@ -1237,7 +1250,7 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                         record_err_tok(mut c, "cannot provide cleanup layer inside fork block", LexTok { kind: TK_IDENT, start: ns, end: ne })
                     }
                 }
-                c.active_services.push(NameSpan { s: ly0.svc_s, e: ly0.svc_e })
+                check_one_service(mut c, ly0, LexTok { kind: TK_IDENT, start: ns, end: ne })
             } else if is_std_unsafe {
                 if c.pkg_caps.len() > 0u64 {
                     let sc_i: i64 = find_cap_scope_at(c.pkg_caps, ns)
@@ -1290,12 +1303,19 @@ pub fn emit_provide_expr(mut c: Compiler) -> Val {
                 }
                 let _ = eat_kind(mut c, TK_RPAREN)
             }
+            // The layer starts after its own values are read.
+            if li >= 0i64 {
+                let ly: LayerInfo = c.layers[li.to_u64()]
+                c.active_services.push(NameSpan { s: ly.svc_s, e: ly.svc_e })
+                c.cur_picks.push(LayerPick { svc_s: ly.svc_s, svc_e: ly.svc_e, layer_idx: li.to_u32() })
+            }
             let _ = eat_kind(mut c, TK_COMMA)
         }
         let _ = eat_kind(mut c, TK_RBRACE)
     }
     let bv: Val = emit_block(mut c, true)
     while c.active_services.len() > saved_asvc { let _ = c.active_services.pop() }
+    while c.cur_picks.len() > saved_picks { let _ = c.cur_picks.pop() }
     // Restore saved layer ctx slots
     if !c.terminated {
         let ri: u64 = 0u64

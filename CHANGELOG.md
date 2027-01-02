@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `provide` now runs the layer that it names. When a service had two or more layers, every call ran the last one declared, so a test could run the real layer instead of its mock. This affects every release up to 0.5.2.
+- A layer can need its own service, and gets the layer provided outside it. Callers no longer have to declare what a layer needs.
+- These are now errors: a layer name that two namespaces share and the code does not tell apart, a layer for a service name that is declared twice, and an operation that the provided layer does not define. Before, the program could run the wrong code.
+- A program that declares more than 16 layer values is now refused. Before, it could write outside the table that holds them.
 - `caps` and `allow_ffi` on a direct `Dep` now also cover the same package, from the same source, when another dependency needs it. `ferro pkg lock` no longer suggests a `Grant` that it then refuses (#33).
 - `ferro build --target android-arm64 --emit staticlib` on macOS now puts the object file in the library. It reported success but wrote an empty library.
 
