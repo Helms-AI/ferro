@@ -216,7 +216,7 @@ pub fn parse_response_head(rx: [u8]) -> Option<ParsedHead> {
             let hk: str = trim_ascii_slice(rx, hp, col)
             let hv: str = trim_ascii_slice(rx, col + 1u64, nl)
             if eq_ascii_ci(hk, "Content-Length") {
-                let cv: u64 = std.num.parse_u64(hv) catch { _ => 0u64 }
+                let .Some(cv) = content_length(hv) else { return .None }
                 clen = cv.to_i64()
             } else if eq_ascii_ci(hk, "Transfer-Encoding") && hv.contains("chunked") {
                 is_ch = true
@@ -243,6 +243,8 @@ pub fn decode_chunked_body(rx: [u8], start: u64) -> Option<std.bytes.Bytes> {
             else if ch >= 97u8 && ch <= 102u8 { cl = cl * 16u64 + (ch - 87u8).to_u64() }
             else if ch >= 65u8 && ch <= 70u8 { cl = cl * 16u64 + (ch - 55u8).to_u64() }
             else { break }
+            // More than the reply holds. Stop before the number wraps.
+            if cl > n { return .None }
             k += 1u64
         }
         p = cr + 2u64
@@ -250,7 +252,7 @@ pub fn decode_chunked_body(rx: [u8], start: u64) -> Option<std.bytes.Bytes> {
             if p + 2u64 <= n { return .Some(out) }
             return .None
         }
-        if p + cl + 2u64 > n { return .None }
+        if cl > n - p || n - p - cl < 2u64 { return .None }
         let di: u64 = 0u64
         while di < cl {
             out.push_byte(rx[p + di])
