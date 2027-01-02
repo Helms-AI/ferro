@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Breaking:** `Vec.with_capacity(n)` is an error when nothing says what the elements are. Write `Vec.with_capacity<T>(n)`.
 - **Breaking:** the compiler does not know the inner type of `rows[0]` when `rows` is a `Vec<Vec<T>>`, so `rows[0].clone()`, `rows[0].push(x)` and `rows[0][1]` are now errors. Before, they could read or write outside the row. Write `let row: Vec<T> = rows[0]` first.
 - **Breaking:** a `catch` that has no arm for an error is a compile error when nothing else can take that error. Add the arm, or a last arm `_`. In a `try` block, or in a function whose `fails` list names the error, the error now goes on. Before, the program went on with the value zero.
+- **Breaking:** a call that can fail must be handled with `?`, `catch`, `??` or `try`. This includes built-in calls such as `std.sys.Fs.read_text`. Before, a plain call gave zero and lost the error. Write `let _ = try f()` to ignore an error on purpose. `pop` and `find` still work without this.
 - **Breaking:** a task in `fork` or `for_n_unordered` must handle its own errors. Before, `join_ok()` gave zero for a task that failed.
 - **Breaking:** an error can only leave a function whose `fails` list names it.
 - **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
@@ -65,7 +66,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `catch { E.R { .. } => .. }` now finds the variant `R` of `E` when a struct is also called `R`.
 - The rules for moved values, `Box` and views of a local array now hold for every local of a function. Before, the compiler did not check a function's locals after the first 64, so a large function could use freed memory.
 - In a struct with more than 64 fields, a field after the 64th keeps the value it is given. Before, its default replaced that value.
+- A negative number in text now has its minus sign. Before, `"${x}"` with `x` = -5 gave 18446744073709551611. `push_u64` with a signed number is correct too.
 - `std.num.parse_u64` now fails for a number above 18446744073709551615. Before, 18446744073709551616 gave 0. `parse_i64` and `parse_f64_simple` in `std/parse.ferro` now fail outside their range too.
+- In a function with a `fails` list, `race_ok` or `with_timeout` without `?` now hands its error to the caller. Before, the function went on with zero.
 - In a `try` block, an error from `race_ok` or `with_timeout` now goes to the `catch` or `??` directly after it. Before, it went to the `catch` of the block.
 - `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
 - When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
