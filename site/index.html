@@ -103,11 +103,11 @@ fn is_late(due: u64) -&gt; bool {
         </div>
         <img class="line-up" src="/images/three.avif" alt="Three identical workers stand side by side. Steam still rises from the last one." width="1664" height="936" loading="lazy" />
         <ol>
-          <li><b>Stage 1</b><span>Built by the release in 2.4 s</span><code>9ddc751bd29f</code></li>
-          <li><b>Stage 2</b><span>Built by stage 1 in 1.7 s</span><code>9ddc751bd29f</code></li>
-          <li><b>Stage 3</b><span>Built by stage 2 in 1.7 s</span><code>9ddc751bd29f</code></li>
+          <li><b>Stage 1</b><span>Built by the release in 1.9 s</span><code>0e741bcaa518</code></li>
+          <li><b>Stage 2</b><span>Built by stage 1 in 1.9 s</span><code>0e741bcaa518</code></li>
+          <li><b>Stage 3</b><span>Built by stage 2 in 1.9 s</span><code>0e741bcaa518</code></li>
         </ol>
-        <p class="proof">Measured with version 0.5.2 on an Apple silicon Mac. <a href="docs/bootstrap/">Try it yourself</a></p>
+        <p class="proof">Measured with version 0.6.0 on an Apple silicon Mac. <a href="docs/bootstrap/">Try it yourself</a></p>
       </section>
 
       <section class="render" data-scene>
@@ -166,8 +166,8 @@ fn is_late(due: u64) -&gt; bool {
             <label><input type="radio" name="system" value="linux" /><span>Linux</span></label>
             <label><input type="radio" name="system" value="windows" /><span>Windows</span></label>
           </div>
-          <div class="line" data-system="macos"><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-macos-arm64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
-          <div class="line" data-system="linux" hidden><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
+          <div class="line" data-system="macos"><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-macos-arm64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
+          <div class="line" data-system="linux" hidden><pre tabindex="0"><code>mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-linux-x86_64.tar.gz | tar -xz -C ~/.local/bin ferro ferro-pkg &amp;&amp; ~/.local/bin/ferro --version</code></pre><button type="button" data-copy>Copy</button></div>
           <p class="line" data-system="windows" hidden>There is no Windows compiler to download yet. On macOS or Linux, Ferro makes object files for Windows.</p>
           <p class="needs"><span data-system="macos">For Macs with Apple silicon. Needs <code>clang</code>.</span><span data-system="linux" hidden>For x86-64. Needs <code>clang</code>.</span> <a href="docs/install/">All the ways to install</a></p>
           <p class="next"><a class="button" href="docs/first-program/">Write a program</a><a href="docs/limits/">Know the limits first</a></p>

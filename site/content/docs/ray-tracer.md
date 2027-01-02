@@ -11,7 +11,7 @@ The program is one file of 1,314 lines. It follows light through glass and off m
 [Install Ferro](install) first.
 
 ```sh
-git clone --depth 1 --branch v0.5.2 https://github.com/Helms-AI/ferro.git && cd ferro
+git clone --depth 1 --branch v0.6.0 https://github.com/Helms-AI/ferro.git && cd ferro
 ```
 
 ```sh
@@ -24,7 +24,7 @@ On an Apple silicon Mac the whole run took 3.1 seconds and used every core. The 
 
 ## Read the source
 
-Open [helios_raytracer.ferro](https://github.com/Helms-AI/ferro/blob/v0.5.2/examples/helios_raytracer.ferro). Look for these parts:
+Open [helios_raytracer.ferro](https://github.com/Helms-AI/ferro/blob/v0.6.0/examples/helios_raytracer.ferro). Look for these parts:
 
 - `service ToneMapper` turns light into colors. You can write another layer and swap it in. See [Services](services).
 - `std.tasks.for_n_unordered` gives each core its own rows. See [Tasks](tasks).
