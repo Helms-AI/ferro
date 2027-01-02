@@ -3959,7 +3959,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         }
         // Box.new<T>(v) / Box.new(v) / Box<T>.new(v) (only when unshadowed by a user struct Box)
         if src_eq_lit(c.src, t.start, t.end, "Box") && (peek_kind_at(mut c, 1u64) == TK_DOT || peek_kind_at(mut c, 1u64) == TK_LT) {
-            if find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, t.start, t.end) < 0i64 {
+            if !uses_own_type(mut c, 0u32, 0u32, t) {
                 let sv_bp: u64 = c.pos
                 let has_bty: bool = false
                 let b_el: u32 = TY_U64
@@ -4013,12 +4013,29 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 c.pos = sv_bp
             }
         }
+        // Option.Some(x), Option.None, Result.Ok(x) and Result.Err(e) mean the same as .Some(x), .None, .Ok(x) and .Err(e)
+        let is_opt: bool = src_eq_lit(c.src, t.start, t.end, "Option")
+        if (is_opt || src_eq_lit(c.src, t.start, t.end, "Result")) && peek_kind_at(mut c, 1u64) == TK_DOT {
+            let _ = bump_tok(mut c)
+            let vt: LexTok = c.toks[c.pos + 1u64]
+            let has_value: bool = peek_kind_at(mut c, 2u64) == TK_LPAREN
+            let known: bool = if is_opt { src_eq_lit(c.src, vt.start, vt.end, "None") || (has_value && src_eq_lit(c.src, vt.start, vt.end, "Some")) }
+                else { has_value && (src_eq_lit(c.src, vt.start, vt.end, "Ok") || src_eq_lit(c.src, vt.start, vt.end, "Err")) }
+            if known { return emit_primary(mut c) }
+            record_err_tok(mut c, if is_opt { "expected `Some(value)` or `None` after `Option`" } else { "expected `Ok(value)` or `Err(error)` after `Result`" }, vt)
+            let _ = bump_tok(mut c); let _ = bump_tok(mut c)
+            return emit_int_const(mut c, 0u64, TY_U64)
+        }
         // Option<T>.Some(x) / Option<T>.None / Result<T, E>.Ok(x) / Result<T, E>.Err(e)
-        if src_eq_lit(c.src, t.start, t.end, "Option") && (peek_kind_at(mut c, 1u64) == TK_LT || peek_kind_at(mut c, 1u64) == TK_DOT) {
+        if src_eq_lit(c.src, t.start, t.end, "Option") && peek_kind_at(mut c, 1u64) == TK_LT {
             let ts: TypeSpec = parse_type_spec(mut c)
             let _ = eat_kind(mut c, TK_DOT)
             let vt: LexTok = bump_tok(mut c)
             if src_eq_lit(c.src, vt.start, vt.end, "None") {
+                return emit_option_none(mut c, ts.ty)
+            }
+            if !src_eq_lit(c.src, vt.start, vt.end, "Some") || peek_kind(mut c) != TK_LPAREN {
+                record_err_tok(mut c, "expected `Some(value)` or `None` after `Option`", vt)
                 return emit_option_none(mut c, ts.ty)
             }
             let _ = eat_kind(mut c, TK_LPAREN)
@@ -4026,11 +4043,15 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             let _ = eat_kind(mut c, TK_RPAREN)
             return emit_option_some(mut c, iv, ts.ty)
         }
-        if src_eq_lit(c.src, t.start, t.end, "Result") && (peek_kind_at(mut c, 1u64) == TK_LT || peek_kind_at(mut c, 1u64) == TK_DOT) {
+        if src_eq_lit(c.src, t.start, t.end, "Result") && peek_kind_at(mut c, 1u64) == TK_LT {
             let ts: TypeSpec = parse_type_spec(mut c)
             let _ = eat_kind(mut c, TK_DOT)
             let vt: LexTok = bump_tok(mut c)
             let is_err: bool = src_eq_lit(c.src, vt.start, vt.end, "Err")
+            if !(is_err || src_eq_lit(c.src, vt.start, vt.end, "Ok")) || peek_kind(mut c) != TK_LPAREN {
+                record_err_tok(mut c, "expected `Ok(value)` or `Err(error)` after `Result`", vt)
+                return emit_result_ctor(mut c, true, emit_int_const(mut c, 0u64, TY_U8), ts.ty)
+            }
             let _ = eat_kind(mut c, TK_LPAREN)
             let iv: Val = emit_expr(mut c, 0u8)
             let _ = eat_kind(mut c, TK_RPAREN)
@@ -4038,7 +4059,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
             return emit_result_ctor(mut c, is_err, pv, ts.ty)
         }
         // Shared.new_atomic<T>(v) / Shared.release_atomic(move s) / Shared.with<Atomic<T>, R>(s, { at => body })
-        if src_eq_lit(c.src, t.start, t.end, "Shared") && peek_kind_at(mut c, 1u64) == TK_DOT {
+        if src_eq_lit(c.src, t.start, t.end, "Shared") && peek_kind_at(mut c, 1u64) == TK_DOT && !uses_own_type(mut c, 0u32, 0u32, t) {
             let _ = bump_tok(mut c); let _ = bump_tok(mut c)
             let mnm: LexTok = bump_tok(mut c)
             let s_el: u32 = TY_U64
@@ -4139,7 +4160,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 }
             }
             // Ordering.{Less,Equal,Greater} / T.method(...)
-            if src_eq_lit(c.src, t.start, t.end, "Ordering") {
+            if src_eq_lit(c.src, t.start, t.end, "Ordering") && !uses_own_type(mut c, 0u32, 0u32, t) {
                 c.pos = c.pos + 3u64
                 let ov: u64 = if src_eq_lit(c.src, vt.start, vt.end, "Less") { 0u64 }
                     else if src_eq_lit(c.src, vt.start, vt.end, "Equal") { 1u64 }

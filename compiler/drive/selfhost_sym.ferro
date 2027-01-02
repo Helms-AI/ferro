@@ -1337,6 +1337,106 @@ pub fn skip_fn_type_effects(mut c: Compiler) {
     }
 }
 
+// Types that are part of the language. A program cannot declare a type with one of these names.
+pub fn is_language_type_name(src: str, s: u32, e: u32) -> bool {
+    src_eq_lit(src, s, e, "u64") || src_eq_lit(src, s, e, "i64") || src_eq_lit(src, s, e, "u32") || src_eq_lit(src, s, e, "i32")
+        || src_eq_lit(src, s, e, "u16") || src_eq_lit(src, s, e, "i16") || src_eq_lit(src, s, e, "u8") || src_eq_lit(src, s, e, "i8")
+        || src_eq_lit(src, s, e, "bool") || src_eq_lit(src, s, e, "f64") || src_eq_lit(src, s, e, "str") || src_eq_lit(src, s, e, "Bytes")
+        || src_eq_lit(src, s, e, "Ptr") || src_eq_lit(src, s, e, "Vec") || src_eq_lit(src, s, e, "Option") || src_eq_lit(src, s, e, "Result")
+}
+
+// Library types that programs use without a prefix.
+pub fn is_common_library_type_name(src: str, s: u32, e: u32) -> bool {
+    src_eq_lit(src, s, e, "Ordering") || src_eq_lit(src, s, e, "Atomic") || src_eq_lit(src, s, e, "Shared")
+        || src_eq_lit(src, s, e, "Channel") || src_eq_lit(src, s, e, "Task") || src_eq_lit(src, s, e, "CancelToken") || src_eq_lit(src, s, e, "Box")
+}
+
+// Library types that the compiler provides. A type that the program declares with the same name comes first.
+pub fn is_library_type_name(src: str, s: u32, e: u32) -> bool {
+    is_common_library_type_name(src, s, e)
+        || src_eq_lit(src, s, e, "Fd") || src_eq_lit(src, s, e, "Poller") || src_eq_lit(src, s, e, "IoError") || src_eq_lit(src, s, e, "IoKind")
+        || src_eq_lit(src, s, e, "PollEvent") || src_eq_lit(src, s, e, "Token") || src_eq_lit(src, s, e, "TcpConnectStart")
+        || src_eq_lit(src, s, e, "TimerHeap") || src_eq_lit(src, s, e, "SocketAddr") || src_eq_lit(src, s, e, "Interest")
+}
+
+// True if a name means a type that the program declares, not the library type with that name.
+@noinline
+pub fn uses_own_type(mut c: Compiler, pref_s: u32, pref_e: u32, name: LexTok) -> bool {
+    let has_pref: bool = pref_e > pref_s
+    if has_pref && (src_eq_lit(c.src, pref_s, pref_e, "std") || (pref_e - pref_s > 4u32 && src_eq_lit(c.src, pref_s, pref_s + 4u32, "std."))) { return false }
+    let ns_s: u32 = if has_pref { pref_s } else { c.cur_ns_s }
+    let ns_e: u32 = if has_pref { pref_e } else { c.cur_ns_e }
+    if find_struct_exact_ns(mut c, ns_s, ns_e, name.start, name.end) >= 0i64 || find_enum_exact_ns(mut c, ns_s, ns_e, name.start, name.end) >= 0i64 { return true }
+    if find_struct_idx(mut c, name.start, name.end) < 0i64 && find_enum_idx(mut c, name.start, name.end) < 0i64 { return false }
+    if !has_pref && is_common_library_type_name(c.src, name.start, name.end) {
+        record_err_tok(mut c, "another namespace declares a type with this library name; write its namespace, or `std.` for the library type", name)
+    }
+    true
+}
+
+pub fn check_type_decl_name(mut c: Compiler, name: LexTok) {
+    if is_language_type_name(c.src, name.start, name.end) { record_err_tok(mut c, "this name is a built-in type; choose another name", name) }
+}
+
+@noinline
+pub fn parse_library_type(mut c: Compiler, s: u32, e: u32) -> TypeSpec {
+    if src_eq_lit(c.src, s, e, "Ordering") { return TypeSpec { ty: TY_ORDERING, elem: TY_VOID } }
+    if src_eq_lit(c.src, s, e, "Fd") || src_eq_lit(c.src, s, e, "Poller") || src_eq_lit(c.src, s, e, "IoError") || src_eq_lit(c.src, s, e, "IoKind") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "PollEvent") {
+        return TypeSpec { ty: TY_POLLEV, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Token") {
+        return TypeSpec { ty: TY_TOKEN, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "TcpConnectStart") {
+        return TypeSpec { ty: TY_CONNECT_START, elem: TY_I32 }
+    }
+    if src_eq_lit(c.src, s, e, "TimerHeap") {
+        return TypeSpec { ty: TY_PTR, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "SocketAddr") {
+        return TypeSpec { ty: TY_U64, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Interest") {
+        return TypeSpec { ty: TY_I32, elem: TY_VOID }
+    }
+    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_ATOMIC, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Channel") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_CHAN, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "Task") {
+        let inner_el: u32 = TY_U64
+        if eat_kind(mut c, TK_LT) {
+            let it: TypeSpec = parse_type_spec(mut c)
+            inner_el = it.ty
+            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
+            let _ = eat_gt(mut c)
+        }
+        return TypeSpec { ty: TY_TASK, elem: inner_el }
+    }
+    if src_eq_lit(c.src, s, e, "CancelToken") {
+        return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
+    }
+    TypeSpec { ty: TY_U64, elem: TY_VOID }
+}
+
 @noinline
 pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if eat_kind(mut c, TK_LPAREN) {
@@ -1449,7 +1549,6 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
     if src_eq_lit(c.src, s, e, "str") { return TypeSpec { ty: TY_STR, elem: TY_U8 } }
     if src_eq_lit(c.src, s, e, "Bytes") { return TypeSpec { ty: TY_BYTES, elem: TY_U8 } }
     if src_eq_lit(c.src, s, e, "Ptr") { return TypeSpec { ty: TY_PTR, elem: TY_VOID } }
-    if src_eq_lit(c.src, s, e, "Ordering") { return TypeSpec { ty: TY_ORDERING, elem: TY_VOID } }
     if src_eq_lit(c.src, s, e, "Vec") {
         let el: u32 = TY_U64
         if eat_kind(mut c, TK_LT) {
@@ -1479,63 +1578,8 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
         let rty: u32 = intern_result_ty(mut c, okt.ty, okt.elem, errt.ty, errt.elem)
         return TypeSpec { ty: rty, elem: okt.ty }
     }
-    if src_eq_lit(c.src, s, e, "Fd") || src_eq_lit(c.src, s, e, "Poller") || src_eq_lit(c.src, s, e, "IoError") || src_eq_lit(c.src, s, e, "IoKind") {
-        return TypeSpec { ty: TY_I32, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "PollEvent") {
-        return TypeSpec { ty: TY_POLLEV, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Token") {
-        return TypeSpec { ty: TY_TOKEN, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "TcpConnectStart") {
-        return TypeSpec { ty: TY_CONNECT_START, elem: TY_I32 }
-    }
-    if src_eq_lit(c.src, s, e, "TimerHeap") {
-        return TypeSpec { ty: TY_PTR, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "SocketAddr") {
-        return TypeSpec { ty: TY_U64, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Interest") {
-        return TypeSpec { ty: TY_I32, elem: TY_VOID }
-    }
-    if src_eq_lit(c.src, s, e, "Atomic") || src_eq_lit(c.src, s, e, "Shared") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_ATOMIC, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "Channel") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_CHAN, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "Task") {
-        let inner_el: u32 = TY_U64
-        if eat_kind(mut c, TK_LT) {
-            let it: TypeSpec = parse_type_spec(mut c)
-            inner_el = it.ty
-            while eat_kind(mut c, TK_COMMA) { let _ = parse_type_spec(mut c) }
-            let _ = eat_gt(mut c)
-        }
-        return TypeSpec { ty: TY_TASK, elem: inner_el }
-    }
-    if src_eq_lit(c.src, s, e, "CancelToken") {
-        return TypeSpec { ty: TY_CANCEL, elem: TY_VOID }
-    }
     if src_eq_lit(c.src, s, e, "Box") {
-        let is_std_box: bool = has_pref && (src_eq_lit(c.src, pref_s, pref_e, "std") || src_eq_lit(c.src, pref_s, pref_e, "std.mem"))
-        let user_box: bool = !has_pref && find_struct_in_ns(mut c, c.cur_ns_s, c.cur_ns_e, s, e) >= 0i64
-        if is_std_box || (!has_pref && !user_box) {
+        if !uses_own_type(mut c, pref_s, pref_e, name_t) {
             let inner_el: u32 = TY_U64
             if eat_kind(mut c, TK_LT) {
                 let it: TypeSpec = parse_type_spec(mut c)
@@ -1544,6 +1588,9 @@ pub fn parse_type_atom(mut c: Compiler) -> TypeSpec {
             }
             return TypeSpec { ty: TY_BOX, elem: inner_el }
         }
+    }
+    if !src_eq_lit(c.src, s, e, "Box") && is_library_type_name(c.src, s, e) && !uses_own_type(mut c, pref_s, pref_e, name_t) {
+        return parse_library_type(mut c, s, e)
     }
     // Optional generic args on user types (instantiate lazily for generic struct/enum templates)
     let targs: Vec<TypeSpec> = Vec.new()
@@ -2609,6 +2656,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_STRUCT {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
+            check_type_decl_name(mut c, nm)
             let tp_s: u32 = c.type_params.len().to_u32()
             let tp_c: u32 = parse_generic_param_list(mut c)
             parse_where_bounds(mut c, tp_s, tp_c)
@@ -2632,6 +2680,7 @@ pub fn collect_all_decls(mut c: Compiler) {
         } else if k == TK_ENUM {
             let _ = bump_tok(mut c)
             let nm: LexTok = bump_tok(mut c)
+            check_type_decl_name(mut c, nm)
             let tp_s: u32 = c.type_params.len().to_u32()
             let tp_c: u32 = parse_generic_param_list(mut c)
             parse_where_bounds(mut c, tp_s, tp_c)
