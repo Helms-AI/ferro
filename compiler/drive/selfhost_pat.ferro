@@ -89,6 +89,7 @@ pub fn emit_deferred(mut c: Compiler, d: DeferInfo) {
         let _ = eat_kind(mut c, TK_SEMI)
         if c.errors == 0u64 && c.pos != d.end_pos { record_err_tok(mut c, "put the deferred code in braces, as in `defer { ... }`", c.toks[d.start_pos]) }
     }
+    refuse_errors(mut c, pend_base)
     while c.defers.len() > sv_defers { let _ = c.defers.pop() }
     for li in 0..later.len() { c.locals[d.local_count + li] = later[li] }
     c.exp_ty = sv_et; c.exp_elem = sv_ee
@@ -892,6 +893,8 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let sv_tr: bool = c.in_try; let sv_hf: bool = c.cur_has_fails; let sv_task: bool = c.in_task
     c.in_try = false
     c.in_task = false
+    let sv_clo: bool = c.in_closure
+    c.in_closure = true
 
     c.fn_allocas.clear()
     c.fn_body.clear()
@@ -989,8 +992,11 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
 
     let last_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        let st_base: u64 = c.err_pending.len()
         last_v = emit_stmt(mut c, true, fti.ret_ty != TY_VOID)
+        if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
     }
+    if c.cur_has_fails { check_pending_declared(mut c, pend_base) } else { refuse_errors(mut c, pend_base) }
     if !c.terminated {
         check_unconsumed_linear(mut c, clo_pbase, clo_tok)
     }
@@ -1028,7 +1034,9 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     c.in_defer = sv_in_defer
     c.in_try = sv_tr; c.cur_has_fails = sv_hf; c.in_task = sv_task
     c.err_mark = sv_mark
-    cut_errors(mut c, pend_base, left_base)
+    c.in_closure = sv_clo
+    for li in left_base..c.err_left.len() { c.err_pending.push(c.err_left[li]) }
+    cut_errors(mut c, c.err_pending.len(), left_base)
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg
@@ -1220,7 +1228,6 @@ pub fn push_fn_errors(mut c: Compiler, fi: FnInfo) {
 priv fn runtime_err_tag(src: str, s: u32, e: u32) -> u32 {
     if src_eq_lit(src, s, e, "sh_sleep_ns") { return ERR_CANCELLED }
     if src_eq_lit(src, s, e, "sh_chan_recv") { return ERR_CHANNEL_CLOSED }
-    if src_eq_lit(src, s, e, "sh_vec_pop_val") { return ERR_UNKNOWN }
     if src_eq_lit(src, s, e, "sh_set_io_errno") || src_eq_lit(src, s, e, "sh_dns_resolve") || src_eq_lit(src, s, e, "sh_fs_read_text")
         || src_eq_lit(src, s, e, "sh_poll_open") || src_eq_lit(src, s, e, "sh_poll_wait") { return ERR_IO }
     if src_eq_lit(src, s, e, "sh_net_accept_nb") || src_eq_lit(src, s, e, "sh_net_connect_finish") || src_eq_lit(src, s, e, "sh_net_connect_start")
@@ -1264,16 +1271,20 @@ pub fn take_errors(mut c: Compiler, base: u64, body_base: u64) -> Vec<u32> {
     out
 }
 
-// True when `race_ok` or `with_timeout` must send its error to the `try` block itself.
+// True when `race_ok` or `with_timeout` sends its error on by itself: to the `try` block around it, or to the caller.
 // When `?`, `catch` or `??` comes next, that looks at the error instead.
-pub fn leaves_to_try(mut c: Compiler) -> bool {
+pub fn leaves_by_itself(mut c: Compiler) -> bool {
     let k: u8 = peek_kind(mut c)
-    c.in_try && k != TK_QMARK && k != TK_CATCH && k != TK_QMARKQMARK
+    (c.in_try || c.cur_has_fails) && k != TK_QMARK && k != TK_CATCH && k != TK_QMARKQMARK
 }
 
-pub fn move_pending_to_left(mut c: Compiler, base: u64) {
-    for i in base..c.err_pending.len() { c.err_left.push(c.err_pending[i]) }
+// Sends the pending errors since `base` on, at a place where the error flag is set
+pub fn leave_with_pending(mut c: Compiler, base: u64) {
+    if !c.in_try { check_pending_declared(mut c, base) }
+    if c.in_try || c.in_closure { for i in base..c.err_pending.len() { c.err_left.push(c.err_pending[i]) } }
     cut_errors(mut c, base, c.err_left.len())
+    emit_leave_with_error(mut c)
+    c.terminated = false
 }
 
 pub fn cut_errors(mut c: Compiler, pending: u64, left: u64) {
@@ -1287,10 +1298,61 @@ pub fn unhandled_msg(c: Compiler, plain: str) -> str {
     plain
 }
 
-// A task ends on its own thread, so nothing can see an error that it leaves behind.
+pub fn push_call_errors(mut c: Compiler, fi: FnInfo, tok: LexTok) {
+    if !fi.has_fails { return () }
+    c.err_at = tok
+    push_fn_errors(mut c, fi)
+}
+
+// Adds the errors of the built-in calls in the generated body that nothing has looked at yet
 @noinline
-pub fn check_task_errors(mut c: Compiler, base: u64, tok: LexTok) {
-    if c.err_pending.len() > base { record_err_tok(mut c, unhandled_msg(c, ""), tok) }
+pub fn note_runtime_errors(mut c: Compiler, body_base: u64) {
+    let before: u64 = c.err_pending.len()
+    push_runtime_errors(mut c, body_base, mut c.err_pending)
+    c.err_mark = c.fn_body.len()
+    if c.err_pending.len() == before || c.pos == 0u64 { return () }
+    // The name of the call stands before its arguments
+    let i: u64 = c.pos - 1u64
+    let depth: u64 = 0u64
+    while i > 0u64 {
+        let k: u8 = c.toks[i].kind
+        if k == TK_RPAREN { depth = depth + 1u64 }
+        if k == TK_LPAREN {
+            if depth <= 1u64 { i = i - 1u64; break }
+            depth = depth - 1u64
+        }
+        i = i - 1u64
+    }
+    c.err_at = c.toks[i]
+}
+
+// The errors since `base` have no one left to handle them, so the call is refused.
+@noinline
+pub fn refuse_errors(mut c: Compiler, base: u64) {
+    if c.err_pending.len() <= base { return () }
+    let raised: Vec<u32> = Vec.new<u32>()
+    for i in base..c.err_pending.len() { raised.push(c.err_pending[i]) }
+    cut_errors(mut c, base, c.err_left.len())
+    let help: str = if c.in_defer || c.in_task { ", and ${unhandled_msg(c, "")}" }
+        else if c.in_try || c.cur_has_fails { "; use `?`, `catch` or `try`" } else { "; use `catch` or `try`" }
+    if check_errors_in(mut c, raised, Vec.new<u32>(), "this call can fail with", help, c.err_at) && has_err(raised, ERR_UNKNOWN) {
+        record_err_tok(mut c, "this call can fail${help}", c.err_at)
+    }
+}
+
+pub fn check_pending_declared(mut c: Compiler, base: u64) {
+    let raised: Vec<u32> = Vec.new<u32>()
+    for i in base..c.err_pending.len() { raised.push(c.err_pending[i]) }
+    check_declared(mut c, raised, c.err_at)
+}
+
+// The last value of a function may hand its error to the caller, like `?`.
+@noinline
+pub fn end_function_errors(mut c: Compiler, base: u64) {
+    if c.cur_has_fails && !c.in_defer && !c.in_task {
+        check_pending_declared(mut c, base)
+        cut_errors(mut c, base, c.err_left.len())
+    } else { refuse_errors(mut c, base) }
 }
 
 priv fn has_err(v: Vec<u32>, tag: u32) -> bool {
@@ -1939,7 +2001,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let ftok: LexTok = peek_tok(mut c)
     let body_v: Val = emit_block(mut c, true)
     check_runtime_room(mut c, body_v.ty, "task result", ftok)
-    check_task_errors(mut c, pend_base, ftok)
+    refuse_errors(mut c, pend_base)
     c.in_fork_depth = sv_fork_d
     c.moved_set = sv_mv_fk
     c.linear_set = sv_lin_fk
@@ -2145,7 +2207,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         let sv_fork_ra: u32 = c.in_fork_depth
         c.in_fork_depth = sv_fork_ra + 1u32
         let atok: LexTok = peek_tok(mut c)
-        let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        let av: Val = if peek_kind(mut c) == TK_LBRACE { emit_block(mut c, true) } else { emit_expr_pass(mut c) }
         if is_race && !c.terminated {
             check_runtime_room(mut c, av.ty, "task result", atok)
             if arm_ret_ty != TY_VOID && av.ty != TY_VOID {
@@ -2299,10 +2361,8 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
     c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 @__sh_err_buf, ptr align 8 %v"); c.fn_body.push_u64(fb_p.to_u64()); c.fn_body.push(", i64 128, i1 false)\n")
     c.fn_body.push("  store i32 %v"); c.fn_body.push_u64(ft_v.to_u64()); c.fn_body.push(", ptr @__sh_err_tag, align 4\n")
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
-    if leaves_to_try(mut c) {
-        move_pending_to_left(mut c, race_base)
-        emit_defers_down_to(mut c, c.try_block_depth, 0u32)
-        emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
+    if leaves_by_itself(mut c) {
+        leave_with_pending(mut c, race_base)
     } else {
         emit_br_lbl(mut c, l_ok_r.to_u64())
     }
@@ -2321,6 +2381,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
 }
 
 pub fn emit_with_timeout(mut c: Compiler) -> Val {
+    let timeout_base: u64 = c.err_pending.len()
     let _ = eat_kind(mut c, TK_LPAREN)
     let dur_v: Val = emit_coerce(mut c, emit_expr(mut c, 0u8), TY_U64)
     let _ = eat_kind(mut c, TK_RPAREN)
@@ -2387,7 +2448,6 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     c.in_try = sv_in
     c.try_catch_lbl = sv_lbl
     c.try_block_depth = sv_tbd
-    let timeout_base: u64 = c.err_pending.len()
     for li in left_base..c.err_left.len() { c.err_pending.push(c.err_left[li]) }
     c.err_pending.push(ERR_TIMEOUT)
     cut_errors(mut c, c.err_pending.len(), left_base)
@@ -2427,18 +2487,13 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     c.fn_body.push("  store i32 9003, ptr @__sh_err_tag, align 4\n")
     emit_br_lbl(mut c, l_chk_err.to_u64())
     emit_lbl_def(mut c, l_chk_err.to_u64())
-    if leaves_to_try(mut c) {
-        move_pending_to_left(mut c, timeout_base)
+    if leaves_by_itself(mut c) {
         let ef2: u32 = fresh_reg(mut c)
-        let try_defers: bool = has_defers(c, c.try_block_depth, 0u32)
-        let l_leave: u32 = if try_defers { fresh_lbl(mut c) } else { c.try_catch_lbl }
+        let l_leave: u32 = fresh_lbl(mut c)
         emit_v_eq(mut c, ef2.to_u64(), "load i1, ptr @__sh_err_flag, align 1\n")
-        c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef2.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_leave.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ret_ok.to_u64()); c.fn_body.push("\n")
-        if try_defers {
-            emit_lbl_def(mut c, l_leave.to_u64())
-            emit_defers_down_to(mut c, c.try_block_depth, 0u32)
-            emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
-        }
+        emit_br_i1(mut c, ef2.to_u64(), l_leave.to_u64(), l_ret_ok.to_u64())
+        emit_lbl_def(mut c, l_leave.to_u64())
+        leave_with_pending(mut c, timeout_base)
     } else {
         emit_br_lbl(mut c, l_ret_ok.to_u64())
     }
@@ -2586,9 +2641,11 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let sv_fork_fn: u32 = c.in_fork_depth
     c.in_fork_depth = sv_fork_fn + 1u32
     while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+        let st_base: u64 = c.err_pending.len()
         last_v = emit_stmt(mut c, true, is_all)
+        if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
     }
-    check_task_errors(mut c, pend_base, idx_nm)
+    refuse_errors(mut c, pend_base)
     if !c.terminated {
         check_unconsumed_linear(mut c, b_locs, idx_nm)
     }

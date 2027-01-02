@@ -374,6 +374,11 @@ pub struct Compiler {
     pub err_left: Vec<u32>,
     // How much of the generated body has had its runtime calls looked at for errors
     pub err_mark: u64,
+    // The last call that can fail, for messages
+    pub err_at: LexTok,
+    // True when the next expression may hand its errors on to the code around it
+    pub err_pass: bool,
+    pub in_closure: bool,
     // True inside the body of a task
     pub in_task: bool,
     pub moved_set: IndexSet,
@@ -646,6 +651,9 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         err_pending: Vec.new(),
         err_left: Vec.new(),
         err_mark: 0u64,
+        err_at: LexTok { kind: TK_EOF, start: 0u32, end: 0u32 },
+        err_pass: false,
+        in_closure: false,
         in_task: false,
         moved_set: empty_set(),
         linear_set: empty_set(),

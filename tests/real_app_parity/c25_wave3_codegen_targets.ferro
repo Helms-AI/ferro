@@ -139,7 +139,7 @@ test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
     assert bin.len() > 0u64
     let dir: str = std.sys.Process.capture_sh("mktemp -d /tmp/c25_and_XXXXXX").trim()
     assert dir.len() > 0u64
-    let src: str = "namespace c25_and;\npub fn ferro_add(a: i64, b: i64) -> i64 { a + b }\npub fn ferro_net_probe() -> i32 { std.sys.Net.socket() }\n"
+    let src: str = "namespace c25_and;\npub fn ferro_add(a: i64, b: i64) -> i64 { a + b }\npub fn ferro_net_probe() -> i32 { std.sys.Net.socket() catch { _ => -1i32 } }\n"
     let host_src: str = "namespace c25_obj;\npub fn host_id(x: i64) -> i64 { x }\n"
     let w1: bool = std.sys.Fs.write_str("${dir}/lib.ferro", src)
     let w2: bool = std.sys.Fs.write_str("${dir}/host.ferro", host_src)

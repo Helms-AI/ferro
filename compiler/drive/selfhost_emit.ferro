@@ -2095,6 +2095,7 @@ pub fn layer_call_target(mut c: Compiler, fn_idx: u64, tok: LexTok) -> u64 {
 @noinline
 pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p: PlaceRef) -> Val {
     let ctok: LexTok = peek_tok(mut c)
+    let name_tok: LexTok = if c.pos > 0u64 { c.toks[c.pos - 1u64] } else { ctok }
     check_fn_needs(mut c, fn_idx, ctok)
     let target: u64 = layer_call_target(mut c, fn_idx, ctok)
     let fi: FnInfo = c.fns[target]
@@ -2274,7 +2275,7 @@ pub fn emit_user_call_impl(mut c: Compiler, fn_idx: u64, has_self: bool, self_p:
         j = j + 1u64
     }
     c.fn_body.push(")\n")
-    push_fn_errors(mut c, fi)
+    push_call_errors(mut c, fi, name_tok)
     if ty_is_buf(fi.ret_ty) { c.buf_rhs_shared = true }
     Val { reg: res_r, ty: fi.ret_ty, elem: fi.ret_elem }
 }
@@ -2703,7 +2704,7 @@ pub fn emit_generic_call_impl(mut c: Compiler, tmpl_idx: u64, has_self: bool, se
         j = j + 1u64
     }
     c.fn_body.push(")\n")
-    push_fn_errors(mut c, fi)
+    push_call_errors(mut c, fi, call_tok)
     if ty_is_buf(fi.ret_ty) { c.buf_rhs_shared = true }
     Val { reg: res_r, ty: fi.ret_ty, elem: fi.ret_elem }
 }
@@ -3341,6 +3342,8 @@ pub fn emit_scalar_method(mut c: Compiler, v: Val, mtok: LexTok, args: Vec<Val>)
         emit_v_eq(mut c, miss.to_u64(), "icmp uge i64 %v"); c.fn_body.push_u64(idx.to_u64()); c.fn_body.push(", %v"); c.fn_body.push_u64(la.to_u64()); c.fn_body.push("\n")
         c.fn_body.push("  store i1 %v"); c.fn_body.push_u64(miss.to_u64()); c.fn_body.push(", ptr @__sh_err_flag, align 1\n")
         c.fn_body.push("  store i32 0, ptr @__sh_err_tag, align 4\n")
+        // Without `?` or `catch`, the length of the text says that nothing was found, so no error is lost
+        c.err_mark = c.fn_body.len()
         return Val { reg: idx, ty: TY_U64, elem: TY_VOID }
     }
     if src_eq_lit(c.src, mtok.start, mtok.end, "trim") {
@@ -3576,7 +3579,9 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         let pre_llin: IndexSet = c.linear_set
         c.loops.push(LoopInfo { cont_lbl: l_hdr, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: c.locals.len() })
         c.terminated = false
+        let body_errs: u64 = c.err_pending.len()
         let _ = emit_block(mut c, false)
+        refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_lmv, pre_llin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", ltok) }
         let lp: LoopInfo = c.loops[c.loops.len() - 1u64]
         let _ = c.loops.pop()
@@ -3738,9 +3743,11 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         if eat_kind(mut c, TK_RPAREN) { return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID } }
         let tup_ty: u32 = c.exp_ty; let tup_el: u32 = c.exp_elem
         set_exp_tuple_elem(mut c, tup_ty, 0u64)
-        let v0: Val = emit_expr(mut c, 0u8)
+        let par_base: u64 = c.err_pending.len()
+        let v0: Val = emit_expr_pass(mut c)
         c.exp_ty = tup_ty; c.exp_elem = tup_el
         if eat_kind(mut c, TK_RPAREN) { return v0 }
+        refuse_errors(mut c, par_base)
         // Tuple literal `(v0, v1, ...)`
         let vals: Vec<Val> = Vec.new()
         vals.push(v0)
@@ -3887,7 +3894,7 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         if !has_catch_ahead { c.exp_ty = TY_VOID; c.exp_elem = TY_VOID }
         let pre_mv: IndexSet = c.moved_set
         c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
-        let tv: Val = if is_blk { emit_block(mut c, true) } else { emit_expr(mut c, 0u8) }
+        let tv: Val = if is_blk { emit_block(mut c, true) } else { emit_expr_pass(mut c) }
         c.in_try = saved_in
         c.try_catch_lbl = saved_lbl
         c.try_block_depth = saved_tbd
@@ -4110,7 +4117,9 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 let sv_locs: u64 = c.locals.len()
                 bind_val_local(mut c, xnm, Val { reg: xv, ty: el_ty, elem: el_el })
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let st_base: u64 = c.err_pending.len()
                     let _ = emit_stmt(mut c, false, false)
+                    refuse_errors(mut c, st_base)
                 }
                 let _ = eat_kind(mut c, TK_RBRACE)
                 while c.locals.len() > sv_locs { let _ = c.locals.pop() }
@@ -4272,7 +4281,9 @@ pub fn emit_primary(mut c: Compiler) -> Val {
                 bind_val_local(mut c, anm, sv)
                 let out_v: Val = Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
                 while peek_kind(mut c) != TK_RBRACE && peek_kind(mut c) != TK_EOF {
+                    let st_base: u64 = c.err_pending.len()
                     out_v = emit_stmt(mut c, true, true)
+                    if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
                 }
                 let _ = eat_kind(mut c, TK_RBRACE)
                 while c.locals.len() > sv_locs { let _ = c.locals.pop() }
@@ -4763,6 +4774,8 @@ pub fn emit_postfix_chain(mut c: Compiler) -> Val {
     let body_base: u64 = c.fn_body.len()
     let cur: Val = emit_primary(mut c)
     while true {
+        note_runtime_errors(mut c, body_base)
+        if peek_kind(mut c) == TK_LBRACK || (peek_kind(mut c) == TK_DOT && !is_newline_dot_variant(mut c)) { refuse_errors(mut c, err_base) }
         if peek_kind(mut c) == TK_DOT && !is_newline_dot_variant(mut c) {
             let _ = bump_tok(mut c)
             let mtok: LexTok = bump_tok(mut c)
@@ -4891,7 +4904,11 @@ pub fn emit_postfix_chain(mut c: Compiler) -> Val {
             if !c.in_try && !c.cur_has_fails { record_err_tok(mut c, unhandled_msg(c, "unhandled ?"), qtok) }
             let gone: Vec<u32> = take_errors(mut c, err_base, body_base)
             if c.in_try { for gi in 0..gone.len() { c.err_left.push(gone[gi]) } }
-            else { check_declared(mut c, gone, qtok) }
+            else {
+                check_declared(mut c, gone, qtok)
+                // The function that takes the closure hands its error on
+                if c.in_closure { for gi in 0..gone.len() { c.err_left.push(gone[gi]) } }
+            }
             let try_defers: bool = c.in_try && has_defers(c, c.try_block_depth, 0u32)
             let fr: u32 = fresh_reg(mut c)
             let ok_l: u32 = fresh_lbl(mut c)
@@ -4972,12 +4989,29 @@ pub fn binop_prec(k: u8) -> u8 {
 
 pub fn emit_expr(mut c: Compiler, min_bp: u8) -> Val {
     let err_base: u64 = c.err_pending.len()
+    let pass: bool = c.err_pass
+    c.err_pass = false
+    let v: Val = emit_expr_inner(mut c, min_bp)
+    if !pass { refuse_errors(mut c, err_base) }
+    v
+}
+
+// For a place that hands the error of its value on: a block, an arm, `try` or `return`
+pub fn emit_expr_pass(mut c: Compiler) -> Val {
+    c.err_pass = true
+    emit_expr(mut c, 0u8)
+}
+
+@noinline
+pub fn emit_expr_inner(mut c: Compiler, min_bp: u8) -> Val {
+    let err_base: u64 = c.err_pending.len()
     let lhs: Val = emit_postfix(mut c)
     while true {
         let op: u8 = peek_kind(mut c)
         let bp: u8 = binop_prec(op)
         if bp == 0u8 || bp < min_bp { break }
         let op_tok: LexTok = bump_tok(mut c)
+        if op != TK_QMARKQMARK || is_option_ty(lhs.ty) { refuse_errors(mut c, err_base) }
 
         // Pattern predicate `<expr> is <pat>`
         if op == TK_IS {
@@ -5365,7 +5399,9 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         } else {
             let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
             c.exp_ty = c.cur_ret_ty; c.exp_elem = c.cur_ret_elem
-            let rv0: Val = emit_expr(mut c, 0u8)
+            let ret_base: u64 = c.err_pending.len()
+            let rv0: Val = emit_expr_pass(mut c)
+            end_function_errors(mut c, ret_base)
             check_val(mut c, rv0, c.cur_ret_ty, c.cur_ret_elem, rtok)
             check_view_escape(mut c, rv0.ty, rtok)
             let rv: Val = emit_coerce(mut c, rv0, c.cur_ret_ty)
@@ -5453,7 +5489,9 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         let pre_wlin: IndexSet = c.linear_set
         c.loops.push(LoopInfo { cont_lbl: l_hdr, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: saved_wlocs })
         c.terminated = false
+        let body_errs: u64 = c.err_pending.len()
         let _ = emit_block(mut c, false)
+        refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_wmv, pre_wlin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", wtok) }
         while c.locals.len() > saved_wlocs { let _ = c.locals.pop() }
         let _ = c.loops.pop()
@@ -5496,7 +5534,9 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         let pre_flin: IndexSet = c.linear_set
         c.loops.push(LoopInfo { cont_lbl: l_stp, exit_lbl: l_ext, res_slot: 0u32, res_ty: TY_VOID, res_elem: TY_VOID, has_val: false, loc_base: saved_locs })
         c.terminated = false
+        let body_errs: u64 = c.err_pending.len()
         let _ = emit_block(mut c, false)
+        refuse_errors(mut c, body_errs)
         if set_differs(c.moved_set, pre_fmv, pre_flin) { record_err_tok(mut c, "cannot consume outer linear value inside loop", vnm) }
         let _ = c.loops.pop()
         while c.locals.len() > saved_locs { let _ = c.locals.pop() }
@@ -5578,7 +5618,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     let etok: LexTok = peek_tok(mut c)
-    let ev: Val = emit_expr(mut c, 0u8)
+    let ev: Val = emit_expr_pass(mut c)
     let had_semi: bool = eat_kind(mut c, TK_SEMI)
     let after_k: u8 = peek_kind(mut c)
     let is_tail: bool = is_last && need_val && !had_semi && (after_k == TK_RBRACE || after_k == TK_COMMA)
@@ -5629,7 +5669,9 @@ pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {
             let dk: u8 = peek_kind(mut c)
             if dk == TK_LBRACE { skip_balanced_braces(mut c) } else { let _ = bump_tok(mut c) }
         } else {
+            let st_base: u64 = c.err_pending.len()
             last_v = emit_stmt(mut c, true, need_val)
+            if peek_kind(mut c) != TK_RBRACE { refuse_errors(mut c, st_base) }
         }
     }
     let _ = eat_kind(mut c, TK_RBRACE)
@@ -5693,7 +5735,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_ret_elem = TY_VOID
             c.cur_fn_idx = -1i32
             c.cur_has_fails = false
-            c.cur_fails.clear(); c.err_pending.clear(); c.err_left.clear(); c.err_mark = 0u64
+            c.cur_fails.clear(); c.err_pending.clear(); c.err_left.clear(); c.err_mark = 0u64; c.err_pass = false; c.in_closure = false
             c.in_task = false
             c.cur_inst_depth = 0u8
             c.moved_set = empty_set()
@@ -5704,6 +5746,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.in_fork_depth = 0u32
             c.terminated = false
             let _ = emit_block(mut c, false)
+            refuse_errors(mut c, 0u64)
             if !c.terminated { c.fn_body.push("  ret void\n") }
             if !c.check_only {
                 c.defs_ir.push("define internal void @__sh_test_")
@@ -5738,7 +5781,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             c.cur_ret_elem = fi.ret_elem
             c.cur_fn_idx = decl.fn_idx.to_i32()
             c.cur_has_fails = fi.has_fails
-            c.err_pending.clear(); c.err_left.clear(); c.err_mark = 0u64
+            c.err_pending.clear(); c.err_left.clear(); c.err_mark = 0u64; c.err_pass = false; c.in_closure = false
             push_fn_errors(mut c, fi)
             c.cur_fails = c.err_pending.clone()
             c.err_pending.clear()
@@ -5830,6 +5873,7 @@ pub fn emit_all_fns(mut c: Compiler) {
             else { fn_hdr.push(") nounwind {\nentry:\n") }
 
             let tail: Val = emit_block(mut c, fi.ret_ty != TY_VOID)
+            end_function_errors(mut c, 0u64)
             if !c.terminated {
                 check_unconsumed_linear(mut c, 0u64, LexTok { kind: TK_IDENT, start: fi.name_s, end: fi.name_e })
                 if fi.ret_ty == TY_VOID {
