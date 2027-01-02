@@ -1,0 +1,138 @@
+// An error that no arm names must never turn into a zero value.
+namespace c44;
+
+enum C44E { V { n: u64 }, W { n: u64 }, X }
+struct C44A { a: u64 }
+struct C44B { w: str }
+
+fn c44_ev(n: u64) -> u64 fails { C44E } {
+    if n == 1u64 { fail C44E.V { n: 11u64 } }
+    if n == 2u64 { fail C44E.W { n: 22u64 } }
+    if n == 3u64 { fail C44E.X }
+    5u64
+}
+fn c44_ab(n: u64) -> u64 fails { C44A, C44B } {
+    if n == 1u64 { fail C44A { a: 7u64 } }
+    if n == 2u64 { fail C44B { w: "b" } }
+    5u64
+}
+
+fn c44_rest(n: u64, mut log: Vec<u64>) -> u64 fails { C44E } {
+    defer log.push(n)
+    let x: u64 = c44_ev(n) catch { C44E.V { n } => n }
+    log.push(100u64)
+    x
+}
+fn c44_one_type(n: u64) -> u64 fails { C44B } { c44_ab(n) catch { C44A { a } => a } }
+fn c44_block(n: u64) -> u64 fails { C44E } { try { c44_ev(n)? } catch { C44E.V { n } => n } }
+
+test "an_error_without_an_arm_goes_to_the_caller" {
+    let log: Vec<u64> = []
+    let r: str = try { let x: u64 = c44_rest(2u64, mut log)?; "value ${x}" } catch { C44E.W { n } => "W${n}", _ => "other" }
+    assert r == "W22"
+    assert log.len() == 1u64
+    assert log[0] == 2u64
+    let s: str = try { let x: u64 = c44_rest(1u64, mut log)?; "value ${x}" } catch { _ => "other" }
+    assert s == "value 11"
+    assert log.len() == 3u64
+    let t: str = try { let x: u64 = c44_one_type(2u64)?; "value ${x}" } catch { C44B { w } => w }
+    assert t == "b"
+    let u: str = try { let x: u64 = c44_block(3u64)?; "value ${x}" } catch { C44E.X => "X", _ => "other" }
+    assert u == "X"
+}
+
+test "an_error_without_an_arm_goes_to_the_try_block_around_it" {
+    let r: str = try { let x: u64 = c44_ev(2u64) catch { C44E.V { n } => n }; "value ${x}" } catch { C44E.W { n } => "W${n}", C44E.X => "X" }
+    assert r == "W22"
+    let s: str = try { let t: str = try { let x: u64 = c44_ev(3u64)?; "value ${x}" } catch { C44E.V { n } => "V" }; t } catch { C44E.W { n } => "W", C44E.X => "X" }
+    assert s == "X"
+}
+
+test "race_ok_and_with_timeout_use_their_own_catch_in_a_try_block" {
+    provide { std.tasks.PoolTasks } {
+        let r: str = try { let x: u64 = race_ok { c44_ev(2u64), c44_ev(2u64) } catch { C44E.W { n } => n, _ => 1u64 }; "value ${x}" } catch { _ => "outer" }
+        assert r == "value 22"
+        let s: str = try { let x: u64 = race_ok { c44_ev(2u64), c44_ev(2u64) } ?? 4u64; "value ${x}" } catch { _ => "outer" }
+        assert s == "value 4"
+        let t: str = try { let x: u64 = with_timeout(std.time.seconds(5i64)) { c44_ev(2u64)? } catch { C44E.W { n } => n, _ => 1u64 }; "value ${x}" } catch { _ => "outer" }
+        assert t == "value 22"
+        let u: str = try { let x: u64 = race_ok { c44_ev(2u64), c44_ev(2u64) } catch { C44E.V { n } => n }; "value ${x}" } catch { C44E.W { n } => "W${n}", C44E.X => "X" }
+        assert u == "W22"
+    }
+}
+
+test "a_task_that_handles_its_errors_works" {
+    provide { std.tasks.PoolTasks } {
+        let r: u64 = scope { let t = fork { c44_ev(2u64) catch { C44E.W { n } => n, _ => 1u64 } }
+            t.join_ok() }
+        assert r == 22u64
+    }
+}
+
+fn c44_slow() -> str {
+    try { std.tasks.sleep(std.time.seconds(5i64))?
+        "woke ${c44_ab(0u64)?}" } catch { C44A { a } => "A", C44B { w } => w }
+}
+
+test "a_task_that_is_cancelled_does_not_stop_the_program" {
+    provide { std.tasks.PoolTasks } {
+        let t0: u64 = std.sys.Clock.now()
+        let r: str = race_ok { c44_slow(), "fast" }
+        assert r == "fast"
+        assert std.sys.Clock.now() - t0 < 4000000000u64
+    }
+}
+
+test "the_compiler_knows_the_errors_of_built_in_calls" {
+    let ch: std.sync.Channel<u16> = std.sync.Channel.unbounded<u16>()
+    ch.close()
+    let port: u16 = ch.recv() catch { std.sync.ChannelClosed {} => 7u16 }
+    assert port == 7u16
+    let text: str = std.sys.Fs.read_text("/c44/no/such/file") catch { std.sys.IoError { .. } => "none" }
+    assert text == "none"
+}
+
+// Gives the errors that the compiler reports for this program.
+priv fn c44_errors(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    let types: str = "enum E { V { n: u64 }, W { n: u64 }, X }\nstruct A { a: u64 }\nstruct B { w: str }\nfn ev(n: u64) -> u64 fails { E } { if n == 1u64 { fail E.V { n: 1u64 } }\n fail E.X }\nfn ab(n: u64) -> u64 fails { A, B } { fail A { a: n } }\n"
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\n${types}${body}\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && if '${bin}' build p.ferro -o p > log 2>&1; then echo builds; else cat log; fi; rm -f p.ferro p log; rmdir '${dir}'")
+    out.trim()
+}
+priv fn c44_main(body: str) -> str { c44_errors("pub fn main() -> u8 { ${body}\n 0u8 }") }
+priv fn c44_tasks(body: str) -> str { c44_main("provide { std.tasks.PoolTasks } { ${body} }") }
+
+test "a_catch_that_misses_an_error_names_it" {
+    assert c44_main("let x: u64 = ev(2u64) catch { E.V { n } => n }").contains("this `catch` has no arm for E.W, E.X; add an arm for it, or a last arm `_`")
+    assert c44_main("let x: u64 = ab(2u64) catch { A { a } => a }").contains("this `catch` has no arm for B")
+    assert c44_main("let x: u64 = try { ev(2u64)? } catch { E.V { n } => n }").contains("no arm for E.W, E.X")
+    assert c44_main("let x: u64 = try { let y: u64 = ev(2u64) catch { E.V { n } => n }; y } catch { E.X => 1u64 }").contains("no arm for E.W;")
+    assert c44_main("defer { let x: u64 = ev(2u64) catch { E.V { n } => n } }").contains("no arm for E.W, E.X")
+    assert c44_tasks("let r: u64 = scope { let t = fork { ev(2u64) catch { E.V { n } => n } }\n t.join_ok() }").contains("no arm for E.W, E.X")
+    assert c44_tasks("let r: u64 = race_ok { ev(2u64), ab(2u64) } catch { E.V { n } => n, E.W { n } => n, E.X => 1u64 }").contains("no arm for A, B")
+    assert c44_tasks("let r: u64 = with_timeout(std.time.seconds(5i64)) { ab(2u64)? } catch { A { a } => a, B { w } => 1u64 }").contains("no arm for Timeout")
+    assert c44_main("let s: str = std.sys.Fs.read_text(\"x\") catch { E.X => \"\" }").contains("no arm for IoError")
+    assert c44_main("let x: u64 = std.num.parse_u64(\"x\") catch { E.X => 1u64 }").contains("cannot tell which errors arrive here; add a last arm `_`")
+    assert c44_main("let x: u64 = ev(2u64) catch { E.V { n } => n, _ => 0u64 }") == "builds"
+}
+
+test "the_fails_list_must_name_every_error_that_leaves" {
+    assert c44_errors("fn f(n: u64) -> u64 fails { B } { ev(n) catch { E.V { n } => n } }\npub fn main() -> u8 { 0u8 }").contains("nor the function's `fails` list has E.W, E.X")
+    assert c44_errors("fn f(n: u64) -> u64 fails { B } { ab(n)? }\npub fn main() -> u8 { 0u8 }").contains("the function's `fails` list does not have A; add it")
+    assert c44_errors("fn f(n: u64) -> u64 fails { B } { fail A { a: n } }\npub fn main() -> u8 { 0u8 }").contains("the function's `fails` list does not have A; add it")
+    assert c44_main("let r: Result<u64, E> = try ab(2u64)").contains("the result has another error type than A, B")
+}
+
+test "a_task_must_handle_its_errors" {
+    let want: str = "a task must handle its own errors; use `catch` inside the task"
+    assert c44_tasks("let r: u64 = scope { let t = fork { ev(2u64) }\n t.join_ok() }").contains(want)
+    assert c44_tasks("let r: u64 = scope { let t = fork { ev(2u64)? }\n t.join_ok() }").contains(want)
+    assert c44_tasks("let r: u64 = scope { let t = fork { fail E.X\n 1u64 }\n t.join_ok() }").contains(want)
+    assert c44_tasks("let s: u64 = try { scope { let t = fork { ev(2u64)? }\n t.join_ok() } } catch { _ => 1u64 }").contains(want)
+    assert c44_tasks("std.tasks.for_n_unordered(4u64, 2u64) { i => let z: u64 = ev(i) }").contains(want)
+    assert c44_tasks("std.tasks.for_n_unordered(4u64, 2u64) { i => let z: u64 = ev(i)? }").contains(want)
+    assert c44_tasks("let r: u64 = scope { let t = fork { return 1u64 }\n t.join_ok() }").contains("a task cannot leave the function")
+}
