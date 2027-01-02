@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `Vec.with_capacity` and `clone()` no longer divide, so programs that handle secrets can forbid divisions.
-- A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays.
+- A list, `str` or `Bytes` that never leaves the function that made it is now freed at the end of its block. Before, its memory stayed until the program ended. A value that is returned, stored, sent, captured or passed as `mut` still stays. The old memory of such a list is also freed when the list grows.
 - **Breaking:** `std.hash.blake3` now returns real BLAKE3, so every digest from it changes. Recompute any digest that you saved. The package hashes in `package.lock` were always real BLAKE3 and stay the same.
 - **Breaking:** `std.crypto.sha256_into` now returns real SHA-256, so its output changes too. The output must be a `[u8; 32]`.
 - **Breaking:** `derive_key` in `pkg/crypto` is now the standard BLAKE3 derive-key mode, so the keys it returns change.

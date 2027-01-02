@@ -23,7 +23,7 @@ To wipe at once, call `wipe()`. It works on `Bytes`, `Vec<T>` and fixed arrays, 
 
 These places are not wiped:
 
-- The old memory of a marked list that grows. Ask for enough room at the start, and do not add more.
+- The old memory of a marked list that grows, if Ferro is not sure that nothing else uses it. See [Limits](limits). Ask for enough room at the start, and do not add more.
 - The old list when you give a marked name a new value. Call `wipe()` first.
 - A marked list that Ferro does not free yet. See [Limits](limits). Call `wipe()` when you are done with it.
 - A text that you make from the list, or memory that the list used before it was marked.

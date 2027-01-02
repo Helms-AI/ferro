@@ -9,7 +9,7 @@
 namespace compiler.selfhost;
 
 // A name that may own its value alone. `param` is the position of a parameter plus 1, or 0 for a `let`.
-pub struct OwnedName { pub name_s: u32, pub slot: u32, pub param: u32, pub kept: bool, pub returned: bool, pub has_end: bool }
+pub struct OwnedName { pub name_s: u32, pub slot: u32, pub param: u32, pub kept: bool, pub returned: bool, pub has_end: bool, pub has_growth: bool }
 
 // If `from` keeps its value, or is not new, then the same is true for `to`
 @derive(Copy)
@@ -37,6 +37,70 @@ pub fn own_begin(mut c: Compiler) {
     c.own_base = c.own_names.len()
     c.lend_at = 0u64
     c.own_call_end = 0u64
+    c.own_stmt_at = 0u64
+    // The body that comes next belongs to no other statement
+    c.own_quiet = true
+    own_body(mut c, true)
+}
+
+// A list that grows leaves its old block. An unfinished part of the same statement can still use that block, as in
+// `v[0] = { v.push(1u64); 2u64 }` or `f(v, { v.push(1u64); 2u64 })`. So the block is freed only after a `push` that
+// is a statement of its own, in blocks that are statements too. Such a block is called quiet here.
+
+// The next block is the body of a statement. `quiet` tells if that statement is in a quiet block.
+pub fn own_body(mut c: Compiler, quiet: bool) { c.own_body_at = if quiet { c.pos + 1u64 } else { 0u64 } }
+
+// Call this at the start of a block. It gives back the old state, for `own_block_end`.
+pub fn own_block_start(mut c: Compiler) -> bool {
+    let before: bool = c.own_quiet
+    c.own_quiet = c.own_body_at == c.pos + 1u64
+    c.own_body_at = 0u64
+    before
+}
+pub fn own_block_end(mut c: Compiler, before: bool) { c.own_quiet = before }
+
+// Call this before each statement of a block
+pub fn own_stmt(mut c: Compiler) { c.own_stmt_at = if c.own_quiet && !c.in_defer { c.pos + 1u64 } else { 0u64 } }
+// True if a statement in a quiet block starts at this token
+pub fn own_at_stmt(c: Compiler, at: u64) -> bool { c.own_stmt_at == at + 1u64 }
+
+// A built-in method is about to run on `p`. Gives the tracked name if this is a `push` whose old block may be freed, or -1.
+@noinline
+pub fn own_push_start(mut c: Compiler, p: PlaceRef, m: LexTok) -> i64 {
+    if c.pos < 3u64 || !own_at_stmt(c, c.pos - 3u64) || p.addr_kind != 0u8 || !ty_is_buf(p.ty) { return -1i64 }
+    c.own_stmt_at = 0u64
+    if c.toks[c.pos - 3u64].kind != TK_IDENT { return -1i64 }
+    if !(src_eq_lit(c.src, m.start, m.end, "push") || src_eq_lit(c.src, m.start, m.end, "push_str") || src_eq_lit(c.src, m.start, m.end, "push_byte")
+        || src_eq_lit(c.src, m.start, m.end, "push_bytes") || src_eq_lit(c.src, m.start, m.end, "push_u64")) { return -1i64 }
+    let li: i64 = find_local_by_slot(mut c, p.reg)
+    if li < 0i64 { return -1i64 }
+    let oi: i64 = find_owned(mut c, li.to_u64())
+    if oi < 0i64 || c.own_names[oi.to_u64()].kept || c.own_names[oi.to_u64()].param > 0u32 { -1i64 } else { oi }
+}
+
+// Remembers the block that the list has now. Call this after the arguments, because they can change the list.
+@noinline
+pub fn own_push_old(mut c: Compiler, oi: i64) {
+    if oi < 0i64 { return () }
+    let slot: u64 = c.own_names[oi.to_u64()].slot.to_u64()
+    let old: u32 = fresh_reg(mut c); let cp: u32 = fresh_reg(mut c); let cap: u32 = fresh_reg(mut c)
+    emit_v_eq(mut c, old.to_u64(), "load ptr, ptr %loc_"); c.fn_body.push_u64(slot); c.fn_body.push(", align 8\n")
+    emit_v_eq(mut c, cp.to_u64(), "getelementptr inbounds %Buf, ptr %loc_"); c.fn_body.push_u64(slot); c.fn_body.push(", i32 0, i32 2\n")
+    emit_v_eq(mut c, cap.to_u64(), "load i64, ptr %v"); c.fn_body.push_u64(cp.to_u64()); c.fn_body.push(", align 8\n")
+    c.own_old_reg = old
+}
+
+// The list has its new item. If it moved, this frees the old block.
+@noinline
+pub fn own_push_done(mut c: Compiler, oi: i64) {
+    if oi < 0i64 { return () }
+    let o: OwnedName = c.own_names[oi.to_u64()]
+    c.fn_body.push("  call void @sh_grown_"); c.fn_body.push_u64(oi.to_u64())
+    c.fn_body.push("(ptr %loc_"); c.fn_body.push_u64(o.slot.to_u64())
+    c.fn_body.push(", ptr %v"); c.fn_body.push_u64(c.own_old_reg.to_u64())
+    c.fn_body.push(", i64 %v"); c.fn_body.push_u64(c.own_old_reg.to_u64() + 2u64); c.fn_body.push(")\n")
+    o.has_growth = true
+    c.own_names[oi.to_u64()] = o
 }
 
 @noinline
@@ -86,7 +150,7 @@ fn can_own(mut c: Compiler, ty: u32, elem: u32) -> bool {
 // Starts to track a parameter, to learn whether the function keeps it
 pub fn own_param(mut c: Compiler, param_idx: u64, name_s: u32, slot: u32) {
     let oi: u64 = c.own_names.len()
-    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: param_idx.to_u32() + 1u32, kept: false, returned: false, has_end: false })
+    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: param_idx.to_u32() + 1u32, kept: false, returned: false, has_end: false, has_growth: false })
     c.own_edges.push(KeepEdge { from: own_node(oi), to: param_node(param_idx) })
     set_flag(mut c.own_params_seen, param_idx)
 }
@@ -142,7 +206,7 @@ pub fn own_let(mut c: Compiler, name_s: u32, slot: u32, ty: u32, elem: u32, from
         if !may_trust(mut c, source.to_u64()) { return () }
         c.own_edges.push(KeepEdge { from: result_node(source.to_u64()), to: own_node(oi) })
     }
-    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: 0u32, kept: false, returned: false, has_end: false })
+    c.own_names.push(OwnedName { name_s: name_s, slot: slot, param: 0u32, kept: false, returned: false, has_end: false, has_growth: false })
 }
 
 // A call that goes through a service, or to code outside Ferro, can do anything
@@ -277,7 +341,7 @@ pub fn own_leave(mut c: Compiler, first: u64) {
     }
 }
 
-// Decides every `@sh_end_N` after all functions are compiled
+// Decides every `@sh_end_N` and `@sh_grown_N` after all functions are compiled
 @noinline
 pub fn emit_own_ends(mut c: Compiler) {
     let kept: Vec<bool> = Vec.new<bool>()
@@ -295,6 +359,10 @@ pub fn emit_own_ends(mut c: Compiler) {
     }
     for i in 0..c.own_names.len() {
         let o: OwnedName = c.own_names[i]
+        if o.has_growth {
+            c.defs_ir.push("@sh_grown_"); c.defs_ir.push_u64(i)
+            c.defs_ir.push(if has_flag(kept, own_node(i)) { " = internal alias void (ptr, ptr, i64), ptr @sh_blk_left\n" } else { " = internal alias void (ptr, ptr, i64), ptr @sh_blk_moved\n" })
+        }
         if !o.has_end { continue }
         let free: bool = !o.returned && !has_flag(kept, own_node(i))
         c.defs_ir.push("@sh_end_"); c.defs_ir.push_u64(i)

@@ -48,7 +48,7 @@ for way in keep plain; do
     echo "$way: $(cat "$work/found") parts found, as expected"
 done
 bad=0
-for way in ends returns fails asks clears copies wipes array; do
+for way in ends returns fails asks clears copies grows wipes array; do
     count "$way"
     echo "$way: $(cat "$work/found") parts found"
     [ "$(cat "$work/found")" = 0 ] || bad=1

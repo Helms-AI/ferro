@@ -71,6 +71,12 @@ fn copies(seed: u64) -> u64 {
     let d: Bytes = b.clone()
     sum(b) + sum(d)
 }
+// The list moves many times, and each old block held a part of the key
+fn grows(seed: u64) -> u64 {
+    let b: Bytes = Bytes.wiped_on_free(16u64)
+    for i in 0..SIZE { b.push_byte(key_byte(seed, i)) }
+    sum(b)
+}
 // No mark here: `wipe()` is the last thing that happens before the memory is freed
 fn wipes(seed: u64) -> u64 {
     let v: Vec<u8> = Vec.with_capacity<u8>(SIZE + 1u64)
@@ -126,6 +132,7 @@ pub fn main() -> u8 {
     else if way == "asks" { t = asks(seed) catch { _ => 1u64 } }
     else if way == "clears" { t = clears(seed) }
     else if way == "copies" { t = copies(seed) }
+    else if way == "grows" { t = grows(seed) }
     else if way == "wipes" { t = wipes(seed) }
     else if way == "array" { t = wipes_array(seed) }
     else { return 2u8 }
