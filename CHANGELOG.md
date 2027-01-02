@@ -65,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The rules for moved values, `Box` and views of a local array now hold for every local of a function. Before, the compiler did not check a function's locals after the first 64, so a large function could use freed memory.
 - In a struct with more than 64 fields, a field after the 64th keeps the value it is given. Before, its default replaced that value.
 - A constant can have any type, such as `const NAME: str = "abc"`, a list or a struct. Before, only numbers and `bool` worked.
+- The documentation no longer says that values are freed when their owner ends, or that `provide { Arena }` frees memory. Limits explains what happens today.
 - `match (try f())` without a declared type now gives the error with its own type, when all errors of the call have one type. Before, `e` was a bare number, and keeping it in an `Option` gave another error than the one that happened.
 - A negative number in text now has its minus sign. Before, `"${x}"` with `x` = -5 gave 18446744073709551611. `push_u64` with a signed number is correct too.
 - `std.num.parse_u64` now fails for a number above 18446744073709551615. Before, 18446744073709551616 gave 0. `parse_i64` and `parse_f64_simple` in `std/parse.ferro` now fail outside their range too.

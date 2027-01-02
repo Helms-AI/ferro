@@ -31,7 +31,7 @@ Use one by its full name, such as `std.hash.sha256(data)`. There is nothing to i
 | `std.heap` | Take the largest item first |
 | `std.slot_map` | Keys that stay valid when items move |
 | `std.soa` | Columns instead of rows |
-| `std.arena` | Free many values at once |
+| `std.arena` | Typed numbers for graph nodes and edges, and checked conversions |
 | `std.option` | A value that may be missing |
 | `std.result` | A value or a failure |
 | `std.tuple` | Compare and hash small groups |

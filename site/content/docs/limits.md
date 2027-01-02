@@ -8,6 +8,12 @@ Ferro is young. Each point below was tested with the released compiler for macOS
 
 Ferro cannot open an encrypted connection yet. `pkg/http` refuses `https://` addresses, and the connection functions in `pkg/tls` refuse to run. Version 0.5.2 did not refuse: it sent `https://` requests unencrypted, so do not use it for them.
 
+## It does not free the memory of lists and text
+
+A list or a `str` keeps its memory until the program ends, even after the function that made it returns. `provide { Arena }` does not change this. A short program does not notice, but a server that runs for days keeps growing.
+
+To keep memory use flat, make one list before a loop, and empty it with `clear()` instead of making a new one each time.
+
 ## It does not check an index
 
 Reading past the end of a list does not stop the program. It returns whatever is there. Compare the index with `len()` yourself.
