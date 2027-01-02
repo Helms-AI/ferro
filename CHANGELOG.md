@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- `pkg/http` could read outside its memory when a server sent a very large chunk size, so a server could crash a client or make it return other data from its memory. The client and `parse_reply` now refuse such a reply. They also refuse a `Content-Length` that is not a number of at most 18 digits. Before, they read it as 0, as no length or as a smaller number. This affects every release up to 0.5.2.
 - `pkg/jwt` used only the first 64 bytes of a secret, so it accepted a token signed with a different secret that starts the same. It now uses the whole secret, as the standard says. Tokens signed with a secret longer than 64 bytes must be issued again. This affects every release up to 0.5.2.
 - `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
 - Ferro has no TLS yet, and now says so. The `tls_bio_*` functions in `pkg/tls` looked like TLS 1.3, but anyone who recorded the traffic could read it. They now refuse to run.

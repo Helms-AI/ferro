@@ -1,0 +1,64 @@
+// Lengths that a server or a client sends. A wrong one must not lead outside the message.
+namespace http
+
+fn len_view(s: str) -> [u8] { std.bytes.of_str(s).view_of() }
+
+// The body after the head, from both readers of chunks. They must agree.
+fn len_chunks(body: str) -> str {
+    let head: str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    let a: str = match decode_chunked_body(len_view("${head}${body}"), head.len()) { .Some(b) => b.to_str() catch { _ => "not text" }, .None => "refused" }
+    let b: str = try { let r: Reply = parse_reply(len_view("${head}${body}"), false)?; r.body.to_str() catch { _ => "not text" } } catch { _ => "refused" }
+    if a == b { a } else { "differ: ${a} and ${b}" }
+}
+
+test "a_chunk_size_stays_inside_the_reply" {
+    assert len_chunks("5\r\nhello\r\n0\r\n\r\n") == "hello"
+    assert len_chunks("00000000000000000005\r\nhello\r\n0\r\n\r\n") == "hello"
+    assert len_chunks("5\r\nhello\r\nA;x=y\r\n0123456789\r\n0\r\n\r\n") == "hello0123456789"
+    let bad: Vec<str> = [
+        // Near the limit of 64 bits. Added to the offset, they come out small again.
+        "ffffffffffffffff", "fffffffffffffffe", "fffffffffffffff0", "ffffffffffffffd0", "ffffffffffffffc0", "ffffffffffffff80", "8000000000000000", "7fffffffffffffff",
+        // Too many digits. Without a limit they wrap to 5.
+        "10000000000000005", "ffff0000000000000005",
+        // 12 bytes follow the size. With its line end, a chunk of 11 bytes needs 13.
+        "b", "c", "d", "100",
+    ]
+    for i in 0..bad.len() { assert len_chunks("${bad[i]}\r\nhello\r\n0\r\n\r\n") == "refused" }
+}
+
+test "every_large_chunk_size_is_refused" {
+    // 300 sizes below 2^64: every one that could land inside the reply after it wraps.
+    let digits: str = "0123456789abcdef"
+    for k in 1..300u64 {
+        let size: str = ""
+        let v: u64 = 0xffffffffffffffffu64 - (k - 1u64)
+        for d in 0..16u64 { size.push_byte(digits.byte((v >> (60u64 - d * 4u64)) & 15u64)) }
+        assert len_chunks("${size}\r\nhello\r\n0\r\n\r\n") == "refused"
+    }
+}
+
+test "a_content_length_must_be_a_number_that_fits" {
+    let good: ParsedHead = parse_response_head(len_view("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")) ?? ParsedHead {}
+    assert good.content_len == 5i64
+    let bad: Vec<str> = ["x", "-1", "5x", "", "9223372036854775808", "18446744073709551615", "18446744073709551616", "18446744073709551621"]
+    for i in 0..bad.len() { assert parse_response_head(len_view("HTTP/1.1 200 OK\r\nContent-Length: ${bad[i]}\r\n\r\nhello")) is .None }
+}
+
+fn len_request(length: str, max_body: u64) -> str {
+    let scan: u64 = 0u64
+    match next_request(len_view("POST / HTTP/1.1\r\nContent-Length: ${length}\r\n\r\nhello"), mut scan, max_body) {
+        Parsed.Whole { req } => "${req.body_len} ${scan}",
+        Parsed.Bad => "bad",
+        Parsed.Incomplete => "incomplete",
+    }
+}
+
+test "a_request_length_stays_inside_the_request" {
+    assert len_request("5", 100u64) == "5 43"
+    assert len_request("6", 100u64) == "incomplete"
+    // Even if the program allows a body of any size.
+    let all: u64 = 0xffffffffffffffffu64
+    let large: Vec<str> = ["18446744073709551615", "18446744073709551600", "18446744073709551580", "9223372036854775807"]
+    for i in 0..large.len() { assert len_request(large[i], all) != "${large[i]} 43" && !len_request(large[i], all).contains(" ") }
+    assert len_request("18446744073709551621", all) == "bad" && len_request("x", all) == "bad"
+}
