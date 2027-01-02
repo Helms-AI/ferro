@@ -126,7 +126,7 @@ fn value_source(mut c: Compiler, from: u64, to: u64) -> i64 {
     if c.toks[i].kind != TK_LPAREN { return -2i64 }
     if c.own_call_end == to { return c.own_call_fn.to_i64() }
     let is_type: bool = src_eq_lit(c.src, first.start, first.end, "Vec") || src_eq_lit(c.src, first.start, first.end, "Bytes")
-    if is_type && (src_eq_lit(c.src, last.start, last.end, "new") || src_eq_lit(c.src, last.start, last.end, "with_capacity")) { return -1i64 }
+    if is_type && (src_eq_lit(c.src, last.start, last.end, "new") || src_eq_lit(c.src, last.start, last.end, "with_capacity") || src_eq_lit(c.src, last.start, last.end, "wiped_on_free")) { return -1i64 }
     if src_eq_lit(c.src, last.start, last.end, "clone") { return -1i64 }
     -2i64
 }
@@ -226,7 +226,7 @@ pub fn own_method(mut c: Compiler, p: PlaceRef, m: LexTok) {
     let safe: bool = src_eq_lit(c.src, m.start, m.end, "len") || src_eq_lit(c.src, m.start, m.end, "is_empty") || src_eq_lit(c.src, m.start, m.end, "cap")
         || src_eq_lit(c.src, m.start, m.end, "push") || src_eq_lit(c.src, m.start, m.end, "push_str") || src_eq_lit(c.src, m.start, m.end, "push_byte")
         || src_eq_lit(c.src, m.start, m.end, "push_bytes") || src_eq_lit(c.src, m.start, m.end, "push_u64") || src_eq_lit(c.src, m.start, m.end, "pop")
-        || src_eq_lit(c.src, m.start, m.end, "clear") || src_eq_lit(c.src, m.start, m.end, "shrink_to_fit") || src_eq_lit(c.src, m.start, m.end, "byte")
+        || src_eq_lit(c.src, m.start, m.end, "clear") || src_eq_lit(c.src, m.start, m.end, "wipe") || src_eq_lit(c.src, m.start, m.end, "shrink_to_fit") || src_eq_lit(c.src, m.start, m.end, "byte")
         || src_eq_lit(c.src, m.start, m.end, "clone") || src_eq_lit(c.src, m.start, m.end, "contains") || src_eq_lit(c.src, m.start, m.end, "starts_with")
     if !safe { own_keep(mut c, li.to_u64()) }
 }

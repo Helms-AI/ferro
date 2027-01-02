@@ -1,0 +1,138 @@
+// `wipe()` writes zeros over a list, and `wiped_on_free` marks a list that is wiped before its memory is freed.
+// These tests read the memory through a second name. ci/ has the search of the whole process memory.
+namespace c54;
+
+struct C54Keys { work: Bytes }
+
+fn c54_key(n: u64) -> Bytes {
+    let b: Bytes = Bytes.wiped_on_free(n)
+    for i in 0..n { b.push_byte(165u8) }
+    b
+}
+fn c54_all(b: Bytes, n: u64, want: u8) -> bool {
+    if b.len() != n { return false }
+    for i in 0..n { if b[i] != want { return false } }
+    true
+}
+fn c54_wipe_it(mut b: Bytes) { b.wipe() }
+
+test "wipe_clears_the_memory_and_the_length" {
+    let a: Bytes = c54_key(64u64)
+    let other: Bytes = a
+    a.wipe()
+    assert a.len() == 0u64
+    assert c54_all(other, 64u64, 0u8)
+}
+test "wipe_covers_what_pop_left_behind" {
+    let a: Bytes = c54_key(64u64)
+    let other: Bytes = a
+    for i in 0..60 { let _ = a.pop() }
+    a.wipe()
+    assert c54_all(other, 64u64, 0u8)
+}
+test "wipe_works_on_a_list_without_the_mark" {
+    let v: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    for i in 0..8 { v.push(7u64) }
+    let other: Vec<u64> = v
+    v.wipe()
+    assert v.len() == 0u64 && other.len() == 8u64
+    for i in 0..8 { assert other[i] == 0u64 }
+}
+test "wipe_clears_an_array_and_keeps_its_size" {
+    let a: [u64; 4] = [7u64; 4]
+    a.wipe()
+    for i in 0..4 { assert a[i] == 0u64 }
+}
+test "wipe_works_through_mut_and_in_a_struct" {
+    let a: Bytes = c54_key(32u64)
+    let other: Bytes = a
+    c54_wipe_it(mut a)
+    assert a.len() == 0u64 && c54_all(other, 32u64, 0u8)
+    let k: C54Keys = C54Keys { work: c54_key(32u64) }
+    let held: Bytes = k.work
+    k.work.wipe()
+    assert k.work.len() == 0u64 && c54_all(held, 32u64, 0u8)
+}
+test "wipe_on_an_empty_list_does_nothing" {
+    let a: Bytes = Bytes.new()
+    a.wipe()
+    a.wipe()
+    a.push_byte(1u8)
+    assert a.len() == 1u64 && a[0] == 1u8
+}
+test "a_wiped_list_can_be_used_again" {
+    let a: Bytes = c54_key(16u64)
+    a.wipe()
+    for i in 0..200 { a.push_byte(3u8) }
+    assert c54_all(a, 200u64, 3u8)
+}
+test "clear_on_a_marked_list_wipes_it" {
+    let a: Bytes = c54_key(64u64)
+    let other: Bytes = a
+    a.clear()
+    assert a.len() == 0u64 && c54_all(other, 64u64, 0u8)
+}
+test "a_copy_of_a_marked_list_is_marked" {
+    let a: Bytes = c54_key(64u64)
+    let b: Bytes = a.clone()
+    let other: Bytes = b
+    b.clear()
+    assert c54_all(other, 64u64, 0u8)
+    assert c54_all(a, 64u64, 165u8)
+}
+test "a_marked_list_that_grew_is_still_marked" {
+    let a: Bytes = Bytes.wiped_on_free(4u64)
+    for i in 0..500 { a.push_byte(165u8) }
+    let other: Bytes = a
+    a.clear()
+    assert c54_all(other, 500u64, 0u8)
+}
+test "growing_does_not_wipe_the_items_of_another_name" {
+    let a: Bytes = c54_key(64u64)
+    let other: Bytes = a
+    for i in 0..500 { a.push_byte(165u8) }
+    assert c54_all(other, 64u64, 165u8) && c54_all(a, 564u64, 165u8)
+}
+test "clear_on_a_list_without_the_mark_wipes_nothing" {
+    let v: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    for i in 0..8 { v.push(7u64) }
+    let other: Vec<u64> = v
+    v.clear()
+    for i in 0..8 { assert other[i] == 7u64 }
+}
+// A list of bytes needs one byte more than its items. Without it, the last byte would move a full key to a new block.
+test "a_marked_list_holds_what_was_asked_for" {
+    let a: Bytes = Bytes.wiped_on_free(64u64)
+    let room: u64 = a.cap()
+    for i in 0..64 { a.push_byte(165u8) }
+    assert a.len() == 64u64 && a.cap() == room
+}
+// `push_bytes` takes another way than `push_byte`
+test "push_bytes_keeps_the_mark_and_the_room" {
+    let part: Bytes = Bytes.new()
+    for i in 0..64 { part.push_byte(165u8) }
+    let full: Bytes = Bytes.wiped_on_free(64u64)
+    let room: u64 = full.cap()
+    full.push_bytes(part.view_of())
+    assert full.len() == 64u64 && full.cap() == room
+    for i in 0..9 { full.push_bytes(part.view_of()) }
+    let other: Bytes = full
+    full.clear()
+    assert c54_all(other, 640u64, 0u8)
+}
+test "shrink_to_fit_keeps_the_mark" {
+    let a: Bytes = Bytes.wiped_on_free(10000u64)
+    for i in 0..64 { a.push_byte(165u8) }
+    a.shrink_to_fit()
+    let other: Bytes = a
+    a.clear()
+    assert c54_all(other, 64u64, 0u8)
+}
+test "shrink_to_fit_leaves_no_copy_of_a_shared_marked_list" {
+    let a: Bytes = Bytes.wiped_on_free(10000u64)
+    for i in 0..64 { a.push_byte(165u8) }
+    let other: Bytes = a
+    a.shrink_to_fit()
+    a.wipe()
+    assert c54_all(other, 64u64, 0u8)
+}

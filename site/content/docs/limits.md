@@ -30,6 +30,7 @@ To keep memory use flat in other cases, make one list before a loop, and empty i
 - `push` is safe. Each name sees only what it added itself.
 - `a[0] = 7u64` also changes `b[0]`.
 - `clear()` can change the first item of `b`.
+- `wipe()` sets all items of `b` to zero. That is its purpose. See [Ownership](ownership).
 - `pop()` or `clear()`, and then `push`, can change more items of `b`.
 
 So this gives the last line three times, not three lines:
