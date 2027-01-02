@@ -39,6 +39,7 @@ cmp "$work/a.ll" "$work/b.ll" || { echo "the compiler does not reproduce itself"
 metric=$("$ferro" ratchet --metric)
 [ "$metric" = 0 ] || { echo "ratchet --metric is $metric, not 0" >&2; exit 1; }
 for file in std/math std/mime pkg/tls/lib pkg/jwt/lib tests/real_app_parity/c34_hmac_sha256; do "$ferro" test "$file.ferro"; done
+"$ferro" test pkg/http
 wait
 for log in "$work"/*.log; do
     [ -e "$log" ] || continue

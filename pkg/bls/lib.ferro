@@ -1,4 +1,7 @@
-// Ferro pkg.bls: finite-field modular arithmetic & signature aggregation primitives.
+// WARNING: this is a teaching model, not BLS signatures. It protects nothing.
+// Never use it to sign or to check anything.
+// It does arithmetic modulo a 64-bit number, and `aggregate_tags` only adds numbers. There is no curve,
+// no pairing, no key and no signature here, and the run time depends on the values.
 namespace pkg.bls;
 
 // Goldilocks prime 2^64 - 2^32 + 1 for fast verifiable field group ops.

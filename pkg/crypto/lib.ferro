@@ -1,6 +1,12 @@
 // Ferro pkg.crypto: BLAKE3 key derivation, compiler-barrier constant-time
 // primitives, RFC 2104 HMAC-SHA256, RFC 8446 HKDF-SHA256, RFC 8018 PBKDF2-HMAC-SHA256,
-// RFC 7693 BLAKE2b, RFC 9106 Argon2id (v0x13), strict DER ECDSA, and AWS-LC archive contract.
+// RFC 7693 BLAKE2b, RFC 9106 Argon2id (v0x13), a check of the DER form of ECDSA signatures, and AWS-LC archive names.
+//
+// WARNING: this package does not contain AWS-LC and cannot check an ECDSA signature.
+// - `awslc_enforce_policy` accepts any SHA-256 text that is not all zeros. It does not compare it with a file.
+//   Calculate the hash of your file, and compare it with a value that you trust.
+// - `validate_ecdsa_der` checks only how the bytes are written. A made-up signature passes.
+//   Use a real ECDSA library to verify signatures.
 namespace pkg.crypto;
 
 pub struct InvalidParam {}

@@ -1,4 +1,8 @@
-// Ferro pkg.pool: bounded connection/resource pool with acquire, release & health checks.
+// Ferro pkg.pool: hands out a limited set of numbers, which you can use as places for connections.
+//
+// WARNING: this package does not check that a connection works, and it does not notice a wrong release.
+// If you release a number twice, or one that you did not get, two callers can receive the same number.
+// Release each number once, and check a connection yourself before you use it.
 namespace pkg.pool;
 
 pub struct ResourcePool {
