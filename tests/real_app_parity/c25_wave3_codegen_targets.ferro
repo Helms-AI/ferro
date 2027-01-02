@@ -149,7 +149,8 @@ test "c25_05_android_arm64_bionic_staticlib_and_emit_modes" {
     let dang_rc: i32 = if w2 { std.sys.Process.exec_sh("'${bin}' build '${dir}/host.ferro' --emit >/dev/null 2>&1") } else { 0i32 }
     let ft_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v file >/dev/null 2>&1 && file '${dir}/libferro_probe.a' >'${dir}/ft.txt'") } else { 1i32 }
     let hft_rc: i32 = if obj_rc == 0i32 { std.sys.Process.exec_sh("command -v file >/dev/null 2>&1 && file '${dir}/host.o' >'${dir}/hft.txt'") } else { 1i32 }
-    let ar_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v ar >/dev/null 2>&1 && ar t '${dir}/libferro_probe.a' >'${dir}/art.txt'") } else { 1i32 }
+    // List with the tool that wrote it: Apple `ar` cannot read GNU long member names.
+    let ar_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("if command -v llvm-ar >/dev/null 2>&1; then llvm-ar t '${dir}/libferro_probe.a'; else ar t '${dir}/libferro_probe.a'; fi >'${dir}/art.txt'") } else { 1i32 }
     let nm_rc: i32 = if rc == 0i32 { std.sys.Process.exec_sh("command -v nm >/dev/null 2>&1 && nm '${dir}/libferro_probe.a' >'${dir}/nm.txt'") } else { 1i32 }
     let ft: str = if ft_rc == 0i32 { std.sys.Fs.read_str("${dir}/ft.txt") } else { "" }
     let hft: str = if hft_rc == 0i32 { std.sys.Fs.read_str("${dir}/hft.txt") } else { "" }
