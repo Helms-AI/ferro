@@ -10,7 +10,15 @@ found=$(find . \( -name .git -o -name target \) -prune -o -name '*.blood' -print
 ferro=${1:-}
 if [ -z "$ferro" ]; then
     sh ci/compiler.sh ferro macos-arm64 "$work/ferro"
+    sh ci/compiler.sh ferro-pkg macos-arm64 "$work/ferro-pkg"
     ferro=$work/ferro
+    # These suites start the compiler themselves, so they must find this one and not a released one.
+    suites="compiler/pkg"
+    for name in c20_dot_ferro_ratchet_and_v030 c22_pkg_system c28_package_link_inputs; do suites="$suites tests/real_app_parity/$name.ferro"; done
+    for suite in $suites; do
+        log=$work/$(basename "$suite")
+        { FERRO_BIN=$ferro "$ferro" test "$suite" > "$log.log" 2>&1 || touch "$log.failed"; } &
+    done
 fi
 "$ferro" build compiler/drive --emit-llvm "$work/a.ll" -o "$work/again"
 "$work/again" build compiler/drive --emit-llvm "$work/b.ll" -o "$work/last"
@@ -18,4 +26,10 @@ cmp "$work/a.ll" "$work/b.ll" || { echo "the compiler does not reproduce itself"
 metric=$("$ferro" ratchet --metric)
 [ "$metric" = 0 ] || { echo "ratchet --metric is $metric, not 0" >&2; exit 1; }
 for file in std/math std/mime pkg/tls/lib; do "$ferro" test "$file.ferro"; done
+wait
+for log in "$work"/*.log; do
+    [ -e "$log" ] || continue
+    [ ! -e "${log%.log}.failed" ] || { cat "$log"; echo "$(basename "$log" .log) failed" >&2; exit 1; }
+    echo "$(basename "$log" .log): $(tail -1 "$log")"
+done
 echo "All compiler tests pass"
