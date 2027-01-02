@@ -88,3 +88,7 @@ cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 | [`apps/`](apps/) & [`tools/`](tools/) | Pure-Ferro CLI utilities & developer tools |
 
 See [CHANGELOG.md](CHANGELOG.md), [bench/swarm_perf_ledger.tsv](bench/swarm_perf_ledger.tsv), and [bench/swarm_evolution_log.md](bench/swarm_evolution_log.md) for the full release history and benchmark ledger.
+
+## License
+
+Ferro is published under the [MIT License](LICENSE). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) credits the work it builds on.

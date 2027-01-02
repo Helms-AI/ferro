@@ -1,6 +1,13 @@
 // Ferro pkg.regex: Thompson NFA / PikeVM regex engine supporting alternation (|),
-// capturing/non-capturing groups, {m}/{m,}/{m,n} bounded quantifiers, greedy */+/?,
+// groups (`(...)` and `(?:...)`, without captures), {m}/{m,}/{m,n} bounded quantifiers, greedy */+/?,
 // character classes/ranges, shorthand escapes, CompileOptions.max_ops & ReDoS budget.
+//
+// WARNING: do not use `is_match` to block bad input.
+// - It returns false when nothing matches, but also for a pattern it cannot read and when it reaches its step limit.
+//   A long text can reach that limit, so a match near its end is missed.
+//   Use `compile_with_options` and `find_first`, and refuse the input if they fail.
+// - There are no captures, backreferences, word boundaries, lookaround or lazy quantifiers.
+//   Some of these are read as plain letters, without an error: `\b` matches the letter b.
 namespace pkg.regex;
 
 pub struct Malformed {}

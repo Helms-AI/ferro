@@ -1,4 +1,8 @@
-// Ferro pkg.time: RFC 3339 timestamp parser (YYYY-MM-DDTHH:MM:SSZ) & UTC offset arithmetic.
+// Ferro pkg.time: parser for UTC timestamps in one form: YYYY-MM-DDTHH:MM:SSZ.
+//
+// WARNING: `parse_rfc3339_utc` ignores everything after the seconds.
+// It reads "11:15:30+05:00" as 11:15:30 UTC, which is five hours wrong. It also accepts 31 February.
+// Check that the text has 20 characters and ends in "Z" before you call it, and check the day of the month.
 namespace pkg.time;
 
 @derive(Copy)
