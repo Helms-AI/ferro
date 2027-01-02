@@ -1,4 +1,7 @@
-// Ferro pkg.kzg: finite-field polynomial Horner evaluation & Ruffini quotient witness verification.
+// WARNING: this is a teaching model, not KZG commitments. It protects nothing.
+// Never use it to commit to data or to prove anything.
+// It evaluates and divides polynomials modulo 1000000007. There is no curve and no commitment here:
+// `verify_opening_at` needs the whole polynomial, so it hides and proves nothing.
 namespace pkg.kzg;
 
 pub const FIELD_P: u64 = 1000000007u64
