@@ -8,11 +8,20 @@ Ferro is young. Each point below was tested with the released compiler for macOS
 
 Ferro cannot open an encrypted connection yet. `pkg/http` refuses `https://` addresses, and the connection functions in `pkg/tls` refuse to run. Version 0.5.2 did not refuse: it sent `https://` requests unencrypted, so do not use it for them.
 
-## It does not free the memory of lists and text
+## It frees only some lists and text
 
-A list or a `str` keeps its memory until the program ends, even after the function that made it returns. `provide { Arena }` does not change this. A short program does not notice, but a server that runs for days keeps growing.
+Ferro frees a list or a `str` at the end of its block when it is sure that nothing else can use it. In all other cases the memory stays until the program ends. `provide { Arena }` does not change this. A short program does not notice, but a server that runs for days can keep growing.
 
-To keep memory use flat, make one list before a loop, and empty it with `clear()` instead of making a new one each time. Do this only for a list that you do not keep anywhere else. The next point says why.
+Ferro frees the value when all of this is true:
+
+- It has a name, as in `let v: Vec<u64> = Vec.with_capacity<u64>(100u64)`, and the value is new.
+- You do not return it, store it, send it, or use it in a closure or a task.
+- You do not pass it as `mut`, or to a service or a closure. Another function may read it, if that function does not keep it.
+- You do not take a part of it, as in `v[0..3]`, `v.view_of()` or `s.trim()`.
+
+A list that grows moves to a larger block, and the old block is not freed yet. Use `with_capacity` when you know the size.
+
+To keep memory use flat in other cases, make one list before a loop, and empty it with `clear()` instead of making a new one each time. Do this only for a list that you do not keep anywhere else. The next point says why.
 
 ## Two names can share one list
 

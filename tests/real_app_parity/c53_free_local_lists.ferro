@@ -1,0 +1,519 @@
+// A list or text that never leaves the function that made it is freed when its block ends.
+// The first tests measure memory: each pattern runs 20,000 times with about 10 KB.
+// The other tests check that nothing is freed while another owner can still read it.
+namespace c53;
+
+extern fn getrusage(who: i32, usage: Ptr) -> i32
+
+// The most memory that this program has used so far, in MB
+fn c53_peak_mb() -> u64 {
+    let usage: str = ""
+    for i in 0..256 { usage.push(".") }
+    let _ = getrusage(0i32, usage.as_cstr())
+    let peak: u64 = 0u64
+    for i in 0..8 { peak = peak * 256u64 + usage.byte(39u64 - i).to_u64() }
+    // Linux counts in KB and macOS in bytes
+    if peak < 500000u64 { peak / 1000u64 } else { peak / 1000000u64 }
+}
+
+struct C53Odd { n: u64 }
+
+struct C53Keep { v: Vec<u64> }
+
+fn c53_sum(v: Vec<u64>) -> u64 {
+    let t: u64 = 0u64
+    for i in 0..v.len() { t = t + v[i] }
+    t
+}
+fn c53_sum_twice(v: Vec<u64>) -> u64 { c53_sum(v) + c53_sum(v) }
+fn c53_make(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    v
+}
+fn c53_odd(n: u64) -> u64 fails { C53Odd } {
+    if n % 2u64 == 1u64 { fail C53Odd { n: n } }
+    n
+}
+
+fn c53_plain(n: u64) -> u64 {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    v.len()
+}
+fn c53_passed(n: u64) -> u64 {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    c53_sum_twice(v)
+}
+fn c53_from_maker(n: u64) -> u64 {
+    let v: Vec<u64> = c53_make(n)
+    v[3]
+}
+fn c53_early_return(n: u64) -> u64 {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    if v[0] == n { return v.len() }
+    0u64
+}
+fn c53_question(n: u64) -> u64 fails { C53Odd } {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    let k: u64 = c53_odd(1u64)?
+    v.len() + k
+}
+fn c53_fail(n: u64) -> u64 fails { C53Odd } {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    for i in 0..1250 { v.push(n) }
+    if v.len() > 0u64 { fail C53Odd { n: n } }
+    n
+}
+fn c53_text(text: str) -> u64 {
+    let s: str = text.clone()
+    s.len()
+}
+fn c53_deferred(n: u64) -> u64 {
+    let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+    defer { v[0] = 0u64 }
+    for i in 0..1250 { v.push(n) }
+    v.len()
+}
+
+test "a_list_is_freed_at_the_end_of_its_function" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + c53_plain(i) }
+    assert t == 25000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_after_a_function_only_read_it" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + c53_passed(1u64) }
+    assert t == 50000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_from_another_function_is_freed" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + c53_from_maker(1u64) }
+    assert t == 20000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_at_an_early_return" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + c53_early_return(i) }
+    assert t == 25000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_when_question_mark_leaves" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + (c53_question(i) catch { _ => 1u64 }) }
+    assert t == 20000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_when_fail_leaves" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + (c53_fail(i) catch { _ => 1u64 }) }
+    assert t == 20000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_text_is_freed" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    let text: str = ""
+    for i in 0..1250 { text.push("12345678") }
+    for i in 0..20000 { t = t + c53_text(text) }
+    assert t == 200000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_after_the_deferred_code" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 { t = t + c53_deferred(i) }
+    assert t == 25000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_in_a_loop_is_freed_each_time" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 {
+        let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+        for k in 0..1250 { v.push(i) }
+        t = t + v.len()
+    }
+    assert t == 25000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_at_continue" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 {
+        let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+        for k in 0..1250 { v.push(i) }
+        if v.len() > 0u64 { t = t + 1u64; continue }
+        t = t + 5u64
+    }
+    assert t == 20000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_is_freed_at_break" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 {
+        while true {
+            let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+            for k in 0..1250 { v.push(i) }
+            if v.len() > 0u64 { t = t + 1u64; break }
+        }
+    }
+    assert t == 20000u64
+    assert c53_peak_mb() < start + 40u64
+}
+test "a_list_in_a_task_is_freed" {
+    let start: u64 = c53_peak_mb()
+    let t: u64 = 0u64
+    for i in 0..20000 {
+        scope {
+            let job: Task<u64> = fork {
+                let v: Vec<u64> = Vec.with_capacity<u64>(1250u64)
+                for k in 0..1250 { v.push(1u64) }
+                v.len()
+            }
+            t = t + job.join_ok()
+        }
+    }
+    assert t == 25000000u64
+    assert c53_peak_mb() < start + 40u64
+}
+
+// ---- Values that something else still uses ----
+
+fn c53_same(v: Vec<u64>) -> Vec<u64> { v }
+fn c53_same_later(v: Vec<u64>) -> Vec<u64> { c53_same(v) }
+fn c53_pick(a: Vec<u64>, b: Vec<u64>, first: bool) -> Vec<u64> { if first { a } else { b } }
+fn c53_wrap(v: Vec<u64>) -> C53Keep { C53Keep { v: v } }
+fn c53_some(v: Vec<u64>) -> Option<Vec<u64>> { .Some(v) }
+fn c53_store(v: Vec<u64>, mut all: Vec<Vec<u64>>) { all.push(v) }
+fn c53_store_deep(v: Vec<u64>, mut all: Vec<Vec<u64>>, n: u64) {
+    if n == 0u64 { all.push(v) } else { c53_store_deep(v, mut all, n - 1u64) }
+}
+fn c53_even(v: Vec<u64>, mut k: C53Keep, n: u64) { if n > 0u64 { c53_uneven(v, mut k, n - 1u64) } }
+fn c53_uneven(v: Vec<u64>, mut k: C53Keep, n: u64) { if n > 0u64 { c53_even(v, mut k, n - 1u64) } else { k.v = v } }
+fn c53_any<T>(v: T) -> T { v }
+fn c53_lent(mut v: Vec<u64>, mut k: C53Keep) { k.v = v }
+fn c53_run(f: fn(u64) -> Vec<u64>) -> Vec<u64> { f(1u64) }
+fn c53_shadow(v: Vec<u64>, mut k: C53Keep) {
+    let w: Vec<u64> = v
+    k.v = w
+}
+fn c53_trim_it(s: str) -> str { s.trim() }
+fn c53_field(k: C53Keep) -> Vec<u64> { k.v }
+
+// New lists take any memory that was freed by mistake, so a freed value would change
+fn c53_intact(v: Vec<u64>) -> bool {
+    for r in 0..3 {
+        let junk: Vec<u64> = Vec.with_capacity<u64>(600u64)
+        for i in 0..600 { junk.push(9u64) }
+        if junk[0] != 9u64 { return false }
+    }
+    if v.len() != 600u64 { return false }
+    for i in 0..600 { if v[i] != 5u64 { return false } }
+    true
+}
+fn c53_new() -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(600u64)
+    for i in 0..600 { v.push(5u64) }
+    v
+}
+
+fn c53_r_return(b: bool) -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    if b { return v }
+    let w: Vec<u64> = c53_new()
+    w
+}
+fn c53_r_tail_if(b: bool) -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    let w: Vec<u64> = c53_new()
+    if b { v } else { w }
+}
+fn c53_r_match(o: Option<u64>) -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    match o {
+        .Some(n) => { v },
+        .None => { c53_new() },
+    }
+}
+fn c53_r_same() -> Vec<u64> { let v: Vec<u64> = c53_new()
+    c53_same_later(v) }
+fn c53_r_same_let() -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    let w: Vec<u64> = c53_same_later(v)
+    w
+}
+fn c53_r_pick(b: bool) -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    let w: Vec<u64> = c53_new()
+    c53_pick(v, w, b)
+}
+fn c53_r_struct() -> C53Keep { let v: Vec<u64> = c53_new()
+    C53Keep { v: v } }
+fn c53_r_short() -> C53Keep { let v: Vec<u64> = c53_new()
+    C53Keep { v } }
+fn c53_r_wrap() -> C53Keep { let v: Vec<u64> = c53_new()
+    c53_wrap(v) }
+fn c53_r_option() -> Option<Vec<u64>> { let v: Vec<u64> = c53_new()
+    .Some(v) }
+fn c53_r_some() -> Option<Vec<u64>> { let v: Vec<u64> = c53_new()
+    c53_some(v) }
+fn c53_r_list() -> Vec<Vec<u64>> { let v: Vec<u64> = c53_new()
+    let all: Vec<Vec<u64>> = [v]
+    all }
+fn c53_r_item() -> Vec<u64> { let v: Vec<u64> = c53_new()
+    let all: Vec<Vec<u64>> = []
+    all.push(v)
+    all[0] }
+fn c53_r_popped() -> Vec<u64> {
+    let all: Vec<Vec<u64>> = []
+    all.push(c53_new())
+    let keep: Vec<u64> = all[0]
+    { let gone = all.pop() }
+    keep
+}
+fn c53_r_block() -> Vec<u64> {
+    let v: Vec<u64> = {
+        let w: Vec<u64> = c53_new()
+        w
+    }
+    v
+}
+fn c53_r_assigned() -> Vec<u64> {
+    let out: Vec<u64> = []
+    {
+        let v: Vec<u64> = c53_new()
+        out = v
+    }
+    out
+}
+fn c53_r_generic() -> Vec<u64> { let v: Vec<u64> = c53_new()
+    c53_any(v) }
+fn c53_r_field() -> Vec<u64> { let v: Vec<u64> = c53_new()
+    c53_field(C53Keep { v: v }) }
+fn c53_r_task() -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    scope {
+        let job: Task<Vec<u64>> = fork { v }
+        job.join_ok()
+    }
+}
+fn c53_r_closure() -> Vec<u64> {
+    let v: Vec<u64> = c53_new()
+    c53_run({ one => v })
+}
+fn c53_r_error(b: bool) -> Vec<u64> fails { C53Keep } {
+    let v: Vec<u64> = c53_new()
+    if b { fail C53Keep { v: v } }
+    v
+}
+
+test "a_returned_list_is_not_freed" {
+    assert c53_intact(c53_r_return(true)) && c53_intact(c53_r_return(false))
+    assert c53_intact(c53_r_tail_if(true)) && c53_intact(c53_r_tail_if(false))
+    assert c53_intact(c53_r_match(.Some(1u64))) && c53_intact(c53_r_match(.None))
+    assert c53_intact(c53_r_block()) && c53_intact(c53_r_assigned())
+}
+test "a_list_that_another_function_gives_back_is_not_freed" {
+    assert c53_intact(c53_r_same()) && c53_intact(c53_r_same_let())
+    assert c53_intact(c53_r_pick(true)) && c53_intact(c53_r_pick(false))
+    assert c53_intact(c53_r_generic()) && c53_intact(c53_r_field())
+}
+test "a_list_inside_another_value_is_not_freed" {
+    assert c53_intact(c53_r_struct().v) && c53_intact(c53_r_short().v) && c53_intact(c53_r_wrap().v)
+    let a: Vec<u64> = c53_r_option() ?? []
+    let b: Vec<u64> = c53_r_some() ?? []
+    assert c53_intact(a) && c53_intact(b)
+    let all: Vec<Vec<u64>> = c53_r_list()
+    assert c53_intact(all[0])
+    assert c53_intact(c53_r_item()) && c53_intact(c53_r_popped())
+}
+test "a_list_that_a_function_stored_is_not_freed" {
+    let all: Vec<Vec<u64>> = []
+    let k: C53Keep = C53Keep { v: [] }
+    let m: C53Keep = C53Keep { v: [] }
+    let s: C53Keep = C53Keep { v: [] }
+    {
+        let v: Vec<u64> = c53_new()
+        c53_store(v, mut all)
+        let w: Vec<u64> = c53_new()
+        c53_store_deep(w, mut all, 3u64)
+        let x: Vec<u64> = c53_new()
+        c53_even(x, mut k, 3u64)
+        let y: Vec<u64> = c53_new()
+        c53_lent(mut y, mut m)
+        let z: Vec<u64> = c53_new()
+        c53_shadow(z, mut s)
+    }
+    assert c53_intact(all[0]) && c53_intact(all[1])
+    assert c53_intact(k.v) && c53_intact(m.v) && c53_intact(s.v)
+}
+test "a_list_in_a_task_or_closure_is_not_freed" {
+    assert c53_intact(c53_r_task())
+    assert c53_intact(c53_r_closure())
+    let ch = std.sync.Channel.unbounded<Vec<u64>>()
+    {
+        let v: Vec<u64> = c53_new()
+        ch.send(v)
+    }
+    let got: Vec<u64> = ch.recv() catch { _ => [] }
+    assert c53_intact(got)
+}
+test "a_list_in_an_error_is_not_freed" {
+    let got: Vec<u64> = []
+    let r = try c53_r_error(true)
+    match r {
+        .Ok(v) => { assert v.len() == 0u64 },
+        .Err(e) => { got = e.v },
+    }
+    assert c53_intact(got)
+    let fine: Vec<u64> = c53_r_error(false) catch { _ => [] }
+    assert c53_intact(fine)
+}
+test "a_list_that_a_view_reads_is_not_freed" {
+    let part: [u64] = {
+        let v: Vec<u64> = c53_new()
+        v[0..600]
+    }
+    let all: [u64] = {
+        let v: Vec<u64> = c53_new()
+        v.view_of()
+    }
+    assert c53_intact(c53_new())
+    for i in 0..600 { assert part[i] == 5u64 && all[i] == 5u64 }
+}
+test "a_text_that_another_text_reads_is_not_freed" {
+    let long: str = ""
+    for i in 0..600 { long.push("ab") }
+    let a: str = {
+        let s: str = long.clone()
+        s.trim()
+    }
+    let b: str = {
+        let s: str = long.clone()
+        c53_trim_it(s)
+    }
+    let parts: Vec<str> = {
+        let s: str = long.clone()
+        s.split("b")
+    }
+    let junk: Vec<str> = []
+    for i in 0..5 { junk.push("${long.len()}${long}") }
+    assert a == long && b == long && parts[3] == "a" && junk.len() == 5u64
+}
+test "deferred_code_still_sees_the_list" {
+    let k: C53Keep = C53Keep { v: [] }
+    {
+        let v: Vec<u64> = c53_new()
+        defer { k.v = v }
+        assert v.len() == 600u64
+    }
+    assert c53_intact(k.v)
+}
+test "a_list_of_arrays_that_a_view_reads_is_not_freed" {
+    let part: [u64] = {
+        let rows: Vec<[u64; 4]> = []
+        let row: [u64; 4] = [5u64; 4]
+        for i in 0..200 { rows.push(row) }
+        rows[3].view_of()
+    }
+    assert c53_intact(c53_new())
+    for i in 0..4 { assert part[i] == 5u64 }
+}
+
+// ---- Calls that go through a service or a trait ----
+
+pub service C53Source { fn give(v: Vec<u64>) -> Vec<u64> fn made() -> Vec<u64> }
+pub layer C53Echo: C53Source {
+    fn give(v: Vec<u64>) -> Vec<u64> { v }
+    fn made() -> Vec<u64> { c53_new() }
+}
+pub layer C53Fixed(held: Vec<u64>): C53Source {
+    fn give(v: Vec<u64>) -> Vec<u64> { v }
+    fn made() -> Vec<u64> { held }
+}
+trait C53Self { fn itself(self) -> Vec<u64> }
+impl C53Self for Vec<u64> { fn itself(self) -> Vec<u64> { self } }
+struct C53Box { v: Vec<u64> }
+impl C53Box {
+    fn put(mut self, v: Vec<u64>) { self.v = v }
+    fn take(self) -> Vec<u64> { self.v }
+}
+
+fn c53_s_give() -> Vec<u64> needs { C53Source } { let v: Vec<u64> = c53_new()
+    C53Source.give(v) }
+fn c53_s_made() -> u64 needs { C53Source } {
+    let v: Vec<u64> = C53Source.made()
+    v.len()
+}
+fn c53_t_self() -> Vec<u64> { let v: Vec<u64> = c53_new()
+    v.itself() }
+fn c53_t_put(mut b: C53Box) { let v: Vec<u64> = c53_new()
+    b.put(v) }
+fn c53_t_taken(b: C53Box) -> u64 { let v: Vec<u64> = b.take()
+    v.len() }
+
+test "a_service_can_keep_a_list" {
+    provide { C53Echo } {
+        assert c53_intact(c53_s_give())
+        assert c53_s_made() == 600u64
+    }
+    let held: Vec<u64> = c53_new()
+    provide { C53Fixed(held) } {
+        assert c53_s_made() == 600u64
+        assert c53_intact(c53_new())
+        assert c53_s_made() == 600u64
+    }
+    assert c53_intact(held)
+}
+test "a_method_can_keep_a_list" {
+    assert c53_intact(c53_t_self())
+    let b: C53Box = C53Box { v: [] }
+    c53_t_put(mut b)
+    assert c53_intact(b.v)
+    assert c53_t_taken(b) == 600u64
+    assert c53_intact(b.v)
+}
+
+// ---- Methods that give back the memory of the value itself ----
+
+extern fn strlen(p: Ptr) -> u64
+
+test "a_text_that_a_pointer_reads_is_not_freed" {
+    let long: str = ""
+    for i in 0..600 { long.push("ab") }
+    let p: Ptr = {
+        let s: str = long.clone()
+        s.as_cstr()
+    }
+    let junk: Vec<str> = []
+    for i in 0..5 { junk.push("x${long}") }
+    assert strlen(p) == 1200u64
+}
+test "a_borrowed_value_is_not_freed" {
+    let long: str = ""
+    for i in 0..600 { long.push("ab") }
+    let a: str = {
+        let s: str = long.clone()
+        s.borrow()
+    }
+    let v: Vec<u64> = {
+        let w: Vec<u64> = c53_new()
+        w.borrow()
+    }
+    let junk: Vec<str> = []
+    for i in 0..5 { junk.push("x${long}") }
+    assert a == long && c53_intact(v)
+}
