@@ -12,7 +12,9 @@
   ],
   "archive_files": [
     { "from": "VERSION", "to": "VERSION" },
-    { "from": "README.md", "to": "README.md" }
+    { "from": "README.md", "to": "README.md" },
+    { "from": "LICENSE", "to": "LICENSE" },
+    { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" }
   ],
   "identity_files": [
     { "path": "compiler/drive/build_identity.ferro", "language": "ferro", "namespace": "compiler.selfhost" },

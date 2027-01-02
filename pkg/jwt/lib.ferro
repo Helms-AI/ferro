@@ -1,4 +1,8 @@
 // Ferro pkg.jwt: RFC 7519 JWT Base64URL codec & HS256 HMAC-SHA256 signing/verification.
+//
+// WARNING: `verify_hs256` checks only the signature.
+// It accepts an expired token, and it does not read the header or the claims.
+// After it returns true, check "alg", "exp", "nbf", "iss" and "aud" yourself.
 namespace pkg.jwt;
 
 fn b64url_char(v: u64) -> u8 {
