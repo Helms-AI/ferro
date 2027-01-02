@@ -169,8 +169,8 @@ pub fn build_wire_request(req: ClientRequest, u: Url) -> str {
 
 pub fn ClientReactorConfig.prepare_request(cfg: ClientReactorConfig, move req: ClientRequest, _unused: Option<u64>, addrs: Vec<str>) -> PreparedOpen fails { ClientError } {
     let _ = cfg.allow_http
-    let u: Url = parse_url(req.url) catch {
-        _ => fail ClientError.Request { method: req.method, url: req.url.clone(), kind: RequestError.Connect { detail: "bad url" } },
+    let u: Url = parse_plain_url(req.url) catch {
+        BadUrl { detail } => fail ClientError.Request { method: req.method, url: req.url.clone(), kind: RequestError.Connect { detail: detail } },
     }
     let ip: u32 = if addrs.len() > 0u64 {
         resolve_ipv4_bits(addrs[0u64]) catch {
@@ -216,7 +216,7 @@ pub fn parse_response_head(rx: [u8]) -> Option<ParsedHead> {
             let hk: str = trim_ascii_slice(rx, hp, col)
             let hv: str = trim_ascii_slice(rx, col + 1u64, nl)
             if eq_ascii_ci(hk, "Content-Length") {
-                let cv: u64 = std.num.parse_u64(hv) catch { _ => 0u64 }
+                let .Some(cv) = content_length(hv) else { return .None }
                 clen = cv.to_i64()
             } else if eq_ascii_ci(hk, "Transfer-Encoding") && hv.contains("chunked") {
                 is_ch = true
@@ -243,6 +243,8 @@ pub fn decode_chunked_body(rx: [u8], start: u64) -> Option<std.bytes.Bytes> {
             else if ch >= 97u8 && ch <= 102u8 { cl = cl * 16u64 + (ch - 87u8).to_u64() }
             else if ch >= 65u8 && ch <= 70u8 { cl = cl * 16u64 + (ch - 55u8).to_u64() }
             else { break }
+            // More than the reply holds. Stop before the number wraps.
+            if cl > n { return .None }
             k += 1u64
         }
         p = cr + 2u64
@@ -250,7 +252,7 @@ pub fn decode_chunked_body(rx: [u8], start: u64) -> Option<std.bytes.Bytes> {
             if p + 2u64 <= n { return .Some(out) }
             return .None
         }
-        if p + cl + 2u64 > n { return .None }
+        if cl > n - p || n - p - cl < 2u64 { return .None }
         let di: u64 = 0u64
         while di < cl {
             out.push_byte(rx[p + di])
@@ -550,8 +552,8 @@ pub fn Client.get(url: str) -> ClientResponse fails { ClientError } {
     if std.tasks.scope_cancelled() {
         fail ClientError.Request { method: Method.Get, url: url.clone(), kind: RequestError.Cancelled }
     }
-    let u: Url = parse_url(url) catch {
-        _ => fail ClientError.Request { method: Method.Get, url: url.clone(), kind: RequestError.Connect { detail: "bad url" } },
+    let u: Url = parse_plain_url(url) catch {
+        BadUrl { detail } => fail ClientError.Request { method: Method.Get, url: url.clone(), kind: RequestError.Connect { detail: detail } },
     }
     let ip: u32 = resolve_ipv4_bits(u.host) catch {
         _ => fail ClientError.Request { method: Method.Get, url: url.clone(), kind: RequestError.Connect { detail: "dns failed" } },
@@ -683,4 +685,37 @@ test "http_redirect_auth_header_stripping" {
     assert !should_strip_auth_on_redirect("Example.COM", 443u16, "example.com", 443u16)
     assert should_strip_auth_on_redirect("api.example.com", 443u16, "cdn.example.com", 443u16)
     assert should_strip_auth_on_redirect("example.com", 443u16, "example.com", 8443u16)
+}
+
+test "http_https_is_refused_before_any_byte_leaves" {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 }) catch { _ => { assert false; return } }
+    std.sys.Net.set_nonblocking(listener, true) catch { _ => { assert false; return } }
+    defer std.sys.Net.close_quiet(move listener)
+    let port: u16 = std.sys.Net.local_port(listener) catch { _ => { assert false; return } }
+    let url: str = "https://127.0.0.1:${port}/secret"
+    let why: str = try { let _ = parse_plain_url(url)?; "" } catch { BadUrl { detail } => detail }
+    assert why == https_refusal()
+    assert (try { parse_plain_url("http://127.0.0.1:${port}/")?.port } catch { _ => 0u16 }) == port
+
+    // The reactor: a request that is never prepared cannot be sent.
+    let cfg: ClientReactorConfig = ClientReactorConfig.default()
+    let cfg_ok: bool = try { let _ = cfg.prepare_request(ClientRequest.get(url), .None, [])?; true } catch { _ => false }
+    assert !cfg_ok
+
+    // The proxy path of the server.
+    let conns: Vec<SrvConn> = []
+    conns.push(SrvConn { active: true, phase: 2u8 })
+    let free_slots: Vec<u64> = []
+    let poller: std.sys.Poller = std.sys.Poll.open() catch { _ => { assert false; return } }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    srv_start_pipe(0u64, ClientRequest.get(url), mut conns, mut free_slots, mut poller)
+    assert conns[0u64].u_fd == -1i32
+    assert std.bytes.starts_with(conns[0u64].c_tx.to_str() catch { _ => "" }, "HTTP/1.1 502")
+
+    // The one-shot client.
+    let sent: bool = try { let _ = Client.get(url)?; true } catch { _ => false }
+    assert !sent
+
+    // Nobody connected.
+    assert (try std.sys.Net.accept_nonblocking(listener)) is .Err(_)
 }

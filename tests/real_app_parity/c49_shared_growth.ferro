@@ -1,0 +1,80 @@
+// A list or text that grows must not free the memory that another one still uses.
+namespace c49;
+
+struct C49H { items: Vec<u64> }
+
+priv fn c49_make() -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(4u64)
+    for i in 0..4 { v.push(i) }
+    v
+}
+priv fn c49_same(v: Vec<u64>) -> Vec<u64> { v }
+priv fn c49_grow(mut v: Vec<u64>) { for i in 0..1000 { v.push(1u64) } }
+priv fn c49_keep(mut h: C49H, v: Vec<u64>) { h.items = v }
+// New blocks that would reuse freed memory
+priv fn c49_fill() { for i in 0..50 { let x: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    for k in 0..8 { x.push(77u64) } } }
+priv fn c49_intact(v: Vec<u64>) -> bool {
+    c49_fill()
+    v.len() == 4u64 && v[0] == 0u64 && v[1] == 1u64 && v[2] == 2u64 && v[3] == 3u64
+}
+
+test "a_second_name_keeps_its_items" {
+    let a: Vec<u64> = c49_make()
+    let b: Vec<u64> = a
+    c49_grow(mut a)
+    assert c49_intact(b) && a.len() == 1004u64 && a[3] == 3u64
+    let c: Vec<u64> = c49_make()
+    let d: Vec<u64> = c49_same(c)
+    for i in 0..1000 { d.push(1u64) }
+    assert c49_intact(c)
+}
+
+test "a_struct_keeps_its_items" {
+    let a: Vec<u64> = c49_make()
+    let h: C49H = C49H { items: a }
+    c49_grow(mut a)
+    assert c49_intact(h.items)
+    let g: C49H = h
+    for i in 0..1000 { h.items.push(1u64) }
+    assert c49_intact(g.items)
+    let b: Vec<u64> = c49_make()
+    c49_keep(mut g, b)
+    c49_grow(mut b)
+    assert c49_intact(g.items)
+}
+
+test "a_list_of_lists_keeps_its_items" {
+    let a: Vec<u64> = c49_make()
+    let all: Vec<Vec<u64>> = []
+    all.push(a)
+    c49_grow(mut a)
+    let first: Vec<u64> = all[0]
+    assert c49_intact(first)
+}
+
+test "a_view_keeps_its_items" {
+    let a: Vec<u64> = c49_make()
+    let w: [u64] = a.view_of()
+    c49_grow(mut a)
+    c49_fill()
+    assert w.len() == 4u64 && w[1] == 1u64 && w[3] == 3u64
+}
+
+test "text_keeps_its_letters" {
+    let a: str = ""
+    for i in 0..40 { a.push("x") }
+    let b: str = a
+    for i in 0..1000 { a.push("yz") }
+    let parts: Vec<str> = []
+    for i in 0..50 { let s: str = "q"
+        for k in 0..39 { s.push("q") }
+        parts.push(s) }
+    assert b == "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" && a.len() == 2040u64
+}
+
+test "text_can_be_added_to_itself" {
+    let a: str = "ab"
+    for i in 0..10 { a.push(a) }
+    assert a.len() == 2048u64 && a.byte(2046u64) == 97u8 && a.byte(2047u64) == 98u8
+}

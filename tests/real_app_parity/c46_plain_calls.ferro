@@ -1,0 +1,122 @@
+// A call that can fail must be handled. A plain call gave zero and lost the error.
+namespace c46;
+
+// Builds and runs a program. Gives its output, or the errors of the compiler.
+priv fn c46_out(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    let head: str = "namespace z;\nstruct A { a: u64 }\nstruct P { x: u64 }\nservice Db { fn load(k: u64) -> u64 fails { A } }\nlayer Mem: Db { fn load(k: u64) -> u64 fails { A } { if k == 2u64 { fail A { a: k } }\n k } }\nfn ev(n: u64) -> u64 fails { A } { if n == 2u64 { fail A { a: 22u64 } }\n n }\nfn vo(n: u64) fails { A } { if n == 2u64 { fail A { a: 22u64 } } }\nfn mb(n: u64) -> Option<u64> fails { A } { if n == 2u64 { fail A { a: 22u64 } }\n .None }\nfn id(n: u64) -> u64 { n }\nfn say(s: str) { std.sys.Stdio.write_out(s) }\nfn quiet() { let x: u64 = ev(2u64) catch { _ => 0u64 } }\nimpl P { fn get(self, k: u64) -> u64 fails { A } { if k == 2u64 { fail A { a: k } }\n k } }\n"
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "${head}${body}")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && if '${bin}' build p.ferro -o p > log 2>&1; then ./p; else cat log; fi; rm -f p.ferro p log; rmdir '${dir}'")
+    out.trim()
+}
+
+test "a_result_that_is_not_used_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { ev(2u64)\n say(\"x\")\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { vo(2u64)\n say(\"x\")\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { vo(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let _ = ev(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { for i in 0..3u64 { vo(i) }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+}
+
+test "a_call_inside_an_expression_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { let x: u64 = ev(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = 0u64\n x = ev(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = 1u64 + ev(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = ev(2u64) + 1u64\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = (ev(2u64)) + 1u64\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = id(ev(2u64))\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = ev(ev(2u64)) catch { _ => 1u64 }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { say(\"\${ev(2u64)}\")\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let p: P = P { x: ev(2u64) }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let p: Vec<u64> = [ev(2u64)]\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let p: Vec<u64> = [1u64]\n let y: u64 = p[ev(0u64)]\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: bool = !(ev(2u64) == 1u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = mb(2u64) ?? 3u64\n say(\"\${x}\")\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+}
+
+test "a_call_in_a_condition_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { if ev(2u64) == 0u64 { say(\"x\") }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { while ev(2u64) > 5u64 { say(\"x\") }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { match ev(2u64) { _ => say(\"x\") }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { assert ev(2u64) == 1u64\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+}
+
+test "a_method_or_a_service_call_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { let p: P = P { x: 1u64 }\n let x: u64 = p.get(2u64)\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { provide { Mem } { let x: u64 = Db.load(2u64) }\n 0u8 }\n").contains("this call can fail with A; use `catch` or `try`")
+}
+
+test "a_call_in_deferred_code_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { defer vo(2u64)\n 0u8 }\n").contains("this call can fail with A, and deferred code must handle its own errors; use `catch`")
+    assert c46_out("pub fn main() -> u8 { defer { ev(2u64)\n say(\"x\") }\n 0u8 }\n").contains("this call can fail with A, and deferred code must handle its own errors; use `catch`")
+}
+
+test "a_function_that_can_fail_must_still_pass_the_error_on" {
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { for i in 0..3u64 { vo(i) }\n 1u64 }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { let i: u64 = 0u64\n while i < 3u64 { i = i + 1u64\n vo(i) }\n 1u64 }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { ev(n) + 1u64 }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { let x: u64 = if n == 2u64 { ev(n) } else { 1u64 }\n x }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { if n == 2u64 { vo(n) }\n 5u64 }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("pub fn main() -> u8 { let x: u64 = (try { ev(2u64)\n 5u64 } catch { A { a } => a })\n say(\"\${x}\")\n 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+    assert c46_out("fn run(k: fn(u64) -> u64) -> u64 { k(2u64) }\nfn g(n: u64) -> u64 fails { A } { run({ v => ev(v)? }) + 1u64 }\npub fn main() -> u8 { 0u8 }\n").contains("this call can fail with A; use `?`, `catch` or `try`")
+}
+
+test "a_built_in_call_is_an_error" {
+    assert c46_out("pub fn main() -> u8 { let s: str = std.sys.Fs.read_text(\"/no\")\n say(s)\n 0u8 }\n").contains("this call can fail with IoError; use `catch` or `try`: `read_text`")
+    assert c46_out("pub fn main() -> u8 { let ch: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()\n let x: u64 = ch.recv()\n 0u8 }\n").contains("this call can fail with ChannelClosed")
+    assert c46_out("pub fn main() -> u8 { let s: u64 = std.num.parse_u64(\"x\")\n 0u8 }\n").contains("this call can fail; use `catch` or `try`: `parse_u64`")
+}
+
+test "the_last_value_hands_its_error_on" {
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { ev(n) }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { if n == 2u64 { ev(n) } else { 1u64 } }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { match n { 2u64 => ev(n), _ => 0u64 } }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { defer quiet()\n ev(n) }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { return ev(n) }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { defer quiet()\n return ev(n) }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn g(n: u64) -> u64 fails { A } { let x: u64 = (if n == 2u64 { ev(n) } else { 1u64 })?\n x }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("fn run(k: fn(u64) -> u64) -> u64 { k(2u64) }\nfn g(n: u64) -> u64 fails { A } { run({ v => ev(v)? })? }\npub fn main() -> u8 { let r: str = try { let x: u64 = g(2u64)?; \"OK\${x}\" } catch { A { a } => \"A\${a}\" }\n say(r)\n 0u8 }\n") == "A22"
+    assert c46_out("struct B { b: u64 }\nfn h() -> u64 fails { B } { ev(2u64) }\npub fn main() -> u8 { 0u8 }\n").contains("the function's `fails` list does not have A")
+}
+
+test "a_handled_call_works" {
+    assert c46_out("pub fn main() -> u8 { let p: P = P { x: 1u64 }\n let x: u64 = p.get(2u64) catch { A { a } => 8u64 }\n say(\"\${x}\")\n 0u8 }\n") == "8"
+    assert c46_out("pub fn main() -> u8 { provide { Mem } { let x: u64 = Db.load(2u64) catch { A { a } => 7u64 }\n say(\"\${x}\") }\n 0u8 }\n") == "7"
+    assert c46_out("pub fn main() -> u8 { let x: u64 = (try { ev(2u64) } catch { A { a } => a })\n say(\"\${x}\")\n 0u8 }\n") == "22"
+    assert c46_out("pub fn main() -> u8 { let _ = try ev(2u64)\n say(\"x\")\n 0u8 }\n") == "x"
+    assert c46_out("pub fn main() -> u8 { let x: u64 = (mb(2u64) catch { _ => .None }) ?? 3u64\n say(\"\${x}\")\n 0u8 }\n") == "3"
+    assert c46_out("pub fn main() -> u8 { let x: u64 = ev(2u64) ?? 3u64\n say(\"\${x}\")\n 0u8 }\n") == "3"
+    assert c46_out("pub fn main() -> u8 { provide { std.tasks.PoolTasks } { let x: u64 = with_timeout(std.time.seconds(3i64)) { ev(2u64) } catch { A { a } => a, Timeout => 1u64 }\n say(\"\${x}\") }\n 0u8 }\n") == "22"
+    assert c46_out("pub fn main() -> u8 { let s: str = \"ab\"\n let i: u64 = s.find(\"z\")\n say(\"\${i}\")\n 0u8 }\n") == "2"
+    assert c46_out("pub fn main() -> u8 { let s: str = \"ab\"\n let i: u64 = s.find(\"z\") catch { _ => 9u64 }\n say(\"\${i}\")\n 0u8 }\n") == "9"
+    assert c46_out("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n let _ = v.pop()\n say(\"x\")\n 0u8 }\n") == "x"
+}
+
+struct C46Lost { n: u64 }
+fn c46_fail(n: u64) -> u64 fails { C46Lost } { if n == 2u64 { fail C46Lost { n: 22u64 } }
+    n }
+fn c46_race(mut went_on: Vec<u64>) -> u64 fails { C46Lost } {
+    let x: u64 = race_ok { c46_fail(2u64), c46_fail(2u64) }
+    went_on.push(x)
+    x
+}
+fn c46_timeout(n: u64, mut log: Vec<u64>) -> u64 fails { C46Lost, std.tasks.Timeout } {
+    defer log.push(100u64)
+    let x: u64 = with_timeout(std.time.seconds(5i64)) { c46_fail(n)? }
+    log.push(x)
+    x
+}
+
+test "race_ok_and_with_timeout_hand_their_error_to_the_caller" {
+    provide { std.tasks.PoolTasks } {
+        let log: Vec<u64> = []
+        let a: u64 = c46_race(mut log) catch { C46Lost { n } => n }
+        assert a == 22u64 && log.len() == 0u64
+        let b: u64 = c46_timeout(2u64, mut log) catch { C46Lost { n } => n, std.tasks.Timeout => 1u64 }
+        assert b == 22u64 && log.len() == 1u64
+        let d: u64 = c46_timeout(5u64, mut log) catch { _ => 1u64 }
+        assert d == 5u64 && log.len() == 3u64
+    }
+}

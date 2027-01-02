@@ -1,0 +1,51 @@
+// `catch` finds the error that was raised, and no other.
+namespace c42;
+
+enum C42Many { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39 }
+enum C42Next { Q { s: str }, W }
+enum C42Kind { A { d: str }, B }
+// The variant `C42R` has the name of a struct
+enum C42E { C42R { m: u8, k: C42Kind }, S { n: u16 } }
+struct C42R { z: u8 }
+
+fn c42_many(n: u64) -> u64 fails { C42Many, C42Next } {
+    if n == 1u64 { fail C42Many.V32 }
+    if n == 2u64 { fail C42Many.V39 }
+    fail C42Next.Q { s: "text" }
+}
+fn c42_which(n: u64) -> str {
+    let r: u64 = c42_many(n) catch {
+        C42Next.Q { s } => return s,
+        C42Many.V32 => return "V32",
+        C42Many.V39 => return "V39",
+        _ => return "other"
+    }
+    "none"
+}
+
+test "an_enum_with_many_variants_is_not_taken_for_the_next_one" {
+    assert c42_which(1u64) == "V32"
+    assert c42_which(2u64) == "V39"
+    assert c42_which(3u64) == "text"
+}
+
+fn c42_raise(n: u64) -> u64 fails { C42R, C42E } {
+    if n == 1u64 { fail C42E.C42R { m: 1u8, k: C42Kind.A { d: "variant" } } }
+    if n == 2u64 { fail C42R { z: 4u8 } }
+    fail C42E.S { n: 5u16 }
+}
+fn c42_text(k: C42Kind) -> str { match k { C42Kind.A { d } => d, C42Kind.B => "b" } }
+fn c42_same(n: u64) -> str {
+    let r: u64 = c42_raise(n) catch {
+        C42R { z } => return "struct ${z}",
+        C42E.C42R { m, k } => return c42_text(k),
+        C42E.S { n } => return "S ${n}"
+    }
+    "none"
+}
+
+test "a_variant_with_the_name_of_a_struct_is_the_variant" {
+    assert c42_same(1u64) == "variant"
+    assert c42_same(2u64) == "struct 4"
+    assert c42_same(3u64) == "S 5"
+}

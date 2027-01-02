@@ -1,0 +1,219 @@
+// Deferred code may not lose, change or delay an error, and it runs once on every way out of its block.
+namespace c40;
+
+struct C40Err { why: str }
+enum C40Kind { Num { n: u64 }, Other }
+
+fn c40_log(mut log: str, s: str) { log.push("${s} ") }
+fn c40_bad(s: str) -> u64 fails { C40Err } {
+    if s == "" { return 0u64 }
+    fail C40Err { why: s }
+}
+// Raises an error of its own and handles it
+fn c40_cleanup(mut log: str) {
+    let x: u64 = c40_bad("cleanup") catch { _ => 7u64 }
+    log.push("c${x} ")
+}
+
+fn c40_fail(mut log: str) -> u64 fails { C40Err } {
+    defer c40_log(mut log, "d")
+    fail C40Err { why: "no" }
+}
+fn c40_question(mut log: str) -> u64 fails { C40Err } {
+    defer c40_log(mut log, "d")
+    let y: u64 = c40_bad("bad")?
+    y
+}
+fn c40_last_question(mut log: str) -> u64 fails { C40Err } {
+    defer c40_log(mut log, "d")
+    c40_bad("bad")?
+}
+fn c40_void(mut log: str) fails { C40Err } {
+    defer c40_log(mut log, "d")
+    fail C40Err { why: "void" }
+}
+fn c40_kind(mut log: str) -> u64 fails { C40Kind } {
+    defer c40_cleanup(mut log)
+    fail C40Kind.Num { n: 42u64 }
+}
+
+test "an_error_passes_a_deferred_call" {
+    let log: str = ""
+    let a: str = try { let x: u64 = c40_fail(mut log)?; "lost" } catch { C40Err { why } => why }
+    let b: str = try { let x: u64 = c40_question(mut log)?; "lost" } catch { C40Err { why } => why }
+    let c: str = try { let x: u64 = c40_last_question(mut log)?; "lost" } catch { C40Err { why } => why }
+    let d: str = try { c40_void(mut log)?; "lost" } catch { C40Err { why } => why }
+    assert a == "no"
+    assert b == "bad"
+    assert c == "bad"
+    assert d == "void"
+    assert log == "d d d d "
+}
+
+test "an_error_keeps_its_variant_and_its_value" {
+    let log: str = ""
+    let n: u64 = try { c40_kind(mut log)? } catch { C40Kind.Num { n } => n, _ => 0u64 }
+    assert n == 42u64
+    assert log == "c7 "
+}
+
+fn c40_handled(mut log: str, fails_too: bool) -> u64 fails { C40Err } {
+    defer c40_cleanup(mut log)
+    defer {
+        let s: str = try { let x: u64 = c40_bad("inner")?; "none" } catch { C40Err { why } => why }
+        c40_log(mut log, s)
+    }
+    if fails_too { fail C40Err { why: "first" } }
+    5u64
+}
+
+test "deferred_code_that_handles_its_own_error_changes_nothing" {
+    let log: str = ""
+    let a: str = try { let x: u64 = c40_handled(mut log, true)?; "lost" } catch { C40Err { why } => why }
+    assert a == "first"
+    let b: str = try { let x: u64 = c40_handled(mut log, false)?; "value ${x}" } catch { C40Err { why } => why }
+    assert b == "value 5"
+    assert log == "inner c7 inner c7 "
+}
+
+fn c40_nested(mut log: str, how: u64) -> u64 fails { C40Err } {
+    defer c40_log(mut log, "1")
+    if how < 9u64 {
+        defer c40_log(mut log, "2")
+        defer { defer c40_log(mut log, "4")
+            c40_log(mut log, "3") }
+        if how == 1u64 { return 1u64 }
+        if how == 2u64 { let x: u64 = c40_bad("nested")? }
+        if how == 3u64 { fail C40Err { why: "direct" } }
+    }
+    c40_log(mut log, "end")
+    9u64
+}
+
+test "nested_blocks_run_from_the_inside_out" {
+    let log: str = ""
+    let a: str = try { let x: u64 = c40_nested(mut log, 1u64)?; "value ${x}" } catch { C40Err { why } => why }
+    assert a == "value 1" && log == "3 4 2 1 "
+    log = ""
+    let b: str = try { let x: u64 = c40_nested(mut log, 2u64)?; "value ${x}" } catch { C40Err { why } => why }
+    assert b == "nested" && log == "3 4 2 1 "
+    log = ""
+    let c: str = try { let x: u64 = c40_nested(mut log, 3u64)?; "value ${x}" } catch { C40Err { why } => why }
+    assert c == "direct" && log == "3 4 2 1 "
+    log = ""
+    let d: str = try { let x: u64 = c40_nested(mut log, 4u64)?; "value ${x}" } catch { C40Err { why } => why }
+    assert d == "value 9" && log == "3 4 2 end 1 "
+}
+
+fn c40_loop(mut log: str, how: u64) -> u64 fails { C40Err } {
+    defer c40_log(mut log, "out")
+    for i in 0..3u64 {
+        defer c40_log(mut log, "d${i}")
+        for j in 0..3u64 {
+            defer c40_log(mut log, "i${j}")
+            if j == 0u64 { continue }
+            break
+        }
+        if i == 1u64 && how == 1u64 { break }
+        if i == 1u64 && how == 2u64 { continue }
+        if i == 1u64 && how == 3u64 { return 3u64 }
+        if i == 1u64 && how == 4u64 { let x: u64 = c40_bad("loop")? }
+        c40_log(mut log, "b${i}")
+    }
+    0u64
+}
+
+test "every_way_out_of_a_loop_runs_its_deferred_code" {
+    let log: str = ""
+    let a: u64 = c40_loop(mut log, 1u64) catch { _ => 99u64 }
+    assert a == 0u64 && log == "i0 i1 b0 d0 i0 i1 d1 out "
+    log = ""
+    let b: u64 = c40_loop(mut log, 2u64) catch { _ => 99u64 }
+    assert b == 0u64 && log == "i0 i1 b0 d0 i0 i1 d1 i0 i1 b2 d2 out "
+    log = ""
+    let c: u64 = c40_loop(mut log, 3u64) catch { _ => 99u64 }
+    assert c == 3u64 && log == "i0 i1 b0 d0 i0 i1 d1 out "
+    log = ""
+    let d: str = try { let x: u64 = c40_loop(mut log, 4u64)?; "lost" } catch { C40Err { why } => why }
+    assert d == "loop" && log == "i0 i1 b0 d0 i0 i1 d1 out "
+}
+
+test "leaving_a_try_block_runs_its_deferred_code" {
+    let log: str = ""
+    let a: str = try {
+        defer c40_cleanup(mut log)
+        for i in 0..3u64 {
+            defer c40_log(mut log, "d${i}")
+            let x: u64 = c40_bad(if i == 1u64 { "second" } else { "" })?
+        }
+        "lost"
+    } catch { C40Err { why } => why }
+    assert a == "second"
+    assert log == "d0 d1 c7 "
+}
+
+// The statement after `defer` ends where it ends, so what follows still runs
+fn c40_statements(mut log: str, n: u64) -> u64 {
+    defer c40_log(mut log, "call")
+    defer match n { 1u64 => c40_log(mut log, "one"), _ => c40_log(mut log, "many") }
+    defer if n == 1u64 { c40_log(mut log, "yes") } else { c40_log(mut log, "no") }
+    defer c40_bad("x") catch { _ => 0u64 }
+    let v: Vec<u64> = [1u64]
+    defer v
+        .clear()
+    v.push(2u64)
+    defer log.push("len ")
+    c40_log(mut log, "work${v.len()}")
+    3u64
+}
+
+test "the_code_after_a_deferred_statement_runs" {
+    let log: str = ""
+    let n: u64 = c40_statements(mut log, 1u64)
+    assert n == 3u64
+    assert log == "work2 len yes one call "
+}
+
+fn c40_names(mut log: str, n: u64) -> u64 {
+    let x: u64 = 1u64
+    defer c40_log(mut log, "x${x}")
+    if n == 1u64 {
+        let x: u64 = 2u64
+        c40_log(mut log, "x${x}")
+        return x
+    }
+    0u64
+}
+
+test "deferred_code_uses_the_names_it_could_see" {
+    let log: str = ""
+    let n: u64 = c40_names(mut log, 1u64)
+    assert n == 2u64
+    assert log == "x2 x1 "
+}
+
+priv fn c40_check(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\nstruct B { w: str }\nfn bad(n: u64) -> u64 fails { B } { fail B { w: \"x\" } }\nfn t(n: u64) -> u64 fails { B } { ${body}\n 8u64 }\npub fn main() -> u8 { let x: u64 = t(1u64) catch { _ => 0u64 }\n 0u8 }\n")
+    std.sys.Process.capture_sh("cd '${dir}' && '${bin}' check p.ferro 2>&1; rm -f p.ferro; rmdir '${dir}'")
+}
+
+test "deferred_code_cannot_leave_by_itself" {
+    assert c40_check("defer { let x: u64 = bad(n)? }").contains("deferred code must handle its own errors")
+    assert c40_check("defer { fail B { w: \"y\" } }").contains("deferred code must handle its own errors")
+    assert c40_check("defer { return 3u64 }").contains("deferred code cannot leave the function")
+    assert c40_check("for i in 0..3u64 { defer { break } }").contains("deferred code cannot leave a loop outside it")
+    assert c40_check("for i in 0..3u64 { defer { continue } }").contains("deferred code cannot leave a loop outside it")
+    assert !c40_check("defer { for i in 0..3u64 { if i == 1u64 { continue }\n break } }").contains("error")
+}
+
+test "deferred_code_builds_for_every_target" {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\nstruct B { w: u64 }\nfn add(mut v: Vec<u64>, n: u64) { v.push(n) }\nfn t(mut v: Vec<u64>) -> u64 fails { B } {\n defer add(mut v, 1u64)\n for i in 0..2u64 { defer add(mut v, i)\n if i == 1u64 { break } }\n fail B { w: 3u64 } }\npub fn main() -> u8 { let v: Vec<u64> = []\n let x: u64 = t(mut v) catch { B { w } => w }\n x.to_u8() }\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && for t in macos-arm64 linux-x86_64 linux-aarch64 windows-x86_64 wasm32; do '${bin}' build p.ferro --target \$t --emit obj -o p.o > log 2>&1 || echo \$t; done; rm -f p.ferro p.o log; rmdir '${dir}'")
+    assert out.trim() == ""
+}

@@ -1,4 +1,10 @@
-// Ferro pkg.html: HTML5 entity escaping, tag stripping & element counter.
+// Ferro pkg.html: escaping of & < > and ", tag stripping & element counter.
+//
+// WARNING: this package does not make HTML from other people safe.
+// - `escape_html_bytes` does not escape the single quote. Put attribute values in double quotes only.
+//   It does not check links, scripts or styles, so do not put escaped text there.
+// - `strip_tags` is not a sanitizer. It keeps the text of scripts, and a ">" in an attribute confuses it.
+//   Escape its result before you put it in a page.
 namespace pkg.html;
 
 pub fn escape_html_bytes(src: [u8]) -> Bytes {

@@ -214,10 +214,13 @@ test "c22_04_path_ferro_override_and_workspace_globs" {
     assert std.sys.Process.capture_sh("'${root}/ws_bin'") == "WS_OK_15"
 
     // .Ferro official source via FERRO_PKG_OFFICIAL_REPO records canonical Helms-AI/ferro URL in lock.
+    // The compiler looks for the tag of its own version, so a fixed version here fails at the next release.
+    let version: str = std.sys.Process.capture_sh("sed -n 's/^pub fn ferro_version() -> str { \"\\(.*\\)\" }$/\\1/p' compiler/pkg/model.ferro ferro/compiler/pkg/model.ferro 2>/dev/null").trim()
+    assert version.len() > 0u64
     assert std.sys.Fs.write_str("${root}/official/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
-    assert std.sys.Fs.write_str("${root}/official/pkg/helper/package.ferro", "Package { name: \"helper\", version: \"0.5.2\", caps: [] }\n")
+    assert std.sys.Fs.write_str("${root}/official/pkg/helper/package.ferro", "Package { name: \"helper\", version: \"${version}\", caps: [] }\n")
     assert std.sys.Fs.write_str("${root}/official/pkg/helper/lib.ferro", "namespace helper;\npub fn hi() -> u64 { 99u64 }\n")
-    assert std.sys.Process.exec_sh("git -C '${root}/official' init -q && git -C '${root}/official' config user.email t@t && git -C '${root}/official' config user.name t && git -C '${root}/official' add -A && git -C '${root}/official' commit -q -m init && git -C '${root}/official' tag v0.5.2") == 0i32
+    assert std.sys.Process.exec_sh("git -C '${root}/official' init -q && git -C '${root}/official' config user.email t@t && git -C '${root}/official' config user.name t && git -C '${root}/official' add -A && git -C '${root}/official' commit -q -m init && git -C '${root}/official' tag 'v${version}'") == 0i32
     assert std.sys.Fs.write_str("${root}/off_app/package.ferro", "Package { name: \"off_app\", deps: [Dep { name: \"helper\", source: .Ferro }] }\n")
     assert std.sys.Process.exec_sh("cd '${root}/off_app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 FERRO_PKG_OFFICIAL_REPO='file://${root}/official' '${bin}' pkg lock >/dev/null 2>&1") == 0i32
     let off_lk: str = std.sys.Fs.read_str("${root}/off_app/package.lock")
@@ -384,6 +387,120 @@ test "c22_08_frozen_cold_fetch_and_legacy_workspaces" {
     assert std.sys.Fs.write_str("${root}/leg2/providers/bad.ferro", "namespace bad;\npub fn broken() -> u64 { nonexistent_sym }\n")
     assert std.sys.Process.exec_sh("cd '${root}/leg2' && '${bin}' check . >/dev/null 2>&1") == 0i32
     assert std.sys.Process.exec_sh("cd '${root}/leg2' && '${bin}' test . >/dev/null 2>&1") == 0i32
+
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+// Runs `ferro pkg lock` for a root manifest made of `body`; leaves the output in `${root}/out` and returns the exit code.
+priv fn c22_lock_root(bin: str, root: str, body: str) -> i32 {
+    assert std.sys.Fs.write_str("${root}/app/package.ferro", "Package {\n    name: \"capp\"\n${body}\n}\n")
+    std.sys.Process.exec_sh("rm -f '${root}/app/package.lock'; cd '${root}/app' && FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' pkg lock >'${root}/out' 2>&1")
+}
+
+priv fn c22_git_dep(name: str, url: str, tag: str, path: str, extra: str) -> str {
+    "Dep { name: \"${name}\", source: .Git { url: \"${url}\", tag: \"${tag}\", path: \"${path}\" }${extra} }"
+}
+
+test "c22_09_direct_dep_authority_covers_transitive_edges" {
+    let bin: str = c22_ferro_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c22_direct_authority_test"
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/repo/pkg/mid' '${root}/repo/pkg/leaf' '${root}/repo/alt/leaf' '${root}/fork/pkg/leaf' '${root}/late/pkg/mid2' '${root}/late/pkg/mid3' '${root}/app' '${root}/cache'")
+    let repo: str = "file://${root}/repo"
+    let fork: str = "file://${root}/fork"
+    let late: str = "file://${root}/late"
+    let leaf_src: str = "namespace leaf;\npub fn ok() -> bool { std.sys.Fs.exists(\"/tmp\") }\n"
+    let git_init: str = "init -q && git config user.email t@t && git config user.name t && git add -A && git commit -q -m init && git tag v1"
+
+    // `mid` reaches its sibling `leaf` (.Fs). `alt/leaf` and `fork` hold different packages with the same name.
+    assert std.sys.Fs.write_str("${root}/repo/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/leaf/package.ferro", "Package { name: \"leaf\", version: \"0.1.0\", caps: [.Fs] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/leaf/lib.ferro", leaf_src)
+    assert std.sys.Fs.write_str("${root}/repo/alt/leaf/package.ferro", "Package { name: \"leaf\", version: \"0.1.0\", caps: [.Fs] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/alt/leaf/lib.ferro", leaf_src)
+    assert std.sys.Fs.write_str("${root}/repo/pkg/mid/package.ferro", "Package { name: \"mid\", version: \"0.1.0\", caps: [], deps: [Dep { name: \"leaf\" }] }\n")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/mid/lib.ferro", "namespace mid;\npub fn go() -> bool { leaf.ok() }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/repo' && git ${git_init}") == 0i32
+    assert std.sys.Fs.write_str("${root}/fork/pkg/leaf/package.ferro", "Package { name: \"leaf\", version: \"0.1.0\", caps: [.Fs] }\n")
+    assert std.sys.Fs.write_str("${root}/fork/pkg/leaf/lib.ferro", leaf_src)
+    assert std.sys.Process.exec_sh("cd '${root}/fork' && git ${git_init}") == 0i32
+    // `v2` of `leaf` also wants .Net; `mid2` asks for that version, `mid3` turns on FFI for `leaf` v1.
+    assert std.sys.Fs.write_str("${root}/repo/pkg/leaf/package.ferro", "Package { name: \"leaf\", version: \"0.1.1\", caps: [.Fs, .Net] }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/repo' && git commit -q -a -m v2 && git tag v2") == 0i32
+    assert std.sys.Fs.write_str("${root}/late/pkg/mid2/package.ferro", "Package { name: \"mid2\", caps: [], deps: [${c22_git_dep("leaf", repo, "v2", "pkg/leaf", "")}] }\n")
+    assert std.sys.Fs.write_str("${root}/late/pkg/mid3/package.ferro", "Package { name: \"mid3\", caps: [], deps: [${c22_git_dep("leaf", repo, "v1", "pkg/leaf", ", allow_ffi: true")}] }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/late' && git ${git_init}") == 0i32
+
+    let mid: str = c22_git_dep("mid", repo, "v1", "pkg/mid", "")
+    let mid2: str = c22_git_dep("mid2", late, "v1", "pkg/mid2", "")
+    let mid3: str = c22_git_dep("mid3", late, "v1", "pkg/mid3", "")
+    let leaf: str = c22_git_dep("leaf", repo, "v1", "pkg/leaf", ", caps: [.Fs]")
+    let leaf_bare: str = c22_git_dep("leaf", repo, "v1", "pkg/leaf", "")
+    let leaf_net: str = c22_git_dep("leaf", repo, "v1", "pkg/leaf", ", caps: [.Fs, .Net]")
+    let leaf_ffi: str = c22_git_dep("leaf", repo, "v1", "pkg/leaf", ", caps: [.Fs], allow_ffi: true")
+    let leaf_alt: str = c22_git_dep("leaf", repo, "v1", "alt/leaf", ", caps: [.Fs]")
+    let leaf_fork: str = c22_git_dep("leaf", fork, "v1", "pkg/leaf", ", caps: [.Fs]")
+    let grant: str = "Grant { via: [\"mid\", \"leaf\"], source: .Git { url: \"${repo}\", path: \"pkg/leaf\" }, caps: [.Fs] }"
+
+    // 1. The caps on the direct Dep cover the same package behind `mid`, whichever Dep comes first.
+    assert c22_lock_root(bin, root, "    deps: [${mid}, ${leaf}]") == 0i32
+    let lock_a: str = std.sys.Fs.read_str("${root}/app/package.lock")
+    assert c22_lock_root(bin, root, "    deps: [${leaf}, ${mid}]") == 0i32
+    assert std.sys.Fs.read_str("${root}/app/package.lock") == lock_a
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace capp;\npub fn main() -> u8 { if mid.go() && leaf.ok() { 0u8 } else { 1u8 } }\n")
+    assert std.sys.Process.exec_sh("FERRO_PKG_CACHE='${root}/cache' '${bin}' check '${root}/app' >/dev/null 2>&1") == 0i32
+
+    // 2. The direct Dep still needs its own caps, and a Grant for it stays refused.
+    assert c22_lock_root(bin, root, "    deps: [${mid}, ${leaf_bare}]") == 3i32
+    assert c22_lock_root(bin, root, "    deps: [${mid}, ${leaf}]\n    grants: [${grant}]") == 1i32
+    assert c22_has(std.sys.Fs.read_str("${root}/out"), "remove the Grant")
+
+    // 3. Same name from another path, another repository or a local folder is not covered, and no Grant is suggested.
+    let others: Vec<str> = Vec.new<str>()
+    others.push(leaf_alt)
+    others.push(leaf_fork)
+    others.push("Dep { name: \"leaf\", source: .Path { path: \"../leaf\" } }")
+    let oi: u64 = 0u64
+    while oi < others.len() {
+        assert c22_lock_root(bin, root, "    deps: [${mid}, ${others[oi]}]") == 1i32
+        let err_a: str = std.sys.Fs.read_str("${root}/out")
+        assert c22_has(err_a, "conflicting dependency sources for 'leaf'") && !c22_has(err_a, "Grant")
+        assert c22_lock_root(bin, root, "    deps: [${others[oi]}, ${mid}]") == 1i32
+        assert std.sys.Fs.read_str("${root}/out") == err_a
+        oi = oi + 1u64
+    }
+
+    // 4. Caps beyond the Dep fail closed in both orders; the suggested Dep caps then work.
+    assert c22_lock_root(bin, root, "    deps: [${mid2}, ${leaf}]") == 3i32
+    let more: str = std.sys.Fs.read_str("${root}/out")
+    assert c22_has(more, "via mid2 -> leaf") && c22_has(more, "caps: [.Fs, .Net]") && !c22_has(more, "Grant")
+    assert c22_lock_root(bin, root, "    deps: [${leaf}, ${mid2}]") == 3i32
+    assert c22_lock_root(bin, root, "    deps: [${mid2}, ${leaf_net}]") == 0i32
+    assert c22_lock_root(bin, root, "    deps: [${leaf_net}, ${mid2}]") == 0i32
+
+    // 5. FFI follows the same rule: another package cannot turn it on for a Dep without allow_ffi.
+    assert c22_lock_root(bin, root, "    deps: [${mid3}, ${leaf}]") == 3i32
+    let ffi: str = std.sys.Fs.read_str("${root}/out")
+    assert c22_has(ffi, "caps: [.Fs], allow_ffi: true") && !c22_has(ffi, "Grant")
+    assert c22_lock_root(bin, root, "    deps: [${leaf}, ${mid3}]") == 3i32
+    assert c22_lock_root(bin, root, "    deps: [${mid3}, ${leaf_ffi}]") == 0i32
+
+    // 6. Authority given to tests does not reach production code, but production authority covers tests.
+    assert c22_lock_root(bin, root, "    deps: [${mid}]\n    test_deps: [${leaf}]") == 3i32
+    let prod: str = std.sys.Fs.read_str("${root}/out")
+    assert c22_has(prod, "move its Dep entry to deps") && !c22_has(prod, "Grant")
+    assert c22_lock_root(bin, root, "    deps: [${leaf}]\n    test_deps: [${mid}]") == 0i32
+    assert c22_lock_root(bin, root, "    test_deps: [${mid}, ${leaf}]") == 0i32
+
+    // 7. A Grant cannot lift the root caps ceiling, so none is suggested until the ceiling allows it.
+    assert c22_lock_root(bin, root, "    caps: []\n    deps: [${mid}]") == 3i32
+    let ceil: str = std.sys.Fs.read_str("${root}/out")
+    assert c22_has(ceil, "exceeding root caps ceiling") && !c22_has(ceil, "Grant")
+    assert c22_lock_root(bin, root, "    caps: []\n    deps: [${mid}]\n    grants: [${grant}]") == 3i32
+    assert !c22_has(std.sys.Fs.read_str("${root}/out"), "Grant")
+    assert c22_lock_root(bin, root, "    caps: [.Fs]\n    deps: [${mid}]") == 3i32
+    assert c22_has(std.sys.Fs.read_str("${root}/out"), grant)
+    assert c22_lock_root(bin, root, "    caps: [.Fs]\n    deps: [${mid}]\n    grants: [${grant}]") == 0i32
 
     let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
 }

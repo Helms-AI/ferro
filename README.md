@@ -6,21 +6,21 @@
 
 ## Quick Start
 
-### Install from Release (`v0.5.2`)
+### Install from Release (`v0.6.0`)
 
 Download the prebuilt archive (`ferro` + `ferro-pkg`) for your platform from [GitHub Releases](https://github.com/Helms-AI/ferro/releases/latest):
 
 ```sh
 # macOS (Apple Silicon)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-macos-arm64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-macos-arm64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (x86_64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-x86_64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-linux-x86_64.tar.gz | tar -xz
 ./ferro --version
 
 # Linux (ARM64)
-curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.5.2/ferro-v0.5.2-linux-aarch64.tar.gz | tar -xz
+curl -fsSL https://github.com/Helms-AI/ferro/releases/download/v0.6.0/ferro-v0.6.0-linux-aarch64.tar.gz | tar -xz
 ./ferro --version
 ```
 
@@ -60,10 +60,11 @@ ferro check --offline --frozen path/to/app
 cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 ```
 
-## Highlights (`v0.5.2`)
+## Highlights (`v0.6.0`)
 
-- **100.0% Blood upstream functional parity (`38/38` across Waves 0–5):** Ownership/safety & `Ffi.archives` SHA-256 verification, `std` math/bits/SIMD/test/compress + IEEE-754 fixes, LLVM bulk init/`-Oz`/`--pkg`/WASM trap retire/`android-arm64`, hardened `bsqlite`/`parquet`/`grpc`/`regex`/`xz`, and crypto/TLS/Argon2id/X25519/Ed25519/OTel/MCP/SigV4/font/BibTeX/EPUB.
+- **100.0% Blood upstream functional parity (`38/38` across Waves 0–5):** Ownership/safety & `Ffi.archives` SHA-256 verification, `std` math/bits/SIMD/test/compress + IEEE-754 fixes, LLVM bulk init/`-Oz`/`--pkg`/WASM trap retire/`android-arm64`, hardened `bsqlite`/`parquet`/`grpc`/`regex`/`xz`, and crypto/TLS checks (no TLS connections yet)/Argon2id/OTel/MCP/SigV4/font/BibTeX/EPUB.
 - **Zero-registry GitHub package system & compile-time capabilities:** Pure-Ferro `ferro-pkg` helper (`compiler/pkg/`, `202 KB`) supporting `package.ferro`, `workspace.ferro`, `package.lock` (`schema_version: 1`), dotted package names, BLAKE3 tree hashes, shell-free HTTPS-only POSIX Git transport, MVS/monorepo sibling resolution, closed 10-capability bitmask + `allow_ffi` + root `Grant` gating, and offline `--offline`/`--frozen` compiler verification.
+- **Per-target native libraries:** A package names what it links with `ffi: Ffi { macos: Link { frameworks: ["AppKit"] }, linux: Link { libs: ["gtk-3"] } }`. Targets are `macos`, `linux`, `windows`, `android` and `common`. Every dependent needs `allow_ffi: true` on its `Dep`, or a root `Grant` for a fetched transitive package. Raw linker flags are refused.
 - **Full zero-vtable monomorphized generics & O(1) compiler overhaul:** Generic structs, enums, traits, `impl` blocks, and methods with `where` clauses, turbofish, and unified `MonoEntry` table; intrusive FNV-1a lookup buckets, CoW LLVM type helpers, and `check_only` IR skip (`check_drive` `-72.3%` wall / `-92.7%` insns; `self_build` `-33.3%` wall / `-92.1%` insns).
 
 - **100% `.ferro` root layout & monotonic enforcement:** Clean root layout (`compiler/`, `std/`, `pkg/`, `tests/`, `bench/`, `apps/`, `tools/`, `examples/`, `docs/`) with **0 `.blood` files** anywhere in the repository (`ferro ratchet --metric == 0`).
@@ -79,7 +80,7 @@ cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 |---|---|
 | [`compiler/`](compiler/) | Pure-Ferro self-hosted compiler driver, frontend, static verifier & multi-target LLVM IR backend |
 | [`std/`](std/) | Pure-Ferro standard library (`math`, `mime`, `cli`, `core`, `bytes`, `text`, `sys`, `sync`, `tasks`, …) |
-| [`pkg/`](pkg/) | Pure-Ferro core packages (`http`, `tls`, …) |
+| [`pkg/`](pkg/) | Pure-Ferro core packages (`http`, `sql`, …) |
 | [`tests/`](tests/) | Compiler, runtime, cross-target & real-app parity suites (`tests/real_app_parity/`) |
 | [`bench/`](bench/) | Conformance/performance kernels, receipts & evolution ledger |
 | [`examples/`](examples/) | Showcase Ferro programs (`helios_raytracer.ferro`, `helios_showcase.ferro`, `helios_visualizer.ferro`) |
@@ -87,3 +88,7 @@ cmp -s /tmp/s2.ll /tmp/s3.ll && echo "0-byte self-hosting fixed point"
 | [`apps/`](apps/) & [`tools/`](tools/) | Pure-Ferro CLI utilities & developer tools |
 
 See [CHANGELOG.md](CHANGELOG.md), [bench/swarm_perf_ledger.tsv](bench/swarm_perf_ledger.tsv), and [bench/swarm_evolution_log.md](bench/swarm_evolution_log.md) for the full release history and benchmark ledger.
+
+## License
+
+Ferro is published under the [MIT License](LICENSE). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) credits the work it builds on.

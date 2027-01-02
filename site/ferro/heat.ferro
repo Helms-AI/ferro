@@ -1,0 +1,33 @@
+namespace heat;
+
+/// Heat moves from each cell to its four neighbors.
+/// `plate` says how well each cell conducts it.
+pub fn step(
+    now: [f64],
+    plate: [f64],
+    mut next: [f64],
+    width: u64,
+    height: u64,
+) {
+    let y: u64 = 1u64
+    while y + 1u64 < height {
+        let x: u64 = 1u64
+        while x + 1u64 < width {
+            let i: u64 = y * width + x
+            let beside: f64 = now[i - 1u64] + now[i + 1u64]
+            let above: f64 = now[i - width] + now[i + width]
+            let flow: f64 = beside + above - 4.0 * now[i]
+            next[i] = (now[i] + plate[i] * flow) * 0.9997
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+test "heat leaves the middle cell" {
+    let now: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    let plate: Vec<f64> = [0.25, 0.25, 0.25, 0.25, 0.125, 0.25, 0.25, 0.25, 0.25]
+    let next: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0]
+    step(now, plate, mut next, 3u64, 3u64)
+    assert next[4] == 0.49985
+}

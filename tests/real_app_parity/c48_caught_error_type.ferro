@@ -1,0 +1,32 @@
+// `try` without a declared result type gives the error with its own type and data.
+namespace c48;
+
+enum C48E { A, B { v: u64 } }
+struct C48S { code: u64, text: str }
+
+priv fn c48_enum() -> u64 fails { C48E } { fail C48E.B { v: 5u64 } }
+priv fn c48_struct() -> u64 fails { C48S } { fail C48S { code: 7u64, text: "seven" } }
+priv fn c48_value(e: C48E) -> u64 { match e { C48E.B { v } => v, C48E.A => 99u64 } }
+
+test "an_error_kept_in_an_option_has_its_data" {
+    let kept: Option<C48E> = .None
+    match (try c48_enum()) { .Ok(x) => {} .Err(e) => { kept = .Some(e) } }
+    assert match kept { .Some(e) => c48_value(e), .None => 0u64 } == 5u64
+}
+
+test "an_error_can_be_given_to_a_function_or_a_list" {
+    let list: Vec<C48E> = []
+    let n: u64 = match (try c48_enum()) { .Ok(x) => 0u64, .Err(e) => { list.push(e)
+        c48_value(e) } }
+    assert n == 5u64 && c48_value(list[0]) == 5u64
+}
+
+test "an_error_can_be_matched_by_variant" {
+    let n: u64 = match (try c48_enum()) { .Ok(x) => 0u64, .Err(e) => match e { C48E.B { v } => v, C48E.A => 99u64 } }
+    assert n == 5u64
+}
+
+test "the_fields_of_a_struct_error_are_known" {
+    let n: u64 = match (try c48_struct()) { .Ok(x) => 0u64, .Err(e) => if e.text == "seven" { e.code } else { 99u64 } }
+    assert n == 7u64
+}

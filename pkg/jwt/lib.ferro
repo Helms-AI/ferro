@@ -1,4 +1,8 @@
 // Ferro pkg.jwt: RFC 7519 JWT Base64URL codec & HS256 HMAC-SHA256 signing/verification.
+//
+// WARNING: `verify_hs256` checks only the signature.
+// It accepts an expired token, and it does not read the header or the claims.
+// After it returns true, check "alg", "exp", "nbf", "iss" and "aud" yourself.
 namespace pkg.jwt;
 
 fn b64url_char(v: u64) -> u8 {
@@ -35,19 +39,6 @@ pub fn base64url_encode(src: [u8]) -> Bytes {
     out
 }
 
-fn hmac_sha256(key: [u8], msg: [u8]) -> [u8; 32] {
-    let kblk: [u8; 64] = [0u8; 64]
-    for i in 0..key.len() { if i < 64u64 { kblk[i] = key[i] } }
-    let inner: Bytes = Bytes.with_capacity(64u64 + msg.len())
-    for i in 0..64u64 { inner.push_byte((kblk[i].to_u64() ^ 0x36u64).to_u8()) }
-    for i in 0..msg.len() { inner.push_byte(msg[i]) }
-    let ih: [u8; 32] = std.hash.sha256(inner.view_of())
-    let outer: Bytes = Bytes.with_capacity(96u64)
-    for i in 0..64u64 { outer.push_byte((kblk[i].to_u64() ^ 0x5cu64).to_u8()) }
-    for i in 0..32u64 { outer.push_byte(ih[i]) }
-    std.hash.sha256(outer.view_of())
-}
-
 pub fn sign_hs256(header_json: [u8], payload_json: [u8], secret: [u8]) -> Bytes {
     let h64: Bytes = base64url_encode(header_json)
     let p64: Bytes = base64url_encode(payload_json)
@@ -55,7 +46,7 @@ pub fn sign_hs256(header_json: [u8], payload_json: [u8], secret: [u8]) -> Bytes 
     for i in 0..h64.len() { input.push_byte(h64.byte(i)) }
     input.push_byte(46u8)
     for i in 0..p64.len() { input.push_byte(p64.byte(i)) }
-    let mac: [u8; 32] = hmac_sha256(secret, input.view_of())
+    let mac: [u8; 32] = std.crypto.hmac_sha256(secret, input.view_of())
     let mac_b: Bytes = Bytes.with_capacity(32u64)
     for i in 0..32u64 { mac_b.push_byte(mac[i]) }
     let s64: Bytes = base64url_encode(mac_b.view_of())
@@ -76,7 +67,7 @@ pub fn verify_hs256(token: [u8], secret: [u8]) -> bool {
     if d1 == token.len() || d2 == token.len() { return false }
     let signing_in: Bytes = Bytes.with_capacity(d2)
     for i in 0..d2 { signing_in.push_byte(token[i]) }
-    let mac: [u8; 32] = hmac_sha256(secret, signing_in.view_of())
+    let mac: [u8; 32] = std.crypto.hmac_sha256(secret, signing_in.view_of())
     let mac_b: Bytes = Bytes.with_capacity(32u64)
     for i in 0..32u64 { mac_b.push_byte(mac[i]) }
     let exp_s64: Bytes = base64url_encode(mac_b.view_of())
@@ -93,4 +84,34 @@ test "jwt_hs256_sign_and_verify" {
     let tok: Bytes = sign_hs256(hdr.view_of(), pay.view_of(), sec.view_of())
     assert verify_hs256(tok.view_of(), sec.view_of())
     assert !verify_hs256(tok.view_of(), std.bytes.from_str("wrong-key").view_of())
+}
+
+priv fn jwt_test_key(hex: str) -> Bytes {
+    let out: Bytes = Bytes.with_capacity(hex.len() / 2u64)
+    for i in 0..(hex.len() / 2u64) {
+        let hi: u64 = hex.byte(i * 2u64).to_u64(); let lo: u64 = hex.byte(i * 2u64 + 1u64).to_u64()
+        out.push_byte(((if hi >= 97u64 { hi - 87u64 } else { hi - 48u64 }) * 16u64 + (if lo >= 97u64 { lo - 87u64 } else { lo - 48u64 })).to_u8())
+    }
+    out
+}
+
+test "jwt_rfc_7515_example_a1" {
+    let key: Bytes = jwt_test_key("0323354b2b0fa5bc837e0665777ba68f5ab328e6f054c928a90f84b2d2502ebfd3fb5a92d20647ef968ab4c377623d223d2e2172052e4f08c0cd9af567d080a3")
+    let hdr: Bytes = std.bytes.from_str("{\"typ\":\"JWT\",\r\n \"alg\":\"HS256\"}")
+    let pay: Bytes = std.bytes.from_str("{\"iss\":\"joe\",\r\n \"exp\":1300819380,\r\n \"http://example.com/is_root\":true}")
+    let want: Bytes = std.bytes.from_str("eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    assert std.enc.hex_str(sign_hs256(hdr.view_of(), pay.view_of(), key.view_of())) == std.enc.hex_str(want)
+    assert verify_hs256(want.view_of(), key.view_of())
+}
+
+// The token is from another program. A secret longer than 64 bytes counts in full.
+test "jwt_long_secrets_count_in_full" {
+    let sec: str = ""
+    for i in 0..10u64 { sec.push("0123456789") }
+    let tok: Bytes = std.bytes.from_str("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmZXJybyJ9.9tvwP2oFyB45ah2CcPHmNyVuf6WqhwvkhUkns0nYG3Y")
+    assert verify_hs256(tok.view_of(), std.bytes.from_str(sec).view_of())
+    let other: str = sec.clone()
+    other.push("!")
+    let mine: Bytes = sign_hs256(std.bytes.from_str("{}").view_of(), std.bytes.from_str("{}").view_of(), std.bytes.from_str(sec).view_of())
+    assert !verify_hs256(mine.view_of(), std.bytes.from_str(other).view_of())
 }

@@ -158,4 +158,6 @@ pub struct CancelToken {
 pub fn bytes_from_str(s: str) -> Bytes
 pub fn validate_utf8(data: [u8]) fails { Malformed }
 pub fn blake3(data: [u8]) -> [u8; 32]
+pub fn blake3_keyed(key: [u8; 32], data: [u8]) -> [u8; 32]
+pub fn blake3_derive_key(context: str, material: [u8]) -> [u8; 32]
 pub fn sha256(data: [u8]) -> [u8; 32]

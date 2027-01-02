@@ -6,6 +6,100 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+## [0.6.0] - 2027-01-02
+
+### Added
+
+- Ferro now has a license: MIT. `THIRD_PARTY_NOTICES.md` credits Blood, the language that Ferro began from. Both files are in the release downloads.
+- A package can name the system libraries and macOS frameworks it links, per target, with `ffi: Ffi { macos: Link { … } }` in `package.ferro`. `ferro build` passes them to the linker. A dependency that links native code needs `allow_ffi: true` (#34).
+- `std.crypto.hmac_sha256(key, message)`: standard HMAC-SHA256. `pkg/jwt`, `pkg/crypto` and `pkg/s3` now share it.
+- `std.hash.blake3_keyed(key, data)` and `std.hash.blake3_derive_key(context, material)`: the two other standard BLAKE3 modes.
+
+### Changed
+
+- **Breaking:** `std.hash.blake3` now returns real BLAKE3, so every digest from it changes. Recompute any digest that you saved. The package hashes in `package.lock` were always real BLAKE3 and stay the same.
+- **Breaking:** `std.crypto.sha256_into` now returns real SHA-256, so its output changes too. The output must be a `[u8; 32]`.
+- **Breaking:** `derive_key` in `pkg/crypto` is now the standard BLAKE3 derive-key mode, so the keys it returns change.
+- **Breaking:** a fetched package can no longer load a path outside its own folder, or a bundled package that `package.lock` does not list.
+- **Breaking:** an unknown type name is now an error. Before, the compiler read it as `u64`, so a misspelled type could give wrong values without an error.
+- **Breaking:** the elements of a container must have the declared type. A `Vec<u64>` given where a `Vec<Point>` is expected, or a value of another type in `push` or `send`, is now an error. Before, the program read memory with the wrong size.
+- **Breaking:** `Vec.with_capacity(n)` is an error when nothing says what the elements are. Write `Vec.with_capacity<T>(n)`.
+- **Breaking:** the compiler does not know the inner type of `rows[0]` when `rows` is a `Vec<Vec<T>>`, so `rows[0].clone()`, `rows[0].push(x)` and `rows[0][1]` are now errors. Before, they could read or write outside the row. Write `let row: Vec<T> = rows[0]` first.
+- **Breaking:** a `catch` that has no arm for an error is a compile error when nothing else can take that error. Add the arm, or a last arm `_`. In a `try` block, or in a function whose `fails` list names the error, the error now goes on. Before, the program went on with the value zero.
+- **Breaking:** a call that can fail must be handled with `?`, `catch`, `??` or `try`. This includes built-in calls such as `std.sys.Fs.read_text`. Before, a plain call gave zero and lost the error. Write `let _ = try f()` to ignore an error on purpose. `pop` and `find` still work without this.
+- **Breaking:** a built-in method is an error on a type it does not fit, with an argument of the wrong type, or with the wrong number of arguments. `b.push("hello")` on `Bytes` is one example: use `push_str`. Before, these built a broken program or stopped in `clang`.
+- **Breaking:** the value of a constant must have the declared type, and a constant can be declared only once in a namespace.
+- **Breaking:** a task in `fork` or `for_n_unordered` must handle its own errors. Before, `join_ok()` gave zero for a task that failed.
+- **Breaking:** an error can only leave a function whose `fails` list names it.
+- **Breaking:** unsupported fields in `Ffi` are now errors. Earlier versions ignored them. `libs`, `link`, `headers` and `flags` directly in `Ffi` are errors too: put libraries in a `Link` for their target (#34).
+- Builds, tests and releases use the shared Ferro pipeline. Download names stay the same.
+- The Linux downloads are static programs, so they run on any Linux distribution. `ferro build` still needs `clang` to link programs.
+- Pull requests also run the package manager, package link and release parity suites.
+- `ferro --version` and `ferro-pkg --version` show the full version of a preview.
+
+### Removed
+
+- **Breaking:** `stream_xor` in `pkg/crypto`. It was not a standard cipher and did not protect data. Encrypt again anything that you encrypted with it, using a standard authenticated cipher.
+
+### Security
+
+- `pkg/http` could read outside its memory when a server sent a very large chunk size, so a server could crash a client or make it return other data from its memory. The client and `parse_reply` now refuse such a reply. They also refuse a `Content-Length` that is not a number of at most 18 digits. Before, they read it as 0, as no length or as a smaller number. This affects every release up to 0.5.2.
+- `pkg/jwt` used only the first 64 bytes of a secret, so it accepted a token signed with a different secret that starts the same. It now uses the whole secret, as the standard says. Tokens signed with a secret longer than 64 bytes must be issued again. This affects every release up to 0.5.2.
+- `std.hash.blake3` was not BLAKE3. It was a simple mix that could be run backwards, so its digests gave no protection against tampering or guessing. `std.crypto.sha256_into`, and `derive_key` and `stream_xor` in `pkg/crypto`, used the same mix. This affects every release up to 0.5.2.
+- Ferro has no TLS yet, and now says so. The `tls_bio_*` functions in `pkg/tls` looked like TLS 1.3, but anyone who recorded the traffic could read it. They now refuse to run.
+- `pkg/secp256k1`, `pkg/bls` and `pkg/kzg` now say in their source that they are teaching models and protect nothing. They use numbers of 64 bits or fewer, and have no keys, signatures or commitments. Do not use them for security.
+- `pkg/http`, `pkg/crypto`, `pkg/regex`, `pkg/jwt`, `pkg/html`, `pkg/mcp`, `pkg/xz`, `pkg/sql`, `pkg/time`, `pkg/pool`, `pkg/kv` and `pkg/bsqlite` now say at the top what they do not do, and what to do instead. `pkg/README.md` no longer calls packages complete that are not. Only the text changed.
+- `pkg/http` sent `https://` requests as plain text. The client, the reactor and the server's proxy now refuse them before they connect.
+- `let v: Vec<T> = Vec.with_capacity(n)` reserved 8 bytes for each element, whatever the size of `T`, so a program with larger elements wrote past the end of its memory. It now reserves the size of `T`. `Vec.with_capacity<T>(n)` was always right. This affects every release up to 0.5.2.
+- A package nested inside a fetched package, or fetched by a `--plugger` provider, could use native code and `caps` that the app had not approved. It now gets at most what `package.lock` approves. This affects 0.4.0 to 0.5.2.
+
+### Fixed
+
+- An error is no longer lost when deferred code runs on the way out. Before, a deferred call that used or cleared the error state made the function look as if it had succeeded, with a value of zero. This affects every release up to 0.5.2.
+- `defer f()` without braces defers only that statement. Before, it also took in the lines after it, up to the next `;` or the end of the block, so they ran late and the function could return zero.
+- `break`, `continue`, and `?` inside a `try` block now run the deferred code of the blocks they leave. Before, they skipped it.
+- Deferred code now uses the variables that it could see where it was written, not later ones with the same name. Code deferred inside deferred code now runs.
+- A program with `defer` now builds for `wasm32`.
+- Deferred code that leaves by itself, with `?`, `fail`, `return`, or a `break` or `continue` of a loop around it, is now an error. Before, the compiler stopped with an internal error or the program ignored it.
+- An enum now has room for everything its variants hold. Before, a variant with an `Option`, a `Result`, a tuple, an array or a type declared later in the program could get too little room, so the program read wrong values or wrote over other memory. This affects every release up to 0.5.2.
+- **Breaking:** an error, a `fork` result or a `race_ok` result of more than 128 bytes is now refused, with its size in the message. Before, the program wrote past the memory it had for it. Put large data in a `Vec`.
+- A type that contains itself, and `race_ok` arms that give different types, are now errors. Before, the program used the wrong memory.
+- `catch` no longer takes an error of an enum with more than 32 variants for an error of another enum.
+- `catch { E.R { .. } => .. }` now finds the variant `R` of `E` when a struct is also called `R`.
+- The rules for moved values, `Box` and views of a local array now hold for every local of a function. Before, the compiler did not check a function's locals after the first 64, so a large function could use freed memory.
+- In a struct with more than 64 fields, a field after the 64th keeps the value it is given. Before, its default replaced that value.
+- A constant can have any type, such as `const NAME: str = "abc"`, a list or a struct. Before, only numbers and `bool` worked.
+- The documentation no longer says that values are freed when their owner ends, or that `provide { Arena }` frees memory. Limits explains what happens today.
+- Two owners of one list, `str` or `Bytes` can now both add to it. Before, `let b = a` followed by `a.push(1)` and `b.push(2)` could give both of them the 2.
+- A list, `str` or `Bytes` that grows no longer frees memory that another name, a struct, a list or a view still uses. Before, those read freed memory and could give wrong data. Growing now copies to a new block, so a list that grows to a very large size can use up to about twice as much memory. Use `Vec.with_capacity<T>(n)` when you know the size.
+- `clear()` and `shrink_to_fit()` no longer free memory that a function kept. Before, a function could take a list, `str` or `Bytes` as `mut` and store or return it, and a later `clear()` or `shrink_to_fit()` in the caller could free it or change its first item.
+- `match (try f())` without a declared type now gives the error with its own type, when all errors of the call have one type. Before, `e` was a bare number, and keeping it in an `Option` gave another error than the one that happened.
+- A negative number in text now has its minus sign. Before, `"${x}"` with `x` = -5 gave 18446744073709551611. `push_u64` with a signed number is correct too.
+- `std.num.parse_u64` now fails for a number above 18446744073709551615. Before, 18446744073709551616 gave 0. `parse_i64` and `parse_f64_simple` in `std/parse.ferro` now fail outside their range too.
+- In a function with a `fails` list, `race_ok` or `with_timeout` without `?` now hands its error to the caller. Before, the function went on with zero.
+- In a `try` block, an error from `race_ok` or `with_timeout` now goes to the `catch` or `??` directly after it. Before, it went to the `catch` of the block.
+- `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
+- When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
+- `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.
+- `std.sync.Channel.into_vec(ch)` and `std.slice.new(n, x)` now use the element type of the channel and of the declared slice.
+- `view_of()` on a fixed array now gives a view of that array, and `len()` and `is_empty()` work on it. Before, they read the elements as an address and a length, so a program crashed or read other memory. `push`, `pop`, `clear` and `byte` on a fixed array are now errors. This affects every release up to 0.5.2.
+- A function cannot return a view of its own fixed array, because the array ends with the function. Give an array a name before you take a view of it.
+- Reading or writing an element no longer claims an alignment of 8 bytes for smaller types. On x86-64 the program could read up to 3 bytes past the end of a buffer. This affects every release up to 0.5.2.
+- `provide` now runs the layer that it names. When a service had two or more layers, every call ran the last one declared, so a test could run the real layer instead of its mock. This affects every release up to 0.5.2.
+- A layer can need its own service, and gets the layer provided outside it. Callers no longer have to declare what a layer needs.
+- These are now errors: a layer name that two namespaces share and the code does not tell apart, a layer for a service name that is declared twice, and an operation that the provided layer does not define. Before, the program could run the wrong code.
+- A program that declares more than 16 layer values is now refused. Before, it could write outside the table that holds them.
+- A program can now declare its own type with the name of a library type, such as `Token`, `Channel` or `Task`. Before, the compiler could use the built-in type instead and return wrong values without an error. Write `std.` and the full name for the library type.
+- Declaring a type with the name of a language type, such as `u64`, `Vec` or `Option`, is now an error.
+- An unprefixed `Ordering`, `Atomic`, `Shared`, `Channel`, `Task`, `CancelToken` or `Box` is now an error when only another namespace declares that name. Write the namespace, or `std.` for the library type.
+- `Option.Some(x)`, `Option.None`, `Result.Ok(x)` and `Result.Err(e)` now work as values, and an unknown variant is an error. Before, they crashed the compiler.
+- `caps` and `allow_ffi` on a direct `Dep` now also cover the same package, from the same source, when another dependency needs it. `ferro pkg lock` no longer suggests a `Grant` that it then refuses (#33).
+- `ferro build --target android-arm64 --emit staticlib` on macOS now puts the object file in the library. It reported success but wrote an empty library.
+
+---
+
 ## [0.5.2] — 2026-12-31
 
 ### Fixed

@@ -1,0 +1,139 @@
+// Two owners of one list or text can both add to it. Each sees only what it added itself.
+namespace c50;
+
+struct C50H { items: Vec<u64> }
+
+// Three items, in a block that has room for more
+priv fn c50_make() -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    for i in 1..4 { v.push(i) }
+    v
+}
+priv fn c50_same(v: Vec<u64>) -> Vec<u64> { v }
+priv fn c50_keep(mut h: C50H, v: Vec<u64>) { h.items = v }
+priv fn c50_add(v: Vec<u64>, x: u64) -> Vec<u64> {
+    v.push(x)
+    v
+}
+priv fn c50_is(v: Vec<u64>, last: u64) -> bool {
+    v.len() == 4u64 && v[0] == 1u64 && v[1] == 2u64 && v[2] == 3u64 && v[3] == last
+}
+
+test "a_second_name_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let b: Vec<u64> = a
+    a.push(8u64)
+    b.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(b, 9u64)
+}
+
+test "a_struct_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let h: C50H = C50H { items: a }
+    a.push(8u64)
+    h.items.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(h.items, 9u64)
+}
+
+test "a_copy_of_a_struct_and_the_first_owner_both_add" {
+    let g: C50H = C50H { items: c50_make() }
+    let h: C50H = g
+    g.items.push(8u64)
+    h.items.push(9u64)
+    assert c50_is(g.items, 8u64) && c50_is(h.items, 9u64)
+}
+
+test "the_result_of_a_function_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let b: Vec<u64> = c50_same(a)
+    a.push(8u64)
+    b.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(b, 9u64)
+}
+
+test "a_struct_filled_by_a_function_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let h: C50H = C50H { items: [] }
+    c50_keep(mut h, a)
+    a.push(8u64)
+    h.items.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(h.items, 9u64)
+}
+
+test "a_field_that_was_read_and_the_first_owner_both_add" {
+    let h: C50H = C50H { items: c50_make() }
+    let a: Vec<u64> = h.items
+    a.push(8u64)
+    h.items.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(h.items, 9u64)
+}
+
+test "a_list_of_lists_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let all: Vec<Vec<u64>> = []
+    all.push(a)
+    a.push(8u64)
+    let first: Vec<u64> = all[0]
+    first.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(first, 9u64)
+}
+
+test "an_option_and_the_first_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let kept: Option<Vec<u64>> = .Some(a)
+    a.push(8u64)
+    match kept {
+        .Some(b) => {
+            let c: Vec<u64> = b
+            c.push(9u64)
+            assert c50_is(c, 9u64)
+        }
+        .None => { assert false }
+    }
+    assert c50_is(a, 8u64)
+}
+
+test "an_argument_and_its_owner_both_add" {
+    let a: Vec<u64> = c50_make()
+    let b: Vec<u64> = c50_add(a, 9u64)
+    let c: Vec<u64> = c50_add(a, 7u64)
+    a.push(8u64)
+    assert c50_is(a, 8u64) && c50_is(b, 9u64) && c50_is(c, 7u64)
+}
+
+test "three_texts_from_one_start" {
+    let base: str = "a"
+    base.push("bc")
+    let x: str = base
+    let y: str = base
+    x.push("-x")
+    y.push_byte(33u8)
+    base.push_u64(42u64)
+    assert x == "abc-x" && y == "abc!" && base == "abc42"
+}
+
+test "a_list_literal_has_room_for_one_owner" {
+    let a: Vec<u64> = [1u64, 2u64, 3u64]
+    let b: Vec<u64> = a
+    a.push(8u64)
+    b.push(9u64)
+    assert c50_is(a, 8u64) && c50_is(b, 9u64)
+}
+
+// Each step must add in place. A copy for each step would need more than 100 GB.
+test "passing_a_list_and_back_stays_fast" {
+    let v: Vec<u64> = []
+    let first: Vec<u64> = v
+    for i in 0..200000 { v = c50_add(v, i) }
+    assert v.len() == 200000u64 && v[199999] == 199999u64 && first.len() == 0u64
+}
+
+test "a_stack_uses_its_room_again" {
+    let v: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    v.push(1u64)
+    for i in 0..1000000 {
+        v.push(i)
+        let _ = v.pop()
+    }
+    assert v.len() == 1u64 && v.cap() == 8u64
+}

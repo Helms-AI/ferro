@@ -1,0 +1,60 @@
+// A type name that nothing declares is an error. It must never become a `u64`.
+namespace c33;
+
+priv fn c33_check(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "target/release/ferro" }
+    let path: str = "/tmp/c33_unknown.ferro"
+    assert std.sys.Fs.write_str(path, "namespace z;\n${body}\npub fn main() -> u8 { 0u8 }\n")
+    std.sys.Process.capture_sh("'${bin}' check '${path}' 2>&1")
+}
+
+test "an_unknown_type_is_an_error_wherever_it_is_written" {
+    assert c33_check("fn f(x: Nope) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f() -> Nope { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f() -> u64 { let x: Nope = 3u64\n x }").contains("unknown type: `Nope`")
+    assert c33_check("pub struct S { pub a: Nope }").contains("unknown type: `Nope`")
+    assert c33_check("pub enum E { A(Nope), B }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(x: Vec<Nope>) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(x: Option<Nope>) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(x: [Nope; 4]) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(x: (u64, Nope)) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(g: Nope -> u64) -> u64 { 1u64 }").contains("unknown type: `Nope`")
+    assert c33_check("fn f(x: std.sys.Event) -> u64 { 1u64 }").contains("unknown type: `Event`")
+    assert c33_check("extern \"C\" fn f(x: Nope) -> i32;").contains("unknown type: `Nope`")
+    assert c33_check("service S { fn f() -> u64 }\nlayer L: S { fn f() -> Nope { 1u64 } }").contains("unknown type: `Nope`")
+}
+
+test "a_trait_method_cannot_name_an_unknown_type" {
+    assert c33_check("trait R { fn a(self, x: Nope) -> u64 }").contains("unknown type: `Nope`")
+    assert c33_check("trait R { fn a(self) -> Nope }").contains("unknown type: `Nope`")
+    assert c33_check("trait R { fn a(self) -> Vec<Nope> fails { Bad }\n fn b(self) }").contains("unknown type: `Nope`")
+    let fine: str = c33_check("trait R<T> { fn a(mut self, x: T, n: u64 = 3u64) -> Option<After> fails { Bad }\n fn b<U>(self, f: (U, T) -> U) -> Self { self }\n fn c(self, v: [u8; 4])\n fn d(self) -> fn(u64) -> std.sync.Task<u64> }\npub struct After { pub n: u64 }")
+    assert fine.contains("checked") && !fine.contains("unknown type")
+}
+
+test "only_the_parameters_of_a_generic_function_may_be_open" {
+    assert c33_check("fn f<T>(x: T, y: Nope) -> T { x }").contains("unknown type: `Nope`")
+    assert c33_check("fn f<T>(x: T) -> T { x }\nfn g(x: T) -> u64 { 1u64 }").contains("unknown type: `T`")
+}
+
+test "one_mistake_is_reported_once" {
+    let found: str = c33_check("fn f<T>(x: T, y: Nope) -> T { x }\nfn g() -> u64 { f(1u64, 2u64) + f(3u64, 4u64) }")
+    assert found.contains("unknown type: `Nope`")
+    assert found.contains("1 error(s)")
+}
+
+pub trait Shape { fn grow(self, by: Later) -> Later  fn same(self) -> Self }
+pub struct Later { pub n: u64 }
+impl Shape for Later {
+    fn grow(self, by: Later) -> Later { Later { n: self.n + by.n } }
+    fn same(self) -> Later { self }
+}
+priv fn apply<A, B>(x: A, f: A -> B) -> B { f(x) }
+
+test "known_types_still_work_in_any_order" {
+    let a: Later = Later { n: 2u64 }
+    assert a.grow(Later { n: 3u64 }).n == 5u64
+    assert !c33_check("fn f(x: Vec<std.tasks.Task<(), std.tasks.NoError>>) -> u64 { 1u64 }").contains("unknown type")
+    assert apply(4u64, { x => x * 2u64 }) == 8u64
+}

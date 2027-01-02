@@ -1,0 +1,83 @@
+// A built-in method must refuse a value, or an argument, that its code cannot read.
+namespace c38;
+
+priv fn c38_types() -> str { "pub struct Q { pub a: u64 }\npub enum E { A, B }\n" }
+
+// Builds and runs a program, and gives its exit code. Guard Malloc (macOS) stops a program that leaves its memory.
+priv fn c38_run(body: str) -> str {
+    let bin: str = std.sys.Env.var("FERRO_BIN")
+    if bin.len() == 0u64 { bin = "ferro" }
+    let dir: str = std.sys.Process.capture_sh("mktemp -d").trim()
+    assert std.sys.Fs.write_str("${dir}/p.ferro", "namespace z;\n${c38_types()}${body}\n")
+    let out: str = std.sys.Process.capture_sh("cd '${dir}' && if '${bin}' build p.ferro -o p > log 2>&1; then DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib ./p > out 2>&1; echo exit $?; else cat log; fi; rm -f p.ferro p log out; rmdir '${dir}'")
+    out.trim()
+}
+
+test "push_on_bytes_takes_one_byte" {
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = Bytes.new()\n b.push(\"hello\")\n 0u8 }").contains("push on Bytes takes one byte; use push_str or push_bytes for more")
+}
+
+test "an_argument_of_another_type_is_an_error" {
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n v.push(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n v.push_linear(true)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n s.push(5u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n s.push_byte(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n s.push_u64(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n s.push_str(7u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: bool = s.contains(1u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: bool = s.starts_with([1u64])\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: Vec<str> = s.split(1u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: u8 = s.byte(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = std.bytes.from_str(\"ab\")\n b.push(1.5)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = std.bytes.from_str(\"ab\")\n b.push_bytes(1u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let q: Vec<Q> = []\n q.push(1u64)\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let n: u64 = 1u64\n let x: u64 = n.wrapping_add(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let n: u64 = 1u64\n let x = n.cmp(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let c: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()\n c.send(\"a\")\n 0u8 }").contains("type mismatch")
+}
+
+test "a_method_on_another_type_is_an_error" {
+    assert c38_run("pub fn main() -> u8 { let n: u64 = 1u64\n n.push(1u64)\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let n: u64 = 1u64\n let x: u64 = n.len()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let n: bool = true\n n.clear()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let q: Q = Q { a: 1u64 }\n let x: bool = q.is_empty()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let n: f64 = 1.0\n let x: str = n.trim()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n let x: str = v.trim()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n v.push_str(\"a\")\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n let x: u64 = v.to_u64()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: f64 = s.sqrt()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = std.bytes.from_str(\"ab\")\n let w: [u8] = b.view_of()\n w.push(1u8)\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = std.bytes.from_str(\"ab\")\n let w: [u8] = b.view_of()\n let x: u8 = w.pop()\n 0u8 }").contains("unresolved method call")
+    assert c38_run("pub fn main() -> u8 { let o: Option<u64> = .Some(1u64)\n let x: u64 = o.pop()\n 0u8 }").contains("unresolved method call")
+}
+
+test "a_wrong_number_of_arguments_is_an_error" {
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n v.push()\n 0u8 }").contains("this method takes one argument")
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let x: u8 = s.byte()\n 0u8 }").contains("this method takes one argument")
+}
+
+test "an_argument_too_many_is_an_error" {
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n let x: u64 = v.len(1u64)\n 0u8 }").contains("this method takes no arguments")
+}
+
+test "a_constructor_or_an_index_checks_its_type" {
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = Vec.with_capacity<u64>(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let b: Bytes = Bytes.with_capacity(\"a\")\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let b: Box<u64> = Box.new<u64>(\"x\")\n b.drop()\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let b: Box<Q> = Box.new(1u64)\n b.drop()\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let v: Vec<u64> = [1u64]\n let x: u64 = v[\"a\"]\n 0u8 }").contains("type mismatch")
+    assert c38_run("pub fn main() -> u8 { let a: u64 = 1u64\n let b: u64 = std.mem.replace(mut a, \"x\")\n 0u8 }").contains("type mismatch")
+}
+
+test "the_right_types_still_work" {
+    assert c38_run("pub fn main() -> u8 { let s: str = \"ab\"\n let b: Bytes = std.bytes.from_str(\"cd\")\n let w: [u8] = b.view_of()\n s.push(b)\n s.push(w)\n s.push_byte(33u8)\n s.push_u64(7u64)\n if s != \"abcdcd!7\" { return 1u8 }\n b.push(101)\n b.push_str(\"f\")\n b.push_bytes(w)\n b.push_bytes(\"g\".view_of())\n if b.to_str() != \"cdefcdg\" { return 2u8 }\n if \"a,b\".split(\",\").len() != 2u64 || \" x \".trim() != \"x\" { return 3u8 }\n if !s.contains(\"dc\") || !s.starts_with(\"ab\") { return 4u8 }\n let v: Vec<u8> = [1u8, 2u8]\n v.push_str(\"c\")\n if v.len() != 3u64 || v.pop() != 99u8 { return 5u8 }\n if true.to_u64() != 1u64 || 250u8.wrapping_add(10u8) != 4u8 { return 6u8 }\n 0u8 }") == "exit 0"
+}
+
+test "cmp_refuses_an_enum_whose_variants_have_fields" {
+    assert c38_run("pub enum F { N { v: u64 }, M }\npub fn main() -> u8 { let a: F = F.N { v: 1u64 }\n let b: F = F.N { v: 2u64 }\n let o: Ordering = a.cmp(b)\n 0u8 }").contains("cmp cannot compare an enum whose variants have fields")
+    assert c38_run("pub fn main() -> u8 { let a: E = E.A\n let o: Ordering = a.cmp(E.B)\n 0u8 }") == "exit 0"
+}
+
+test "a_caught_error_of_another_type_is_refused" {
+    assert c38_run("pub enum F { N { v: u64 }, M }\npub enum G { D }\nfn f() -> u64 fails { F } { fail F.N { v: 5u64 } }\npub fn main() -> u8 { let p: Option<G> = .None\n match (try f()) { .Ok(x) => {} .Err(e) => { p = .Some(e) } }\n 0u8 }").contains("type mismatch")
+}

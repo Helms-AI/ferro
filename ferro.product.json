@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "profile": "compiler",
+  "name": "Ferro",
+  "slug": "ferro",
+  "plugin": "plugin",
+  "archive": "ferro-v{version}-{platform}",
+  "platforms": { "macos-arm64": "ready", "linux-x86_64": "ready", "linux-aarch64": "ready" },
+  "programs": [
+    { "name": "ferro", "kind": "command", "build": ["sh", "ci/compiler.sh", "ferro", "{platform}", "{out}"] },
+    { "name": "ferro-pkg", "kind": "command", "build": ["sh", "ci/compiler.sh", "ferro-pkg", "{platform}", "{out}"] }
+  ],
+  "archive_files": [
+    { "from": "VERSION", "to": "VERSION" },
+    { "from": "README.md", "to": "README.md" },
+    { "from": "LICENSE", "to": "LICENSE" },
+    { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" }
+  ],
+  "identity_files": [
+    { "path": "compiler/drive/build_identity.ferro", "language": "ferro", "namespace": "compiler.selfhost" },
+    { "path": "compiler/pkg/build_identity.ferro", "language": "ferro", "namespace": "ferro.pkg" }
+  ],
+  "version_files": [
+    "compiler/pkg/model.ferro",
+    "pkg/otel/lib.ferro",
+    "tests/real_app_parity/c20_dot_ferro_ratchet_and_v030.ferro",
+    "README.md",
+    "plugin/plugin.json",
+    "plugin/.claude-plugin/plugin.json",
+    "plugin/.codex-plugin/plugin.json",
+    "plugin/.antigravity-plugin/plugin.json",
+    "plugin/.cursor-plugin/plugin.json"
+  ],
+  "tests": [
+    ["sh", "ci/test.sh"]
+  ],
+  "platform_tests": {
+    "linux-x86_64": [["sh", "ci/test-linux.sh"]],
+    "linux-aarch64": [["sh", "ci/test-linux.sh"]]
+  }
+}
