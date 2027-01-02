@@ -1,0 +1,223 @@
+// Per-target native link inputs declared in `package.ferro`:
+//   ffi: Ffi { macos: Link { frameworks: ["AppKit"] }, linux: Link { libs: ["gtk-3"] } }
+// Covers collection across packages, target selection, deduplication, link order, the name
+// allowlist, `allow_ffi` / root Grant authority, and refusal of unsupported fields.
+namespace c28;
+
+priv fn c28_count(hay: str, ndl: str) -> u64 {
+    let out: u64 = 0u64
+    let i: u64 = 0u64
+    while i + ndl.len() <= hay.len() {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < ndl.len() {
+            if hay.byte(i + j) != ndl.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { out = out + 1u64 }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn c28_has(hay: str, ndl: str) -> bool { c28_count(hay, ndl) > 0u64 }
+
+priv fn c28_bin() -> str {
+    let b: str = std.sys.Env.var("FERRO_BIN")
+    if b.len() > 0u64 { return b }
+    if std.sys.Fs.exists("target/release/ferro") { return "${std.sys.Env.cwd()}/target/release/ferro" }
+    ""
+}
+
+priv fn c28_is_mac() -> bool { std.sys.Process.exec_sh("test \"$(uname -s)\" = Darwin") == 0i32 }
+
+priv fn c28_fresh(root: str, dirs: str) {
+    assert std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}' && mkdir -p '${root}/cache' && cd '${root}' && mkdir -p ${dirs}") == 0i32
+}
+
+priv fn c28_drop(root: str) {
+    let _ = std.sys.Process.exec_sh("chmod -R u+w '${root}' 2>/dev/null; rm -rf '${root}'")
+}
+
+// Runs `ferro <args>` in `${root}/app`; the output goes to `${root}/out`.
+priv fn c28_run(bin: str, root: str, args: str) -> i32 {
+    std.sys.Process.exec_sh("cd '${root}/app' && PATH=\"${root}/shim:$(printenv PATH)\" FERRO_PKG_CACHE='${root}/cache' FERRO_PKG_ALLOW_LOCAL=1 '${bin}' ${args} >'${root}/out' 2>&1")
+}
+
+priv fn c28_out(root: str) -> str { std.sys.Fs.read_str("${root}/out") }
+
+// A `clang` first on PATH that records its arguments, then runs the real one.
+priv fn c28_shim(root: str) {
+    let real: str = std.sys.Process.capture_sh("command -v clang").trim()
+    assert std.sys.Fs.write_str("${root}/shim/clang", "#!/bin/sh\necho \"$@\" > '${root}/clang.args'\nexec '${real}' \"$@\"\n")
+    assert std.sys.Process.exec_sh("chmod +x '${root}/shim/clang'") == 0i32
+}
+
+priv fn c28_pkg(path: str, name: str, body: str) {
+    assert std.sys.Fs.write_str("${path}/package.ferro", "Package {\n    name: \"${name}\"\n    version: \"0.1.0\"\n${body}\n}\n")
+}
+
+test "c28_01_links_active_target_inputs_once" {
+    let bin: str = c28_bin()
+    if bin.len() == 0u64 || !c28_is_mac() { return }
+    let root: str = "/tmp/c28_targets_test"
+    c28_fresh(root, "app mac_base mac_window lin win shim")
+    c28_shim(root)
+    c28_pkg("${root}/mac_base", "mac_base", "    caps: []\n    ffi: Ffi { macos: Link { frameworks: [\"Foundation\"], libs: [\"objc\"] } }")
+    assert std.sys.Fs.write_str("${root}/mac_base/lib.ferro", "namespace mac_base;\nextern fn objc_getClass(name: Ptr) -> Ptr\npub fn has_class(n: str) -> bool { !objc_getClass(n.as_cstr()).is_null() }\n")
+    c28_pkg("${root}/mac_window", "mac_window", "    caps: []\n    // macos: Link { frameworks: [\"CommentedOut\"] }\n    ffi: Ffi {\n        macos: Link { frameworks: [\"AppKit\", \"Foundation\"], libs: [\"objc\", \"z\"] },\n    }\n    deps: [Dep { name: \"mac_base\", source: .Path { path: \"../mac_base\" }, allow_ffi: true }]")
+    assert std.sys.Fs.write_str("${root}/mac_window/lib.ferro", "namespace mac_window;\npub fn ready() -> bool { mac_base.has_class(\"NSWindow\") }\n")
+    // Providers for other systems: their libraries and symbols do not exist here.
+    c28_pkg("${root}/lin", "lin", "    caps: []\n    ffi: Ffi { linux: Link { libs: [\"c28_linux_only\"] } }")
+    assert std.sys.Fs.write_str("${root}/lin/lib.ferro", "namespace lin;\nextern fn c28_linux_symbol() -> i32\npub fn open() -> i32 { c28_linux_symbol() }\n")
+    c28_pkg("${root}/win", "win", "    caps: []\n    ffi: Ffi { windows: Link { libs: [\"c28_user32\"] }, android: Link { libs: [\"c28_log\"] } }")
+    assert std.sys.Fs.write_str("${root}/win/lib.ferro", "namespace win;\nextern fn c28_windows_symbol() -> i32\npub fn open() -> i32 { c28_windows_symbol() }\n")
+    let deps: str = "    caps: []\n    deps: [\n        Dep { name: \"mac_base\", source: .Path { path: \"../mac_base\" }, allow_ffi: true }\n        Dep { name: \"mac_window\", source: .Path { path: \"../mac_window\" }, allow_ffi: true }\n        Dep { name: \"lin\", source: .Path { path: \"../lin\" }, allow_ffi: true }\n        Dep { name: \"win\", source: .Path { path: \"../win\" }, allow_ffi: true }\n    ]"
+    c28_pkg("${root}/app", "app", "${deps}\n    ffi: Ffi { common: Link { libs: [\"z\"] }, macos: Link { frameworks: [\"WebKit\"] } }")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { if mac_window.ready() && mac_base.has_class(\"WKWebView\") { 0u8 } else { 1u8 } }\ntest \"linked\" { assert mac_window.ready() }\n")
+
+    assert c28_run(bin, root, "build . -o '${root}/run'") == 0i32
+    assert std.sys.Process.exec_sh("'${root}/run'") == 0i32
+    let args: str = std.sys.Fs.read_str("${root}/clang.args")
+    assert c28_count(args, "-framework AppKit") == 1u64
+    assert c28_count(args, "-framework Foundation") == 1u64
+    assert c28_count(args, "-framework WebKit") == 1u64
+    assert c28_count(args, "-lobjc") == 1u64 && c28_count(args, "-lz") == 1u64
+    assert !c28_has(args, "-lc28_")
+    assert !c28_has(args, "CommentedOut")
+    // A package comes before the packages it depends on, as static libraries need.
+    assert c28_has(args, "-lz -framework Foundation -lobjc")
+
+    assert c28_run(bin, root, "test .") == 0i32
+    assert c28_run(bin, root, "run .") == 0i32
+    // Other targets emit an object, so nothing is linked and no provider gets in the way.
+    assert c28_run(bin, root, "build . --target linux-x86_64 -o '${root}/app.o'") == 0i32
+    assert !c28_has(std.sys.Fs.read_str("${root}/clang.args"), "-framework")
+    c28_drop(root)
+}
+
+test "c28_02_rejects_unsafe_names_and_unsupported_fields" {
+    let bin: str = c28_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c28_strict_test"
+    c28_fresh(root, "app")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { 0u8 }\n")
+    let bad: Vec<str> = Vec.new<str>()
+    bad.push("macos: Link { frameworks: [\"AppKit,-rpath,/tmp\"] }|invalid name")
+    bad.push("macos: Link { frameworks: [\"../AppKit\"] }|invalid name")
+    bad.push("linux: Link { libs: [\"-Wl,-rpath\"] }|invalid name")
+    bad.push("linux: Link { libs: [\":libevil.a\"] }|invalid name")
+    bad.push("linux: Link { libs: [\"a b\"] }|invalid name")
+    bad.push("linux: Link { libs: [\"a'b\"] }|invalid name")
+    bad.push("linux: Link { libs: [\"/tmp/evil\"] }|invalid name")
+    bad.push("linux: Link { libs: [\"\"] }|invalid name")
+    bad.push("linux: Link { frameworks: [\"AppKit\"] }|only macos")
+    bad.push("common: Link { frameworks: [\"AppKit\"] }|only macos")
+    bad.push("macos: Link { ld_flags: [\"-Wl,-x\"] }|'ld_flags'")
+    bad.push("macos: Link { c_sources: [\"a.m\"] }|'c_sources'")
+    bad.push("macos: Link { libs: [\"z\"], libs: [\"m\"] }|duplicate")
+    bad.push("macos: Link { libs: [\"z\"] }, macos: Link { libs: [\"m\"] }|duplicate")
+    bad.push("libs: [\"z\"]|'libs'")
+    bad.push("link: [\"-lz\"]|'link'")
+    bad.push("headers: [\"a.h\"]|'headers'")
+    bad.push("flags: [\"-lz\"]|'flags'")
+    bad.push("solaris: Link { libs: [\"z\"] }|'solaris'")
+    let i: u64 = 0u64
+    while i < bad.len() {
+        let parts: Vec<str> = bad[i].split("|")
+        c28_pkg("${root}/app", "app", "    caps: []\n    ffi: Ffi { ${parts[0u64]} }")
+        // The compiler and the package manager refuse the same manifests, and both say why.
+        assert c28_run(bin, root, "check .") == 1i32
+        assert c28_has(c28_out(root), parts[1u64])
+        assert c28_run(bin, root, "pkg lock") == 1i32
+        assert c28_has(c28_out(root), parts[1u64])
+        i = i + 1u64
+    }
+    c28_pkg("${root}/app", "app", "    caps: []\n    ffi: Ffi { linux: Link { libs: [\"webkit2gtk-4.1\", \"stdc++\"] } }")
+    assert c28_run(bin, root, "check .") == 0i32
+    assert c28_run(bin, root, "pkg lock") == 0i32
+    c28_drop(root)
+}
+
+test "c28_03_link_inputs_need_ffi_authority" {
+    let bin: str = c28_bin()
+    if bin.len() == 0u64 { return }
+    let root: str = "/tmp/c28_authority_test"
+    c28_fresh(root, "app local repo/pkg/native repo/pkg/mid repo/pkg/sneaky/inner")
+    let main: str = "namespace app;\npub fn main() -> u8 { 0u8 }\n"
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", main)
+    let ffi: str = "    caps: []\n    ffi: Ffi { macos: Link { libs: [\"z\"] }, linux: Link { libs: [\"m\"] } }"
+
+    // 1. A local package needs allow_ffi on its Dep entry, whichever target it links for.
+    c28_pkg("${root}/local", "local", "    caps: []\n    ffi: Ffi { windows: Link { libs: [\"user32\"] } }")
+    assert std.sys.Fs.write_str("${root}/local/lib.ferro", "namespace local;\npub fn v() -> u64 { 1u64 }\n")
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"local\", source: .Path { path: \"../local\" } }]")
+    assert c28_run(bin, root, "check .") == 1i32
+    assert c28_has(c28_out(root), "'local'") && c28_has(c28_out(root), "allow_ffi: true")
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"local\", source: .Path { path: \"../local\" }, allow_ffi: true }]")
+    assert c28_run(bin, root, "check .") == 0i32
+
+    // 2. A fetched package needs allow_ffi on a direct Dep, or a root Grant behind another package.
+    assert std.sys.Fs.write_str("${root}/repo/workspace.ferro", "Workspace { members: [\"pkg/*\"] }\n")
+    c28_pkg("${root}/repo/pkg/native", "native", ffi)
+    assert std.sys.Fs.write_str("${root}/repo/pkg/native/lib.ferro", "namespace native;\npub fn v() -> u64 { 2u64 }\n")
+    c28_pkg("${root}/repo/pkg/mid", "mid", "    caps: []\n    deps: [Dep { name: \"native\" }]")
+    assert std.sys.Fs.write_str("${root}/repo/pkg/mid/lib.ferro", "namespace mid;\npub fn v() -> u64 { native.v() }\n")
+    // `sneaky` hides its link inputs in a nested path package that the lock never sees.
+    c28_pkg("${root}/repo/pkg/sneaky", "sneaky", "    src: \"src\"\n    caps: []\n    deps: [Dep { name: \"inner\", source: .Path { path: \"inner\" }, allow_ffi: true }]")
+    assert std.sys.Process.exec_sh("mkdir -p '${root}/repo/pkg/sneaky/src'") == 0i32
+    assert std.sys.Fs.write_str("${root}/repo/pkg/sneaky/src/lib.ferro", "namespace sneaky;\npub fn v() -> u64 { inner.v() }\n")
+    c28_pkg("${root}/repo/pkg/sneaky/inner", "inner", ffi)
+    assert std.sys.Fs.write_str("${root}/repo/pkg/sneaky/inner/lib.ferro", "namespace inner;\npub fn v() -> u64 { 3u64 }\n")
+    assert std.sys.Process.exec_sh("cd '${root}/repo' && git init -q && git config user.email t@t && git config user.name t && git add -A && git commit -q -m init && git tag v1") == 0i32
+    let src: str = "source: .Git { url: \"file://${root}/repo\", tag: \"v1\", path: \"pkg/"
+
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"native\", ${src}native\" } }]")
+    assert c28_run(bin, root, "pkg lock") == 3i32
+    assert c28_has(c28_out(root), "allow_ffi: true")
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"native\", ${src}native\" }, allow_ffi: true }]")
+    assert c28_run(bin, root, "pkg lock") == 0i32
+    assert c28_run(bin, root, "build . -o '${root}/run'") == 0i32
+    // A lock without the approval is refused at build time as well.
+    assert std.sys.Process.exec_sh("cd '${root}/app' && sed 's/allow_ffi: true/allow_ffi: false/' package.lock > l && mv l package.lock") == 0i32
+    assert c28_run(bin, root, "build . -o '${root}/run'") == 1i32
+    assert c28_has(c28_out(root), "'native'")
+
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"mid\", ${src}mid\" } }]")
+    assert c28_run(bin, root, "pkg lock") == 3i32
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"mid\", ${src}mid\" } }]\n    grants: [Grant { via: [\"mid\", \"native\"], source: .Git { url: \"file://${root}/repo\", path: \"pkg/native\" }, allow_ffi: true }]")
+    assert c28_run(bin, root, "pkg lock") == 0i32
+    assert c28_run(bin, root, "build . -o '${root}/run'") == 0i32
+
+    // 3. Link inputs that the lock cannot approve are refused.
+    c28_pkg("${root}/app", "app", "    deps: [Dep { name: \"sneaky\", ${src}sneaky\" }, allow_ffi: true }]")
+    assert c28_run(bin, root, "pkg lock") == 0i32
+    assert c28_run(bin, root, "build . -o '${root}/run'") == 1i32
+    assert c28_has(c28_out(root), "'inner'")
+    c28_drop(root)
+}
+
+test "c28_04_plugger_flags_and_manifest_edits_keep_working" {
+    let bin: str = c28_bin()
+    if bin.len() == 0u64 || !c28_is_mac() { return }
+    let root: str = "/tmp/c28_plugger_test"
+    c28_fresh(root, "app provider extra shim")
+    c28_shim(root)
+    c28_pkg("${root}/app", "app", "    ffi: Ffi { macos: Link { frameworks: [\"AppKit\"] }, linux: Link { libs: [\"gtk-3\"] } }")
+    assert std.sys.Fs.write_str("${root}/app/main.ferro", "namespace app;\npub fn main() -> u8 { provider.v() }\n")
+    assert std.sys.Fs.write_str("${root}/provider/lib.ferro", "namespace provider;\npub fn v() -> u8 { 0u8 }\n")
+    assert std.sys.Fs.write_str("${root}/app/plugger.lock", "{\"schema_version\":1,\"targets\":{\"macos-arm64\":{\"sources\":[\"../provider/lib.ferro\"],\"link_flags\":[\"-framework\",\"WebKit\",\"-lz\"]}}}\n")
+    assert c28_run(bin, root, "build . --plugger plugger.lock -o '${root}/run'") == 0i32
+    let args: str = std.sys.Fs.read_str("${root}/clang.args")
+    assert c28_has(args, "-framework AppKit -framework WebKit -lz")
+
+    // `pkg add` rewrites the manifest and must keep the link inputs.
+    c28_pkg("${root}/extra", "extra", "    caps: []")
+    assert std.sys.Process.exec_sh("cd '${root}/extra' && git init -q && git config user.email t@t && git config user.name t && git add -A && git commit -q -m init && git tag v1") == 0i32
+    assert c28_run(bin, root, "pkg add 'file://${root}/extra' --tag v1 --name extra") == 0i32
+    let txt: str = std.sys.Fs.read_str("${root}/app/package.ferro")
+    assert c28_has(txt, "extra")
+    assert c28_has(txt, "macos: Link { frameworks: [\"AppKit\"] }")
+    assert c28_has(txt, "linux: Link { libs: [\"gtk-3\"] }")
+    c28_drop(root)
+}

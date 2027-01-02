@@ -133,6 +133,31 @@ pub struct Grant {
     pub allow_callbacks: Vec<str>,
 }
 
+/// One native library or framework that a package links for `os`.
+pub struct FfiLink {
+    pub os: str,
+    pub is_framework: bool,
+    pub name: str,
+}
+
+pub fn pkg_link_os_ok(os: str) -> bool {
+    os == "common" || os == "macos" || os == "linux" || os == "windows" || os == "android"
+}
+
+/// Plain library or framework names only, so a name can never become another linker argument.
+pub fn pkg_link_name_ok(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || n > 128u64 { return false }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = name.byte(i)
+        let word: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !word && (i == 0u64 || !(b == 43u8 || b == 45u8 || b == 46u8)) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
 pub struct FfiArchive {
     pub target: str,
     pub url: str,
@@ -211,6 +236,7 @@ pub struct PackageManifest {
     pub test_caps_mask: u32,
     pub has_ffi: bool,
     pub ffi_archives: Vec<FfiArchive>,
+    pub ffi_links: Vec<FfiLink>,
     pub deps: Vec<DepSpec>,
     pub test_deps: Vec<DepSpec>,
     pub grants: Vec<Grant>,
@@ -223,6 +249,7 @@ pub fn pkg_manifest_empty() -> PackageManifest {
         has_test_caps: false, test_caps_mask: 0u32,
         has_ffi: false,
         ffi_archives: Vec.new<FfiArchive>(),
+        ffi_links: Vec.new<FfiLink>(),
         deps: Vec.new<DepSpec>(),
         test_deps: Vec.new<DepSpec>(),
         grants: Vec.new<Grant>(),

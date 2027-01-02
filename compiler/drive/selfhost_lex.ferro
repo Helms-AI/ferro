@@ -815,7 +815,7 @@ pub fn norm_path_simple(p: str) -> str {
     out
 }
 
-pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir: str, pkg_txt: str, ws_root: str, mut cap_scopes: Vec<PkgCapScope>, is_root: bool, mut seen_dirs: Vec<str>, mut pkg_err: str) -> u64 {
+pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir: str, pkg_txt: str, ws_root: str, mut cap_scopes: Vec<PkgCapScope>, is_root: bool, in_fetched: bool, mut seen_dirs: Vec<str>, mut plan: LinkPlan, mut pkg_err: str) -> u64 {
     let loaded: u64 = 0u64
     let root: str = find_repo_root()
     let abs_pkg: str = abs_path_from_cwd(pkg_dir)
@@ -920,15 +920,31 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
                         if seen_dirs[si] == npdir { already = true; break }
                         si = si + 1u64
                     }
+                    let dpf: str = path_join(pdir, "package.ferro")
+                    if !std.sys.Fs.exists(dpf) { dpf = path_join(pdir, "package.blood") }
+                    let has_dpf: bool = std.sys.Fs.exists(dpf)
+                    let dtxt: str = if has_dpf && (!already || (plan.collect && !d_ffi)) { std.sys.Fs.read_str(dpf) } else { "" }
+                    let links: Vec<LinkInput> = Vec.new()
+                    if plan.collect {
+                        links = read_link_inputs(dtxt, dname, mut pkg_err)
+                        if pkg_err.len() > 0u64 { return loaded }
+                        if links.len() > 0u64 && !d_ffi {
+                            pkg_err = if is_ext { "package.lock does not approve allow_ffi for '${dname}', which links native code; run `ferro pkg lock`" }
+                                else { "dependency '${dname}' links native code and needs allow_ffi: true on its Dep entry" }
+                            return loaded
+                        }
+                        if links.len() > 0u64 && in_fetched && !is_ext {
+                            pkg_err = "package '${dname}' links native code but is a path dependency of a fetched package, so package.lock cannot approve it"
+                            return loaded
+                        }
+                    }
                     if !already {
                         seen_dirs.push(npdir)
-                        let dpf: str = path_join(pdir, "package.ferro")
-                        if !std.sys.Fs.exists(dpf) { dpf = path_join(pdir, "package.blood") }
                         let dsrc: str = pdir
-                        if std.sys.Fs.exists(dpf) {
-                            let dtxt: str = std.sys.Fs.read_str(dpf)
-                            loaded = loaded + load_package_deps_into(mut out, mut files, pdir, dtxt, eff_ws, mut cap_scopes, false, mut seen_dirs, mut pkg_err)
+                        if has_dpf {
+                            loaded = loaded + load_package_deps_into(mut out, mut files, pdir, dtxt, eff_ws, mut cap_scopes, false, in_fetched || is_ext, mut seen_dirs, mut plan, mut pkg_err)
                             if pkg_err.len() > 0u64 { return loaded }
+                            link_plan_add(mut plan, links)
                             let ds: str = extract_manifest_field_str(dtxt, "src")
                             if ds.len() > 0u64 { dsrc = path_join(pdir, ds) }
                             if is_ext && !d_has_caps { d_has_caps = true; d_caps = 0u32 }
@@ -960,7 +976,7 @@ pub fn load_package_deps_into(mut out: str, mut files: Vec<SourceFile>, pkg_dir:
     loaded
 }
 
-pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, pkg_scope: str, mut pkg_err: str) -> u64 {
+pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, pkg_scope: str, mut plan: LinkPlan, mut pkg_err: str) -> u64 {
     if !std.sys.Fs.exists(target) { return 0u64 }
     if !std.sys.Fs.is_dir(target) {
         if pkg_scope.len() > 0u64 {
@@ -987,8 +1003,12 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
         let src_path: str = if sdir.len() > 0u64 { path_join(target, sdir) } else { target }
         let seen_dirs: Vec<str> = Vec.new()
         seen_dirs.push(norm_path_simple(abs_path_from_cwd(target)))
-        let dep_cnt: u64 = load_package_deps_into(mut out, mut files, target, ptxt, "", mut cap_scopes, true, mut seen_dirs, mut pkg_err)
+        let dep_cnt: u64 = load_package_deps_into(mut out, mut files, target, ptxt, "", mut cap_scopes, true, false, mut seen_dirs, mut plan, mut pkg_err)
         if pkg_err.len() > 0u64 { return dep_cnt }
+        if plan.collect {
+            link_plan_add(mut plan, read_link_inputs(ptxt, pname, mut pkg_err))
+            if pkg_err.len() > 0u64 { return dep_cnt }
+        }
         let s0: u32 = out.len().to_u32()
         let self_cnt: u64 = load_dir_blood_files_into(mut out, mut files, src_path, include_tests)
         let e0: u32 = out.len().to_u32()
@@ -1033,8 +1053,12 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
                 }
                 let sdir: str = extract_manifest_field_str(ptxt, "src")
                 let src_path: str = if sdir.len() > 0u64 { path_join(mp, sdir) } else { mp }
-                cnt = cnt + load_package_deps_into(mut out, mut files, mp, ptxt, target, mut cap_scopes, true, mut seen_dirs, mut pkg_err)
+                cnt = cnt + load_package_deps_into(mut out, mut files, mp, ptxt, target, mut cap_scopes, true, false, mut seen_dirs, mut plan, mut pkg_err)
                 if pkg_err.len() > 0u64 { return cnt }
+                if plan.collect {
+                    link_plan_add(mut plan, read_link_inputs(ptxt, pname, mut pkg_err))
+                    if pkg_err.len() > 0u64 { return cnt }
+                }
                 let s0: u32 = out.len().to_u32()
                 cnt = cnt + load_dir_blood_files_into(mut out, mut files, src_path, include_tests)
                 let e0: u32 = out.len().to_u32()
@@ -1063,14 +1087,15 @@ pub fn load_blood_project_mapped_caps_scoped(mut out: str, mut files: Vec<Source
     load_dir_blood_files_into(mut out, mut files, target, include_tests)
 }
 
-pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, mut pkg_err: str) -> u64 {
-    load_blood_project_mapped_caps_scoped(mut out, mut files, mut cap_scopes, target, include_tests, "", mut pkg_err)
+pub fn load_blood_project_mapped_caps(mut out: str, mut files: Vec<SourceFile>, mut cap_scopes: Vec<PkgCapScope>, target: str, include_tests: bool, mut plan: LinkPlan, mut pkg_err: str) -> u64 {
+    load_blood_project_mapped_caps_scoped(mut out, mut files, mut cap_scopes, target, include_tests, "", mut plan, mut pkg_err)
 }
 
 pub fn load_blood_project_mapped(mut out: str, mut files: Vec<SourceFile>, target: str, include_tests: bool) -> u64 {
     let scopes: Vec<PkgCapScope> = Vec.new()
+    let plan: LinkPlan = link_plan_new(false)
     let perr: str = ""
-    load_blood_project_mapped_caps_scoped(mut out, mut files, mut scopes, target, include_tests, "", mut perr)
+    load_blood_project_mapped_caps_scoped(mut out, mut files, mut scopes, target, include_tests, "", mut plan, mut perr)
 }
 
 pub fn load_blood_project_into(mut out: str, target: str, include_tests: bool) -> u64 {
