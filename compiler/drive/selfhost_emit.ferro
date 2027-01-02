@@ -4902,12 +4902,18 @@ pub fn emit_postfix_chain(mut c: Compiler) -> Val {
             }
         } else if peek_kind(mut c) == TK_QMARK {
             let qtok: LexTok = bump_tok(mut c)
-            if !c.in_try && !c.cur_has_fails { record_err_tok(mut c, "unhandled ?", qtok) }
+            if !c.in_try && !c.cur_has_fails { record_err_tok(mut c, if c.in_defer { "deferred code must handle its own errors; use `catch`" } else { "unhandled ?" }, qtok) }
+            let try_defers: bool = c.in_try && has_defers(c, c.try_block_depth, 0u32)
             let fr: u32 = fresh_reg(mut c)
             let ok_l: u32 = fresh_lbl(mut c)
-            let err_l: u32 = if c.in_try { c.try_catch_lbl } else { fresh_lbl(mut c) }
+            let err_l: u32 = if c.in_try && !try_defers { c.try_catch_lbl } else { fresh_lbl(mut c) }
             emit_v_eq(mut c, fr.to_u64(), "load i1, ptr @__sh_err_flag, align 1\n")
             emit_br_i1(mut c, fr.to_u64(), err_l.to_u64(), ok_l.to_u64())
+            if try_defers {
+                emit_lbl_def(mut c, err_l.to_u64())
+                emit_defers_down_to(mut c, c.try_block_depth, 0u32)
+                emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
+            }
             if !c.in_try {
                 emit_lbl_def(mut c, err_l.to_u64())
                 emit_defers_down_to(mut c, 0u32, 0u32)
@@ -5333,31 +5339,15 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         if peek_kind(mut c) == TK_LBRACE {
             skip_balanced_braces(mut c)
         } else {
-            let pd: u64 = 0u64
-            let bd: u64 = 0u64
-            while peek_kind(mut c) != TK_EOF {
-                let dk: u8 = peek_kind(mut c)
-                if pd == 0u64 && bd == 0u64 {
-                    if dk == TK_SEMI { let _ = bump_tok(mut c); break }
-                    if dk == TK_RBRACE { break }
-                    if dk == TK_LET || dk == TK_DEFER || dk == TK_RETURN || dk == TK_IF || dk == TK_WHILE || dk == TK_FOR || dk == TK_ASSERT {
-                        if c.pos > ds { break }
-                    }
-                }
-                if dk == TK_LPAREN { pd = pd + 1u64 }
-                else if dk == TK_RPAREN && pd > 0u64 { pd = pd - 1u64 }
-                else if dk == TK_LBRACK { bd = bd + 1u64 }
-                else if dk == TK_RBRACK && bd > 0u64 { bd = bd - 1u64 }
-                else if dk == TK_LBRACE { skip_balanced_braces(mut c); continue }
-                let _ = bump_tok(mut c)
-            }
+            skip_statement(mut c)
         }
         let de: u64 = c.pos
-        c.defers.push(DeferInfo { start_pos: ds, end_pos: de, block_depth: c.block_depth, loop_depth: c.loops.len().to_u32() })
+        c.defers.push(DeferInfo { start_pos: ds, end_pos: de, block_depth: c.block_depth, loop_depth: c.loops.len().to_u32(), local_count: c.locals.len() })
         return Val { reg: 0u32, ty: TY_VOID, elem: TY_VOID }
     }
     if k == TK_RETURN {
         let rtok: LexTok = bump_tok(mut c)
+        if c.in_defer { record_err_tok(mut c, "deferred code cannot leave the function", rtok) }
         let nt: LexTok = peek_tok(mut c)
         let has_expr: bool = nt.kind != TK_SEMI && nt.kind != TK_RBRACE && nt.kind != TK_COMMA && nt.kind != TK_EOF && !src_has_newline(c.src, rtok.end.to_u64(), nt.start.to_u64())
         if c.cur_ret_ty == TY_VOID {
@@ -5396,6 +5386,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
     }
     if k == TK_BREAK {
         let btok: LexTok = bump_tok(mut c)
+        if c.in_defer && c.loops.len() <= c.defer_loops { record_err_tok(mut c, "deferred code cannot leave a loop outside it", btok) }
         if c.loops.len() > 0u64 {
             let top: u64 = c.loops.len() - 1u64
             let lp: LoopInfo = c.loops[top]
@@ -5417,6 +5408,7 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
             }
             let _ = eat_kind(mut c, TK_SEMI)
             check_unconsumed_linear(mut c, lp.loc_base, btok)
+            emit_defers_down_to(mut c, 0u32, c.loops.len().to_u32())
             emit_br_lbl(mut c, lp.exit_lbl.to_u64())
         } else {
             let _ = eat_kind(mut c, TK_SEMI)
@@ -5427,9 +5419,11 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
     if k == TK_CONTINUE {
         let ctok: LexTok = bump_tok(mut c)
         let _ = eat_kind(mut c, TK_SEMI)
+        if c.in_defer && c.loops.len() <= c.defer_loops { record_err_tok(mut c, "deferred code cannot leave a loop outside it", ctok) }
         if c.loops.len() > 0u64 {
             let lp: LoopInfo = c.loops[c.loops.len() - 1u64]
             check_unconsumed_linear(mut c, lp.loc_base, ctok)
+            emit_defers_down_to(mut c, 0u32, c.loops.len().to_u32())
             emit_br_lbl(mut c, lp.cont_lbl.to_u64())
         }
         c.terminated = true
@@ -5596,6 +5590,33 @@ pub fn emit_stmt(mut c: Compiler, is_last: bool, need_val: bool) -> Val {
         record_err_tok(mut c, "cannot discard linear Box value", etok)
     }
     ev
+}
+
+// Moves past one statement: a value that has ended goes on only with an operator, a call, an index, a block or `else`
+@noinline
+pub fn skip_statement(mut c: Compiler) {
+    let depth: u64 = 0u64
+    let prev: u8 = TK_EOF
+    while peek_kind(mut c) != TK_EOF {
+        let k: u8 = peek_kind(mut c)
+        if depth == 0u64 {
+            if k == TK_SEMI { let _ = bump_tok(mut c); break }
+            if k == TK_RBRACE || k == TK_COMMA { break }
+            let goes_on: bool = binop_prec(k) > 0u8 || k == TK_EQ || k == TK_PLUSEQ || k == TK_MINUSEQ || k == TK_QMARK || k == TK_CATCH || k == TK_IN || k == TK_COLON || k == TK_DOTDOT
+                || (k == TK_LBRACE && prev != TK_RBRACE) || (k == TK_ELSE && prev == TK_RBRACE)
+                || ((k == TK_LPAREN || k == TK_LBRACK) && prev != TK_RBRACE) || (k == TK_DOT && !is_newline_dot_variant(mut c))
+            if (ends_value(prev) || prev == TK_QMARK) && !goes_on { break }
+            if k == TK_LBRACE {
+                skip_balanced_braces(mut c)
+                prev = TK_RBRACE
+                continue
+            }
+        }
+        if k == TK_LPAREN || k == TK_LBRACK || k == TK_LBRACE { depth = depth + 1u64 }
+        else if k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE { depth = depth - 1u64 }
+        prev = k
+        let _ = bump_tok(mut c)
+    }
 }
 
 pub fn emit_block(mut c: Compiler, need_val: bool) -> Val {

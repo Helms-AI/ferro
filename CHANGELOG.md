@@ -46,6 +46,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- An error is no longer lost when deferred code runs on the way out. Before, a deferred call that used or cleared the error state made the function look as if it had succeeded, with a value of zero. This affects every release up to 0.5.2.
+- `defer f()` without braces defers only that statement. Before, it also took in the lines after it, up to the next `;` or the end of the block, so they ran late and the function could return zero.
+- `break`, `continue`, and `?` inside a `try` block now run the deferred code of the blocks they leave. Before, they skipped it.
+- Deferred code now uses the variables that it could see where it was written, not later ones with the same name. Code deferred inside deferred code now runs.
+- A program with `defer` now builds for `wasm32`.
+- Deferred code that leaves by itself, with `?`, `fail`, `return`, or a `break` or `continue` of a loop around it, is now an error. Before, the compiler stopped with an internal error or the program ignored it.
 - `std.hash.sha256` on macOS is now correct for input of 4 GiB and more. It counted the length in 32 bits, so it hashed only part of the input. Recompute any saved digest of such input.
 - When a program used two `Result` or tuple types that differ only in the elements of a container, such as `Result<Vec<u8>, E>` and `Result<Vec<Point>, E>`, it read the second with the element type of the first. Each now keeps its own.
 - `let v: Vec<u8> = [1, 2, 3]` now makes bytes. Before, it made 64-bit numbers and read them as bytes.

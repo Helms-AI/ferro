@@ -5,40 +5,102 @@ namespace compiler.selfhost;
 // ---- LIFO Defer Execution ----
 
 @noinline
+pub fn has_defers(c: Compiler, min_bdepth: u32, min_ldepth: u32) -> bool {
+    for i in 0..c.defers.len() {
+        let d: DeferInfo = c.defers[i]
+        if d.block_depth >= min_bdepth && d.loop_depth >= min_ldepth { return true }
+    }
+    false
+}
+
+// Runs the deferred code of the blocks and loops that the program is about to leave, the last one first.
+// An error that is on its way out is kept aside, because the deferred code can raise and handle errors of its own.
+@noinline
 pub fn emit_defers_down_to(mut c: Compiler, min_bdepth: u32, min_ldepth: u32) {
+    if !has_defers(c, min_bdepth, min_ldepth) || (c.in_defer && min_bdepth == 0u32 && min_ldepth.to_u64() <= c.defer_loops) { return () }
     let sv_mv: u64 = c.moved_mask
+    let flag_r: u32 = fresh_reg(mut c); let tag_r: u32 = fresh_reg(mut c)
+    let bytes_ty: u32 = intern_array_ty(mut c, TY_U8, 128u32)
+    let flag_slot: u32 = emit_alloca_slot(mut c, TY_BOOL); let tag_slot: u32 = emit_alloca_slot(mut c, TY_U32); let buf_slot: u32 = emit_alloca_slot(mut c, bytes_ty)
+    emit_v_eq(mut c, flag_r.to_u64(), "load i1, ptr @__sh_err_flag, align 1\n")
+    c.fn_body.push("  store i1 %v"); c.fn_body.push_u64(flag_r.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(flag_slot.to_u64()); c.fn_body.push("\n")
+    emit_v_eq(mut c, tag_r.to_u64(), "load i32, ptr @__sh_err_tag, align 4\n")
+    c.fn_body.push("  store i32 %v"); c.fn_body.push_u64(tag_r.to_u64()); c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(tag_slot.to_u64()); c.fn_body.push("\n")
+    c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %loc_"); c.fn_body.push_u64(buf_slot.to_u64()); c.fn_body.push(", ptr align 8 @__sh_err_buf, i64 128, i1 false)\n")
+    c.fn_body.push("  store i1 false, ptr @__sh_err_flag, align 1\n")
     let i: u64 = c.defers.len()
     while i > 0u64 {
         i = i - 1u64
         let d: DeferInfo = c.defers[i]
-        if d.block_depth >= min_bdepth && d.loop_depth >= min_ldepth {
-            // Shield cleanup defers from parent cancellation so async resource cleanup runs to completion!
-            let sv_cn: u32 = fresh_reg(mut c)
-            let cn_slot: u32 = emit_alloca_slot(mut c, TY_CANCEL)
-            emit_v_eq(mut c, sv_cn.to_u64(), "load ptr, ptr @__sh_cur_cancel, align 8\n")
-            c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(sv_cn.to_u64())
-            c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(cn_slot.to_u64()); c.fn_body.push(", align 8\n")
-            c.fn_body.push("  store ptr null, ptr @__sh_cur_cancel, align 8\n")
-            let saved_pos: u64 = c.pos
-            let saved_term: bool = c.terminated
-            let saved_def_len: u64 = c.defers.len()
-            c.pos = d.start_pos
-            c.terminated = false
-            if peek_kind(mut c) == TK_LBRACE {
-                let _ = emit_block(mut c, false)
-            } else {
-                let _ = emit_stmt(mut c, false, false)
-            }
-            while c.defers.len() > saved_def_len { let _ = c.defers.pop() }
-            let rest_cn: u32 = fresh_reg(mut c)
-            emit_v_eq(mut c, rest_cn.to_u64(), "load ptr, ptr %loc_"); c.fn_body.push_u64(cn_slot.to_u64()); c.fn_body.push(", align 8\n")
-            c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(rest_cn.to_u64())
-            c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
-            c.pos = saved_pos
-            c.terminated = saved_term
-        }
+        if d.block_depth >= min_bdepth && d.loop_depth >= min_ldepth { emit_deferred(mut c, d) }
     }
     c.moved_mask = sv_mv
+    // The first error wins. Without one, an error that the deferred code left behind stays.
+    let back_r: u32 = fresh_reg(mut c); let old_tag: u32 = fresh_reg(mut c)
+    let l_err: u32 = fresh_lbl(mut c); let l_end: u32 = fresh_lbl(mut c)
+    emit_v_eq(mut c, back_r.to_u64(), "load i1, ptr %loc_"); c.fn_body.push_u64(flag_slot.to_u64()); c.fn_body.push("\n")
+    emit_br_i1(mut c, back_r.to_u64(), l_err.to_u64(), l_end.to_u64())
+    emit_lbl_def(mut c, l_err.to_u64())
+    emit_v_eq(mut c, old_tag.to_u64(), "load i32, ptr %loc_"); c.fn_body.push_u64(tag_slot.to_u64()); c.fn_body.push("\n")
+    c.fn_body.push("  store i32 %v"); c.fn_body.push_u64(old_tag.to_u64()); c.fn_body.push(", ptr @__sh_err_tag, align 4\n")
+    c.fn_body.push("  call void @llvm.memcpy.p0.p0.i64(ptr align 8 @__sh_err_buf, ptr align 8 %loc_"); c.fn_body.push_u64(buf_slot.to_u64()); c.fn_body.push(", i64 128, i1 false)\n")
+    c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
+    emit_br_lbl(mut c, l_end.to_u64())
+    emit_lbl_def(mut c, l_end.to_u64())
+}
+
+// Emits one piece of deferred code at the current place, with the names that it could see where it was written
+@noinline
+pub fn emit_deferred(mut c: Compiler, d: DeferInfo) {
+    // Shield cleanup defers from parent cancellation so async resource cleanup runs to completion!
+    // wasm32 has no tasks, so it has nothing to cancel.
+    let has_tasks: bool = c.target_id != TGT_WASM32
+    let cn_slot: u32 = if has_tasks { emit_alloca_slot(mut c, TY_CANCEL) } else { 0u32 }
+    if has_tasks {
+        let sv_cn: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, sv_cn.to_u64(), "load ptr, ptr @__sh_cur_cancel, align 8\n")
+        c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(sv_cn.to_u64())
+        c.fn_body.push(", ptr %loc_"); c.fn_body.push_u64(cn_slot.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  store ptr null, ptr @__sh_cur_cancel, align 8\n")
+    }
+    let sv_pos: u64 = c.pos
+    let sv_term: bool = c.terminated
+    let sv_defers: u64 = c.defers.len()
+    let sv_in_try: bool = c.in_try; let sv_fails: bool = c.cur_has_fails
+    let sv_in_defer: bool = c.in_defer; let sv_loops: u64 = c.defer_loops
+    let sv_et: u32 = c.exp_ty; let sv_ee: u32 = c.exp_elem
+    let later: Vec<LocalInfo> = Vec.new()
+    for li in d.local_count..c.locals.len() {
+        let loc: LocalInfo = c.locals[li]
+        later.push(loc)
+        loc.name_s = 0u32; loc.name_e = 0u32
+        c.locals[li] = loc
+    }
+    c.pos = d.start_pos
+    c.terminated = false
+    c.in_try = false; c.cur_has_fails = false
+    c.in_defer = true; c.defer_loops = c.loops.len()
+    c.exp_ty = TY_VOID; c.exp_elem = TY_VOID
+    if peek_kind(mut c) == TK_LBRACE {
+        let _ = emit_block(mut c, false)
+    } else {
+        let _ = emit_stmt(mut c, false, false)
+        let _ = eat_kind(mut c, TK_SEMI)
+        if c.errors == 0u64 && c.pos != d.end_pos { record_err_tok(mut c, "put the deferred code in braces, as in `defer { ... }`", c.toks[d.start_pos]) }
+    }
+    while c.defers.len() > sv_defers { let _ = c.defers.pop() }
+    for li in 0..later.len() { c.locals[d.local_count + li] = later[li] }
+    c.exp_ty = sv_et; c.exp_elem = sv_ee
+    c.in_defer = sv_in_defer; c.defer_loops = sv_loops
+    c.in_try = sv_in_try; c.cur_has_fails = sv_fails
+    c.pos = sv_pos
+    c.terminated = sv_term
+    if has_tasks {
+        let rest_cn: u32 = fresh_reg(mut c)
+        emit_v_eq(mut c, rest_cn.to_u64(), "load ptr, ptr %loc_"); c.fn_body.push_u64(cn_slot.to_u64()); c.fn_body.push(", align 8\n")
+        c.fn_body.push("  store ptr %v"); c.fn_body.push_u64(rest_cn.to_u64())
+        c.fn_body.push(", ptr @__sh_cur_cancel, align 8\n")
+    }
 }
 
 // ---- Option / Result / Enum Construction Helpers ----
@@ -820,6 +882,8 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let sv_bdepth: u32 = c.block_depth
     let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
+    let sv_in_defer: bool = c.in_defer
+    c.in_defer = false
 
     c.fn_allocas.clear()
     c.fn_body.clear()
@@ -953,6 +1017,7 @@ pub fn emit_closure_expr(mut c: Compiler, fn_ty: u32) -> Val {
     let rli: u64 = 0u64
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
+    c.in_defer = sv_in_defer
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg
@@ -1012,7 +1077,7 @@ pub fn emit_closure_call(mut c: Compiler, clo_v: Val) -> Val {
 pub fn emit_fail_expr(mut c: Compiler) -> Val {
     let ftok: LexTok = bump_tok(mut c)
     if !c.in_try && !c.cur_has_fails {
-        record_err_tok(mut c, "unhandled fail", ftok)
+        record_err_tok(mut c, if c.in_defer { "deferred code must handle its own errors; use `catch`" } else { "unhandled fail" }, ftok)
     }
     let t0: LexTok = peek_tok(mut c)
     let ev: Val = emit_expr(mut c, 0u8)
@@ -1549,6 +1614,8 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let sv_bdepth: u32 = c.block_depth
     let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
+    let sv_in_defer: bool = c.in_defer
+    c.in_defer = false
 
     c.fn_allocas.clear()
     c.fn_body.clear()
@@ -1632,6 +1699,7 @@ pub fn emit_fork_expr(mut c: Compiler) -> Val {
     let rli: u64 = 0u64
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
+    c.in_defer = sv_in_defer
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg
@@ -1732,6 +1800,8 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         let sv_bdepth: u32 = c.block_depth
         let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
+    let sv_in_defer: bool = c.in_defer
+    c.in_defer = false
 
         c.fn_allocas.clear()
         c.fn_body.clear()
@@ -1877,6 +1947,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
         let rli: u64 = 0u64
         while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
         c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
+    c.in_defer = sv_in_defer
         c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
         c.fn_body.clear(); c.fn_body.push(sv_body)
         c.next_reg = sv_reg
@@ -1936,6 +2007,7 @@ pub fn emit_race_or_all(mut c: Compiler, is_race: bool) -> Val {
     c.fn_body.push("  store i32 %v"); c.fn_body.push_u64(ft_v.to_u64()); c.fn_body.push(", ptr @__sh_err_tag, align 4\n")
     c.fn_body.push("  store i1 true, ptr @__sh_err_flag, align 1\n")
     if c.in_try {
+        emit_defers_down_to(mut c, c.try_block_depth, 0u32)
         emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
     } else {
         emit_br_lbl(mut c, l_ok_r.to_u64())
@@ -2058,8 +2130,15 @@ pub fn emit_with_timeout(mut c: Compiler) -> Val {
     emit_lbl_def(mut c, l_chk_err.to_u64())
     if c.in_try {
         let ef2: u32 = fresh_reg(mut c)
+        let try_defers: bool = has_defers(c, c.try_block_depth, 0u32)
+        let l_leave: u32 = if try_defers { fresh_lbl(mut c) } else { c.try_catch_lbl }
         emit_v_eq(mut c, ef2.to_u64(), "load i1, ptr @__sh_err_flag, align 1\n")
-        c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef2.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(c.try_catch_lbl.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ret_ok.to_u64()); c.fn_body.push("\n")
+        c.fn_body.push("  br i1 %v"); c.fn_body.push_u64(ef2.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_leave.to_u64()); c.fn_body.push(", label %L"); c.fn_body.push_u64(l_ret_ok.to_u64()); c.fn_body.push("\n")
+        if try_defers {
+            emit_lbl_def(mut c, l_leave.to_u64())
+            emit_defers_down_to(mut c, c.try_block_depth, 0u32)
+            emit_br_lbl(mut c, c.try_catch_lbl.to_u64())
+        }
     } else {
         emit_br_lbl(mut c, l_ret_ok.to_u64())
     }
@@ -2137,6 +2216,8 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let sv_term: bool = c.terminated; let sv_bdepth: u32 = c.block_depth
     let sv_defers: Vec<DeferInfo> = Vec.new(); let sdi: u64 = 0u64; while sdi < c.defers.len() { sv_defers.push(c.defers[sdi]); sdi = sdi + 1u64 }
     c.defers.clear()
+    let sv_in_defer: bool = c.in_defer
+    c.in_defer = false
 
     c.fn_allocas.clear(); c.fn_body.clear()
     c.next_reg = 1u32; c.next_lbl = 1u32
@@ -2241,6 +2322,7 @@ pub fn emit_for_n_or_all_n(mut c: Compiler, is_all: bool, ok_ty: u32, err_ty: u3
     let rli: u64 = 0u64
     while rli < sv_locals.len() { c.locals.push(sv_locals[rli]); rli = rli + 1u64 }
     c.defers.clear(); let rdi: u64 = 0u64; while rdi < sv_defers.len() { c.defers.push(sv_defers[rdi]); rdi = rdi + 1u64 }
+    c.in_defer = sv_in_defer
     c.fn_allocas.clear(); c.fn_allocas.push(sv_allocas)
     c.fn_body.clear(); c.fn_body.push(sv_body)
     c.next_reg = sv_reg; c.next_lbl = sv_lbl

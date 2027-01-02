@@ -106,7 +106,8 @@ pub struct LayerCopy { pub base_idx: u32, pub fn_idx: u32, pub pick_start: u32, 
 pub struct ServiceOpDefault { pub svc_s: u32, pub svc_e: u32, pub op_s: u32, pub op_e: u32, pub param_idx: u32, pub def_s: u32, pub def_e: u32 }
 
 @derive(Copy)
-pub struct DeferInfo { pub start_pos: u64, pub end_pos: u64, pub block_depth: u32, pub loop_depth: u32 }
+// `local_count` is the number of locals that the deferred code can see
+pub struct DeferInfo { pub start_pos: u64, pub end_pos: u64, pub block_depth: u32, pub loop_depth: u32, pub local_count: u64 }
 
 @derive(Copy)
 pub struct TypeSpec { pub ty: u32, pub elem: u32 }
@@ -325,6 +326,9 @@ pub struct Compiler {
     pub in_fork_depth: u32,
     pub terminated: bool,
     pub in_try: bool,
+    // True while deferred code is emitted. `defer_loops` is the number of loops outside that code.
+    pub in_defer: bool,
+    pub defer_loops: u64,
     pub try_catch_lbl: u32,
     pub has_main: bool,
     pub main_ret_ty: u32,
@@ -585,6 +589,8 @@ pub fn compiler_new_mapped(src: str, files: Vec<SourceFile>) -> Compiler {
         in_fork_depth: 0u32,
         terminated: false,
         in_try: false,
+        in_defer: false,
+        defer_loops: 0u64,
         try_catch_lbl: 0u32,
         has_main: false,
         main_ret_ty: TY_VOID,
@@ -3370,4 +3376,9 @@ pub fn emit_struct_type_defs(mut out: str, mut c: Compiler) {
         i = i + 1u64
     }
     out.push("\n")
+}
+
+// Whether a token can end a value, so that a name after it starts something new
+pub fn ends_value(k: u8) -> bool {
+    k == TK_IDENT || k == TK_INT || k == TK_FLOAT || k == TK_STR || k == TK_CHAR || k == TK_BSTR || k == TK_TRUE || k == TK_FALSE || k == TK_RPAREN || k == TK_RBRACK || k == TK_RBRACE
 }

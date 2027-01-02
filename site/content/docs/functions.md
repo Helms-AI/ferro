@@ -54,7 +54,9 @@ test "the caller's list grows" {
 
 ## Clean up with defer
 
-`defer` runs when the function ends, whichever way it ends. The last one runs first.
+`defer` runs when its block ends, whichever way it ends: at the last line, or through `return`, `break`, `continue`, `?` or `fail`. The last one runs first.
+
+An error that is on its way out stays the same. Deferred code must handle its own errors with `catch`, and it cannot use `return`, or `break` out of a loop around it.
 
 ```ferro
 namespace cleanup;
