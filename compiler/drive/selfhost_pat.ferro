@@ -1205,6 +1205,25 @@ pub fn push_ty_errors(mut c: Compiler, ty: u32, mut out: Vec<u32>) {
     else { out.push(ERR_UNKNOWN) }
 }
 
+// The declared type that an error tag belongs to, or `TY_VOID` for an error without one
+priv fn err_tag_ty(c: Compiler, tag: u32) -> u32 {
+    for si in 0..c.structs.len() { if struct_err_tag(si.to_u32()) == tag { return TY_STRUCT_BASE + si.to_u32() } }
+    for ei in 0..c.enums.len() {
+        let en: EnumInfo = c.enums[ei]
+        for v in 0..en.var_count { if enum_err_tag(en, v) == tag { return TY_ENUM_BASE + ei.to_u32() } }
+    }
+    TY_VOID
+}
+
+// The type of every error in the list, or `TY_VOID` when they do not share one
+@noinline
+pub fn single_error_ty(c: Compiler, raised: Vec<u32>) -> u32 {
+    if raised.len() == 0u64 { return TY_VOID }
+    let ty: u32 = err_tag_ty(c, raised[0u64])
+    for i in 1..raised.len() { if err_tag_ty(c, raised[i]) != ty { return TY_VOID } }
+    ty
+}
+
 // Adds the errors in the `fails` list of a function to the pending ones
 @noinline
 pub fn push_fn_errors(mut c: Compiler, fi: FnInfo) {

@@ -3957,7 +3957,8 @@ pub fn emit_primary(mut c: Compiler) -> Val {
         } else if is_result_ty(saved_outer_exp_ty) {
             saved_outer_exp_ty
         } else {
-            intern_result_ty(mut c, ok_ty, ok_el, TY_I32, TY_VOID)
+            let one_ty: u32 = single_error_ty(c, raised)
+            intern_result_ty(mut c, ok_ty, ok_el, if one_ty != TY_VOID { one_ty } else { TY_I32 }, TY_VOID)
         }
         let wts: str = llvm_ty_str(mut c, wrap_ty)
         let rslot: u32 = emit_alloca_slot(mut c, wrap_ty)
